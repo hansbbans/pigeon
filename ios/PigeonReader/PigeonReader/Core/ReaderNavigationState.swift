@@ -25,30 +25,30 @@ nonisolated struct ReaderNavigationState: Codable, Equatable, Sendable {
 	/// Navigation cached by builds before Read It Later has no saved row. Add it
 	/// below Starred so the section shows before the next navigation load.
 	static func addingMissingSavedSection(_ items: [ReaderNavigationItem]) -> [ReaderNavigationItem] {
-		// Real navigation always carries every smart section; partial lists are
-		// deliberate (tests, fixtures) and stay as they are.
-		let sections = Set(items.compactMap(\.smartSection))
-		guard sections.isSuperset(of: [.forYou, .unread, .starred, .today]),
-			sections.contains(.saved) == false,
-			let starredIndex = items.lastIndex(where: { $0.smartSection == .starred }) else {
-			return items
-		}
-		var result = items
-		result.insert(.smart(.saved), at: starredIndex + 1)
-		return result
+		addingMissingSection(.saved, after: .starred, to: items)
 	}
 
 	/// Navigation cached by builds before Last 7 Days has no row for it. Add
 	/// it right after Today, with no count until the next navigation load.
 	static func addingMissingLastSevenDaysSection(_ items: [ReaderNavigationItem]) -> [ReaderNavigationItem] {
+		addingMissingSection(.lastSevenDays, after: .today, to: items)
+	}
+
+	private static func addingMissingSection(
+		_ section: ReaderSection,
+		after anchor: ReaderSection,
+		to items: [ReaderNavigationItem],
+	) -> [ReaderNavigationItem] {
+		// Real navigation always carries every smart section; partial lists are
+		// deliberate (tests, fixtures) and stay as they are.
 		let sections = Set(items.compactMap(\.smartSection))
 		guard sections.isSuperset(of: [.forYou, .unread, .starred, .today]),
-			sections.contains(.lastSevenDays) == false,
-			let todayIndex = items.lastIndex(where: { $0.smartSection == .today }) else {
+			sections.contains(section) == false,
+			let anchorIndex = items.lastIndex(where: { $0.smartSection == anchor }) else {
 			return items
 		}
 		var result = items
-		result.insert(.smart(.lastSevenDays), at: todayIndex + 1)
+		result.insert(.smart(section), at: anchorIndex + 1)
 		return result
 	}
 
@@ -78,22 +78,11 @@ nonisolated struct ReaderNavigationState: Codable, Equatable, Sendable {
 
 	func replacingCount(for itemID: String, with count: Int) -> Self {
 		var copy = self
-		let normalizedCount = max(count, 0)
 		copy.items = items.map { item in
 			guard item.id == itemID || (item.kind == .feed || item.kind == .folder) && item.streamID == itemID else {
 				return item
 			}
-			return ReaderNavigationItem(
-				id: item.id,
-				title: item.title,
-				streamID: item.streamID,
-				kind: item.kind,
-				unreadCount: normalizedCount,
-				parentID: item.parentID,
-				feedKey: item.feedKey,
-				iconURL: item.iconURL,
-				smartSection: item.smartSection,
-			)
+			return item.replacingUnreadCount(count)
 		}
 		return copy
 	}
@@ -101,21 +90,10 @@ nonisolated struct ReaderNavigationState: Codable, Equatable, Sendable {
 	func replacingCounts(_ counts: [String: Int]) -> Self {
 		var copy = self
 		copy.items = items.map { item in
-			let count = counts[item.id] ?? counts[item.streamID]
-			guard let count else {
+			guard let count = counts[item.id] ?? counts[item.streamID] else {
 				return item
 			}
-			return ReaderNavigationItem(
-				id: item.id,
-				title: item.title,
-				streamID: item.streamID,
-				kind: item.kind,
-				unreadCount: max(count, 0),
-				parentID: item.parentID,
-				feedKey: item.feedKey,
-				iconURL: item.iconURL,
-				smartSection: item.smartSection,
-			)
+			return item.replacingUnreadCount(count)
 		}
 		return copy
 	}

@@ -2,6 +2,7 @@ import { hasStoredItemId, parseGoogleReaderItemRowid } from './item-identity';
 import { SAVED_FEED_KEY } from './saved-items';
 import type { Env } from './types';
 import { apiTimestamp } from './timestamps';
+import { errorMessage, isRecord } from './shared';
 
 const MAX_MUTATIONS_PER_REQUEST = 100;
 const MAX_TOTAL_ITEM_IDS = 200;
@@ -434,12 +435,4 @@ function isMutationKind(value: string): value is MutationKind {
 		'set_word_count',
 		'remove_saved',
 	].includes(value);
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-	return typeof value === 'object' && value !== null;
-}
-
-function errorMessage(error: unknown): string {
-	return error instanceof Error ? error.message : String(error);
 }

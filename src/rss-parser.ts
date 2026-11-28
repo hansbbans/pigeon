@@ -7,6 +7,7 @@
  */
 
 import { XMLBuilder, XMLParser } from 'fast-xml-parser';
+import { errorMessage } from './shared';
 import { isYouTubeVideoId } from './youtube';
 
 export type FeedFormat = 'rss2' | 'rss1' | 'atom' | 'json';
@@ -619,8 +620,4 @@ function escapePlainText(value: string): string {
 		.replaceAll('"', '&quot;')
 		.replaceAll("'", '&#39;')
 		.replaceAll('\n', '<br>');
-}
-
-function errorMessage(error: unknown): string {
-	return error instanceof Error ? error.message : String(error);
 }

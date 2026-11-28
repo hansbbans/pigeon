@@ -1,6 +1,7 @@
 import type { Env } from './types';
 import { requireApiAuth } from './api-auth';
 import { ensureDatabaseSchema } from './migrations';
+import { jsonResponse, methodError } from './shared';
 
 /**
  * Server-side backup of the user's Readwise Reader access token so clients
@@ -16,10 +17,7 @@ export async function handleReadwiseTokenRequest(request: Request, env: Env): Pr
 
 	const method = request.method.toUpperCase();
 	if (method !== 'GET' && method !== 'PUT' && method !== 'DELETE') {
-		return new Response('Method not allowed', {
-			status: 405,
-			headers: { Allow: 'GET, PUT, DELETE', 'Cache-Control': 'no-store' },
-		});
+		return methodError('GET, PUT, DELETE');
 	}
 
 	try {
@@ -66,11 +64,4 @@ export async function handleReadwiseTokenRequest(request: Request, env: Env): Pr
 		.bind(READWISE_TOKEN_META_KEY, token)
 		.run();
 	return jsonResponse({ token });
-}
-
-function jsonResponse(body: unknown, status = 200): Response {
-	return new Response(JSON.stringify(body), {
-		status,
-		headers: { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' },
-	});
 }

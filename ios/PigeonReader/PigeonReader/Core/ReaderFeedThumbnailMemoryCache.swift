@@ -1,4 +1,41 @@
+import CoreGraphics
 import Foundation
+
+nonisolated enum ReaderFeedThumbnailContentIdentity {
+	static func digest(for html: String) -> String {
+		html.sha256Hex
+	}
+}
+
+/// The decoded size used by image-rich timeline rows. The row is 72×54 points,
+/// so this retains enough pixels for a 3× display without retaining publisher
+/// originals.
+nonisolated struct ReaderFeedThumbnailPixelSize: Hashable, Sendable {
+	let width: Int
+	let height: Int
+
+	init(width: Int, height: Int) {
+		self.width = max(width, 1)
+		self.height = max(height, 1)
+	}
+
+	var cgSize: CGSize {
+		CGSize(width: width, height: height)
+	}
+}
+
+nonisolated enum ReaderFeedThumbnailPolicy {
+	static let firstScreenLimit = 8
+	static let maximumConcurrentLoads = 4
+	static let maximumResponseBytes = PrivacyProxiedImageRequest.maximumResponseBytes
+	static let rowPixelSize = ReaderFeedThumbnailPixelSize(width: 216, height: 162)
+}
+
+nonisolated enum ReaderFeedThumbnailSelection {
+	static func firstImageURL(in html: String, baseURL: URL?) -> URL? {
+		StructuredHTMLSanitizer.imageURLs(in: html, baseURL: baseURL).first
+	}
+}
 
 /// A small value cache used by the pipeline. It is intentionally generic so
 /// its eviction behavior can be tested without constructing UIKit images.

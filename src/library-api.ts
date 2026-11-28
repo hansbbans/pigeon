@@ -2,7 +2,6 @@ import {
 	articlePayload,
 	articleSelectSQL,
 	changeLogHead,
-	clampedLimit,
 	encodeCursor,
 	loadArticleBodySizes,
 	loadArticlePayloads,
@@ -10,6 +9,7 @@ import {
 	SYNC_PAGE_BODY_BUDGET,
 	type ArticleSyncRow,
 } from './sync-api';
+import { clampedLimit } from './shared';
 import type { Env } from './types';
 
 /**

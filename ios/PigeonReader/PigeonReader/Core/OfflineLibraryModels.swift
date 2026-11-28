@@ -299,20 +299,6 @@ nonisolated struct ReaderRestorationState: Codable, Equatable, Sendable {
 		canonicalArticleOrder = try container.decodeIfPresent([String: [String]].self, forKey: .canonicalArticleOrder) ?? [:]
 	}
 
-	func encode(to encoder: Encoder) throws {
-		var container = encoder.container(keyedBy: CodingKeys.self)
-		try container.encode(selectedNavigationID, forKey: .selectedNavigationID)
-		try container.encode(selectedArticleIDs, forKey: .selectedArticleIDs)
-		try container.encode(sortOrders, forKey: .sortOrders)
-		try container.encode(articleFilters, forKey: .articleFilters)
-		try container.encode(sidebarFilter, forKey: .sidebarFilter)
-		try container.encode(expandedFolderIDs, forKey: .expandedFolderIDs)
-		try container.encode(compactColumn, forKey: .compactColumn)
-		try container.encode(readerModes, forKey: .readerModes)
-		try container.encode(articleScrollOffsets, forKey: .articleScrollOffsets)
-		try container.encode(canonicalArticleOrder, forKey: .canonicalArticleOrder)
-	}
-
 	static let initial = ReaderRestorationState(
 		selectedNavigationID: ReaderSection.forYou.rawValue,
 		selectedArticleIDs: [:],

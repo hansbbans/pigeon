@@ -1,9 +1,10 @@
 import { createPreviewText } from './preview-text';
 import { createRenderedContent } from './rendered-content';
 import { createCanonicalItemUuid, hasStoredItemId } from './item-identity';
-import type { FeedVariant } from './feed-urls';
-import { stripInvalidXmlCharacters } from './xml';
+import { escapeXml, wrapCDATA } from './xml';
 import { articleAuthor } from './article-author';
+
+export type FeedVariant = 'full' | 'light';
 
 interface FeedMeta {
 	feed_key: string;
@@ -31,20 +32,6 @@ interface FeedItem {
 interface PreparedFeedItem extends FeedItem {
 	canonicalId: string;
 	hasStoredId: boolean;
-}
-
-function escapeXml(str: string): string {
-	return stripInvalidXmlCharacters(str)
-		.replace(/&/g, '&amp;')
-		.replace(/</g, '&lt;')
-		.replace(/>/g, '&gt;')
-		.replace(/"/g, '&quot;')
-		.replace(/'/g, '&apos;');
-}
-
-function wrapCDATA(html: string): string {
-	const safe = stripInvalidXmlCharacters(html).replace(/]]>/g, ']]]]><![CDATA[>');
-	return `<![CDATA[${safe}]]>`;
 }
 
 export async function generateAtomFeed(
@@ -120,9 +107,6 @@ async function prepareFeedItems(feedKey: string, items: FeedItem[]): Promise<Pre
 				id: item.id,
 				messageId: item.message_id,
 				subject: item.subject,
-				htmlContent: item.html_content,
-				textContent: item.text_content,
-				fromName: item.from_name,
 				fromEmail: item.from_email,
 				receivedAt: item.received_at,
 			}),

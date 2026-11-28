@@ -24,7 +24,7 @@ struct ReaderSidebarView: View {
 
 	var body: some View {
 		@Bindable var model = model
-		let liveSnapshot = makePresentationSnapshot()
+		let liveSnapshot = model.sidebarPresentationSnapshot
 		let presentedSnapshot = sidebarPresentationState.snapshot(for: liveSnapshot)
 		let selection = Binding<String?>(
 			get: { model.preferredCompactColumn == .sidebar ? nil : model.selectedNavigationID },
@@ -180,7 +180,7 @@ struct ReaderSidebarView: View {
 			guard Task.isCancelled == false, isCurrentPrewarmRequest(request) else { return }
 		}
 		.onAppear {
-			sidebarPresentationState.presentImmediately(makePresentationSnapshot())
+			sidebarPresentationState.presentImmediately(model.sidebarPresentationSnapshot)
 		}
 		.onChange(of: model.navigation) { _, _ in
 			receiveNavigationSnapshot()
@@ -372,25 +372,15 @@ struct ReaderSidebarView: View {
 		}
 	}
 
-	private func makePresentationSnapshot() -> ReaderSidebarPresentationSnapshot {
-		ReaderSidebarPresentationSnapshot.make(
-			accountID: model.session?.storageIdentity,
-			selectedNavigationID: model.selectedNavigationID,
-			sidebarFilter: model.sidebarFilter,
-			enabledSmartViewSections: model.enabledSmartViewSections,
-			navigation: model.navigation,
-		)
-	}
-
 	private func presentSidebarSnapshotImmediately() {
-		sidebarPresentationState.presentImmediately(makePresentationSnapshot())
+		sidebarPresentationState.presentImmediately(model.sidebarPresentationSnapshot)
 	}
 
 	private func receiveNavigationSnapshot() {
 		if let request = prewarmRequest, model.isFolderExpanded(request.folder) == false {
 			cancelPrewarm()
 		}
-		sidebarPresentationState.receiveBackground(makePresentationSnapshot())
+		sidebarPresentationState.receiveBackground(model.sidebarPresentationSnapshot)
 	}
 
 	private func selectNavigationItem(_ item: ReaderNavigationItem) {

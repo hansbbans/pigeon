@@ -1,4 +1,5 @@
 import { assertSafeFeedUrl, normalizeContentType } from './feed-network';
+import { boundedBytes, boundedText, cancelBody, failure, jsonHeaders, methodError, PayloadTooLarge } from './shared';
 
 const SOURCE_BYTES = 5_000_000;
 const SOURCE_JSON_BYTES = 8_000_000;
@@ -171,50 +172,3 @@ function safeURL(value: unknown): URL {
 	if (typeof value !== 'string' || value.length > 4096 || !value || /[\u0000-\u001f\u007f]/.test(value)) throw new Error();
 	return assertSafeFeedUrl(value);
 }
-
-/** Thrown by boundedBytes when a body exceeds its limit. */
-export class PayloadTooLarge extends Error {}
-
-async function boundedText(source: Response | Request, limit: number, signal: AbortSignal): Promise<string> {
-	return new TextDecoder().decode(await boundedBytes(source, limit, signal));
-}
-
-/**
- * Reads a request or response body as bytes, failing fast with PayloadTooLarge
- * past `limit` (declared or counted) and with an Error once `signal` aborts.
- */
-export async function boundedBytes(source: Response | Request, limit: number, signal: AbortSignal): Promise<Uint8Array> {
-	if (signal.aborted) { cancelBody(source); throw new Error('Request deadline exceeded'); }
-	const declared = Number(source.headers.get('Content-Length'));
-	if (Number.isFinite(declared) && declared > limit) { cancelBody(source); throw new PayloadTooLarge(); }
-	if (!source.body) return new Uint8Array(0);
-	const reader = source.body.getReader();
-	const chunks: Uint8Array[] = [];
-	let count = 0;
-	let rejectAbort: (reason: unknown) => void = () => {};
-	const abort = new Promise<never>((_, reject) => { rejectAbort = reject; });
-	const onAbort = () => { void reader.cancel().catch(() => undefined); rejectAbort(new Error('Request deadline exceeded')); };
-	signal.addEventListener('abort', onAbort, { once: true });
-	try {
-		if (signal.aborted) throw new Error('Request deadline exceeded');
-		while (true) {
-			const { done, value } = await Promise.race([reader.read(), abort]);
-			if (signal.aborted) throw new Error('Request deadline exceeded');
-			if (done) break;
-			count += value.byteLength;
-			if (count > limit) { await reader.cancel(); throw new PayloadTooLarge(); }
-			chunks.push(value);
-		}
-	} finally { signal.removeEventListener('abort', onAbort); reader.releaseLock(); }
-	const bytes = new Uint8Array(count);
-	let offset = 0;
-	for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.byteLength; }
-	return bytes;
-}
-
-function cancelBody(source: Response | Request) { void source.body?.cancel().catch(() => undefined); }
-/** JSON API response headers: no caching, no sniffing. */
-export function jsonHeaders() { return { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' }; }
-/** `{ error, code?, ...extra }` JSON error response. */
-export function failure(error: string, status: number, code?: string, extra: Record<string, unknown> = {}) { return Response.json({ error, ...(code ? { code } : {}), ...extra }, { status, headers: jsonHeaders() }); }
-function methodError(method: string) { return new Response('Method not allowed', { status: 405, headers: { Allow: method, 'Cache-Control': 'no-store' } }); }

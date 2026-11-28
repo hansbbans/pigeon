@@ -4015,8 +4015,7 @@ final class ReaderAppModel {
 			return false
 		}
 		let trimmedURL = urlText.trimmingCharacters(in: .whitespacesAndNewlines)
-		guard let url = URL(string: trimmedURL), let scheme = url.scheme?.lowercased(),
-			scheme == "http" || scheme == "https", url.host != nil else {
+		guard let url = URL(string: trimmedURL), url.isSafeWebURL else {
 			presentSettingsError("Enter a complete HTTP or HTTPS feed URL.")
 			return false
 		}

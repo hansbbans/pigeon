@@ -995,7 +995,7 @@ export function filterItemIdsForLocalDay(
 	loadedItemsById: Record<string, Pick<BrowserLoadedItem, 'published'>>,
 	now: Date = new Date(),
 ): string[] {
-	const bounds = getLocalDayBounds(now);
+	const bounds = getLocalDayRangeBounds(now.getTime(), 1);
 	return itemIds.filter((itemId) => {
 		const published = loadedItemsById[itemId]?.published;
 		return (
@@ -1084,16 +1084,7 @@ function createArticlePreview(loadedItem: BrowserLoadedItem): string {
 	}
 
 	const source = loadedItem.content?.content ?? '';
-	if (!source) {
-		return '';
-	}
-
-	const decoded = source
-		.replace(/<style[\s\S]*?<\/style>/gi, ' ')
-		.replace(/<script[\s\S]*?<\/script>/gi, ' ')
-		.replace(/<[^>]+>/g, ' ');
-
-	return cleanArticlePreviewText(decoded);
+	return source ? cleanArticlePreviewText(stripArticlePreviewMarkup(source)) : '';
 }
 
 function looksLikeHtmlPreview(value: string): boolean {

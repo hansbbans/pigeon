@@ -18,17 +18,32 @@ enum LibraryEditorRoute: Identifiable {
 
 struct LibraryManagementView: View {
 	let route: LibraryEditorRoute
+	@Environment(ReaderAppModel.self) private var model
 
 	var body: some View {
 		switch route {
 		case .addFeed:
 			AddFeedView()
 		case .renameFeed(let feed):
-			RenameFeedView(subscription: feed)
+			RenameItemView(
+				navigationTitle: "Rename Feed",
+				fieldTitle: "Name",
+				fieldAccessibilityID: "rename-feed-name",
+				initialValue: feed.title,
+			) { newTitle in
+				await model.renameFeed(feed, to: newTitle)
+			}
 		case .editFeed(let feed):
 			EditFeedFoldersView(subscription: feed)
 		case .renameFolder(let name):
-			RenameFolderView(originalName: name)
+			RenameItemView(
+				navigationTitle: "Rename Folder",
+				fieldTitle: "Folder name",
+				fieldAccessibilityID: "rename-folder-name",
+				initialValue: name,
+			) { newName in
+				await model.renameFolder(name, to: newName)
+			}
 		}
 	}
 }
@@ -226,35 +241,35 @@ struct AddFeedView: View {
 	}
 }
 
-private struct RenameFeedView: View {
-	let subscription: FeedSubscription
-	@Environment(ReaderAppModel.self) private var model
+private struct RenameItemView: View {
+	let navigationTitle: String
+	let fieldTitle: String
+	let fieldAccessibilityID: String
+	let onSave: @MainActor (String) async -> Bool
 	@Environment(\.dismiss) private var dismiss
-	@State private var title: String
+	@State private var value: String
 	@State private var isSaving = false
 
-	init(subscription: FeedSubscription) {
-		self.subscription = subscription
-		_title = State(initialValue: subscription.title)
+	init(
+		navigationTitle: String,
+		fieldTitle: String,
+		fieldAccessibilityID: String,
+		initialValue: String,
+		onSave: @escaping @MainActor (String) async -> Bool,
+	) {
+		self.navigationTitle = navigationTitle
+		self.fieldTitle = fieldTitle
+		self.fieldAccessibilityID = fieldAccessibilityID
+		self.onSave = onSave
+		_value = State(initialValue: initialValue)
 	}
 
 	var body: some View {
-		editorForm(title: "Rename Feed", fieldTitle: "Name", text: $title) {
-			await model.renameFeed(subscription, to: title)
-		}
-	}
-
-	private func editorForm(
-		title navigationTitle: String,
-		fieldTitle: String,
-		text: Binding<String>,
-		save: @escaping @MainActor () async -> Bool
-	) -> some View {
 		NavigationStack {
 			Form {
 				LibraryEditorErrorSection()
-				TextField(fieldTitle, text: text)
-					.accessibilityIdentifier("rename-feed-name")
+				TextField(fieldTitle, text: $value)
+					.accessibilityIdentifier(fieldAccessibilityID)
 			}
 			.navigationTitle(navigationTitle)
 			.navigationBarTitleDisplayMode(.inline)
@@ -264,10 +279,10 @@ private struct RenameFeedView: View {
 					Button("Save") {
 						isSaving = true
 						Task {
-							if await save() { dismiss() } else { isSaving = false }
+							if await onSave(value) { dismiss() } else { isSaving = false }
 						}
 					}
-					.disabled(text.wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || isSaving)
+					.disabled(value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || isSaving)
 				}
 			}
 			.interactiveDismissDisabled(isSaving)
@@ -370,44 +385,6 @@ private struct EditFeedFoldersView: View {
 			} else {
 				isSaving = false
 			}
-		}
-	}
-}
-
-private struct RenameFolderView: View {
-	let originalName: String
-	@Environment(ReaderAppModel.self) private var model
-	@Environment(\.dismiss) private var dismiss
-	@State private var name: String
-	@State private var isSaving = false
-
-	init(originalName: String) {
-		self.originalName = originalName
-		_name = State(initialValue: originalName)
-	}
-
-	var body: some View {
-		NavigationStack {
-			Form {
-				LibraryEditorErrorSection()
-				TextField("Folder name", text: $name)
-					.accessibilityIdentifier("rename-folder-name")
-			}
-			.navigationTitle("Rename Folder")
-			.navigationBarTitleDisplayMode(.inline)
-			.toolbar {
-				ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
-				ToolbarItem(placement: .confirmationAction) {
-					Button("Save") {
-						isSaving = true
-						Task {
-							if await model.renameFolder(originalName, to: name) { dismiss() } else { isSaving = false }
-						}
-					}
-					.disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || isSaving)
-				}
-			}
-			.interactiveDismissDisabled(isSaving)
 		}
 	}
 }

@@ -1,4 +1,4 @@
-import { stripInvalidXmlCharacters } from './xml';
+import { escapeXml } from './xml';
 
 interface FeedInfo {
 	feed_key: string;
@@ -9,15 +9,6 @@ interface FeedInfo {
 	/** Every feed_tags label for the feed. */
 	folders?: string[];
 	site_url?: string | null;
-}
-
-function escapeXml(str: string): string {
-	return stripInvalidXmlCharacters(str)
-		.replace(/&/g, '&amp;')
-		.replace(/</g, '&lt;')
-		.replace(/>/g, '&gt;')
-		.replace(/"/g, '&quot;')
-		.replace(/'/g, '&apos;');
 }
 
 function feedTitle(f: FeedInfo): string {

@@ -1,5 +1,7 @@
 import { ARTICLE_AUTHOR_SQL } from './article-author';
 import { notSavedFeedSql, SAVED_FEED_KEY } from './saved-items';
+import { errorMessage, FEED_TITLE_SQL, methodError, sha256Hex } from './shared';
+import { parseStrictIsoUtc } from './timestamps';
 import type { Env } from './types';
 
 const ALL = 'user/-/state/com.google/reading-list';
@@ -57,8 +59,6 @@ const LENGTH_KEY_SQL = `(CASE WHEN i.media_kind = 'video'
 	THEN (CASE WHEN i.duration_seconds > 0 THEN i.duration_seconds * 238 END)
 	ELSE (CASE WHEN i.word_count > 0 THEN i.word_count * 60 END) END)`;
 const MINUTE_KEY = 14_280;
-/** A feed's display title, as the subscription list and item origin report it. */
-const FEED_TITLE_SQL = `COALESCE(NULLIF(f.custom_title, ''), f.display_name)`;
 /** The title of the cursor's feed (bind: feed row ID), the same expression as FEED_TITLE_SQL. */
 const CURSOR_FEED_TITLE_SQL = `(SELECT COALESCE(NULLIF(cf.custom_title, ''), cf.display_name) FROM feeds cf WHERE cf.rowid = ?)`;
 
@@ -85,7 +85,7 @@ const CURSOR_FEED_TITLE_SQL = `(SELECT COALESCE(NULLIF(cf.custom_title, ''), cf.
  * Score/recommended sorting uses the separate recommendations API; items has no score.
  */
 export async function handleBrowserArticles(request: Request, env: Env): Promise<Response> {
-	if (request.method !== 'GET') return new Response('Method not allowed', { status: 405, headers: { Allow: 'GET' } });
+	if (request.method !== 'GET') return methodError('GET');
 	try {
 		const params = readParams(request, LIST_PARAMS);
 		const query = parseQuery(params);
@@ -145,7 +145,7 @@ export async function handleBrowserArticles(request: Request, env: Env): Promise
 		}, { headers: { 'Cache-Control': 'no-store' } });
 	} catch (error) {
 		if (error instanceof InvalidQuery) return Response.json({ error: error.message }, { status: 400 });
-		console.error('[Browser articles] Query failed', error instanceof Error ? error.message : String(error));
+		console.error('[Browser articles] Query failed', errorMessage(error));
 		return Response.json({ error: 'Could not query articles' }, { status: 503 });
 	}
 }
@@ -266,12 +266,9 @@ function parseQuery(params: URLSearchParams): ArticleQuery {
 
 function parseDate(value: string | null): string | null {
 	if (value === null) return null;
-	if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{3})?Z$/.test(value)) throw new InvalidQuery('Dates must be UTC ISO timestamps');
-	const date = new Date(value);
-	if (!Number.isFinite(date.getTime()) || date.toISOString() !== value.replace(/Z$/, value.includes('.') ? 'Z' : '.000Z')) {
-		throw new InvalidQuery('Invalid UTC date');
-	}
-	return date.toISOString();
+	const parsed = parseStrictIsoUtc(value);
+	if (!parsed) throw new InvalidQuery('Dates must be valid UTC ISO timestamps');
+	return parsed;
 }
 
 async function queryFingerprint(query: ArticleQuery): Promise<string> {
@@ -279,8 +276,7 @@ async function queryFingerprint(query: ArticleQuery): Promise<string> {
 	// relevant, so default continuations on other streams stay valid across deploys.
 	const { kind, length, ...shared } = query;
 	const bound = query.stream === SAVED ? query : kind === 'all' ? shared : { ...shared, kind };
-	const bytes = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(JSON.stringify(bound)));
-	return [...new Uint8Array(bytes)].map((byte) => byte.toString(16).padStart(2, '0')).join('');
+	return sha256Hex(JSON.stringify(bound));
 }
 
 // Base64url of the cursor's UTF-8 JSON (feed titles may hold any character);

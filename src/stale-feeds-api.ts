@@ -1,6 +1,7 @@
 import type { Env } from './types';
 import { MAX_IDENTIFIER_BYTES } from './content-size';
 import { notSavedFeedSql } from './saved-items';
+import { isRecord, methodError } from './shared';
 import { apiTimestamp } from './timestamps';
 
 const MAX_BULK_FEEDS = 100;
@@ -21,7 +22,7 @@ interface StaleFeedRow {
 export async function handleStaleFeeds(request: Request, env: Env): Promise<Response> {
 	if (request.method === 'GET') return listStaleFeeds(request, env);
 	if (request.method === 'POST') return updateArchiveState(request, env);
-	return new Response('Method not allowed', { status: 405, headers: { Allow: 'GET, POST' } });
+	return methodError('GET, POST');
 }
 
 async function listStaleFeeds(request: Request, env: Env): Promise<Response> {
@@ -93,8 +94,4 @@ async function updateArchiveState(request: Request, env: Env): Promise<Response>
 		}
 	}
 	return Response.json({ action: body.action, feedKeys });
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-	return typeof value === 'object' && value !== null;
 }

@@ -1,5 +1,15 @@
 import Foundation
 
+struct SaveForLaterRequest: Equatable, Identifiable, Sendable {
+	let id: UUID
+	let destination: OutboundDestination
+
+	init(destination: OutboundDestination) {
+		id = UUID()
+		self.destination = destination
+	}
+}
+
 /// What happened to a Read It Later save made inside the app.
 enum SaveForLaterOutcome: Equatable, Sendable {
 	/// The server has the link.

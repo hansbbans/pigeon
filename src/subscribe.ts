@@ -16,6 +16,7 @@ import {
 } from './rss-fetcher';
 import { rssItemIdentitySource, type ParsedItem } from './rss-parser';
 import { assertBoundedIdentifier, boundedStoredUrl, MAX_TEXT_METADATA_BYTES, truncateUtf8 } from './content-size';
+import { sha256Hex } from './shared';
 
 interface SubscribeResponse {
 	feed_key: string;
@@ -423,9 +424,5 @@ async function generateLegacyFeedKey(url: URL): Promise<string> {
 }
 
 async function hashFeedQuery(input: string): Promise<string> {
-	const data = new TextEncoder().encode(input);
-	const hash = await crypto.subtle.digest('SHA-256', data);
-	const hex = [...new Uint8Array(hash)].map((byte) => byte.toString(16).padStart(2, '0')).join('');
-
-	return hex.slice(0, 24);
+	return (await sha256Hex(input)).slice(0, 24);
 }

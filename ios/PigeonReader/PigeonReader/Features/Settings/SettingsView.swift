@@ -61,16 +61,11 @@ struct SettingsView: View {
 				}
 
 				Section("Views") {
-					Toggle("For You", isOn: $model.isForYouSmartViewEnabled)
-						.disabled(model.canDisableSmartView(.forYou) == false)
-					Toggle("Unread", isOn: $model.isUnreadSmartViewEnabled)
-						.disabled(model.canDisableSmartView(.unread) == false)
-					Toggle("Starred", isOn: $model.isStarredSmartViewEnabled)
-						.disabled(model.canDisableSmartView(.starred) == false)
-					Toggle("Today", isOn: $model.isTodaySmartViewEnabled)
-						.disabled(model.canDisableSmartView(.today) == false)
-					Toggle("Last 7 Days", isOn: $model.isLastSevenDaysSmartViewEnabled)
-						.disabled(model.canDisableSmartView(.lastSevenDays) == false)
+					smartViewToggle("For You", section: .forYou, isOn: $model.isForYouSmartViewEnabled)
+					smartViewToggle("Unread", section: .unread, isOn: $model.isUnreadSmartViewEnabled)
+					smartViewToggle("Starred", section: .starred, isOn: $model.isStarredSmartViewEnabled)
+					smartViewToggle("Today", section: .today, isOn: $model.isTodaySmartViewEnabled)
+					smartViewToggle("Last 7 Days", section: .lastSevenDays, isOn: $model.isLastSevenDaysSmartViewEnabled)
 					Text("At least one smart view must stay enabled so Reader always has a home.")
 						.font(.footnote)
 						.foregroundStyle(.pigeonSecondary)
@@ -155,50 +150,35 @@ struct SettingsView: View {
 					Toggle("Show reading time", isOn: $typography.showsReadingTime)
 						.accessibilityHint("Shows the length of articles and videos over 10 minutes.")
 						.accessibilityIdentifier("show-reading-time-toggle")
-					LabeledContent("Text size") {
-						Text(typography.textScale, format: .percent.precision(.fractionLength(0)))
-							.foregroundStyle(.pigeonSecondary)
-					}
-					Slider(
+					typographySlider(
+						"Text size",
 						value: $typography.textScale,
 						in: ReaderTypographySettings.textScaleRange,
 						step: 0.05,
-						label: { Text("Text size") },
+						format: .percent.precision(.fractionLength(0)),
+						explicitAccessibilityValue: true,
 					)
-					.accessibilityValue(Text(typography.textScale, format: .percent.precision(.fractionLength(0))))
-
-					LabeledContent("Line spacing") {
-						Text(typography.lineHeight, format: .number.precision(.fractionLength(2)))
-							.foregroundStyle(.pigeonSecondary)
-					}
-					Slider(
+					typographySlider(
+						"Line spacing",
 						value: $typography.lineHeight,
 						in: ReaderTypographySettings.lineHeightRange,
 						step: 0.05,
-						label: { Text("Line spacing") },
+						format: .number.precision(.fractionLength(2)),
+						explicitAccessibilityValue: true,
 					)
-					.accessibilityValue(Text(typography.lineHeight, format: .number.precision(.fractionLength(2))))
-
-					LabeledContent("Page margins") {
-						Text(typography.horizontalMargin, format: .number.precision(.fractionLength(0)))
-							.foregroundStyle(.pigeonSecondary)
-					}
-					Slider(
+					typographySlider(
+						"Page margins",
 						value: $typography.horizontalMargin,
 						in: ReaderTypographySettings.horizontalMarginRange,
 						step: 4,
-						label: { Text("Page margins") },
+						format: .number.precision(.fractionLength(0)),
 					)
-
-					LabeledContent("Reading width") {
-						Text(typography.columnWidth, format: .number.precision(.fractionLength(0)))
-							.foregroundStyle(.pigeonSecondary)
-					}
-					Slider(
+					typographySlider(
+						"Reading width",
 						value: $typography.columnWidth,
 						in: ReaderTypographySettings.columnWidthRange,
 						step: 40,
-						label: { Text("Reading width") },
+						format: .number.precision(.fractionLength(0)),
 					)
 
 					Button("Reset reading controls", systemImage: "arrow.counterclockwise") {
@@ -280,6 +260,32 @@ struct SettingsView: View {
 		}
 		.onDisappear {
 			model.clearSettingsError()
+		}
+	}
+
+	private func smartViewToggle(_ title: String, section: ReaderSection, isOn: Binding<Bool>) -> some View {
+		Toggle(title, isOn: isOn)
+			.disabled(model.canDisableSmartView(section) == false)
+	}
+
+	@ViewBuilder
+	private func typographySlider<Format: FormatStyle>(
+		_ title: String,
+		value: Binding<Double>,
+		in range: ClosedRange<Double>,
+		step: Double,
+		format: Format,
+		explicitAccessibilityValue: Bool = false,
+	) -> some View where Format.FormatInput == Double, Format.FormatOutput == String {
+		LabeledContent(title) {
+			Text(value.wrappedValue, format: format)
+				.foregroundStyle(.pigeonSecondary)
+		}
+		if explicitAccessibilityValue {
+			Slider(value: value, in: range, step: step, label: { Text(title) })
+				.accessibilityValue(Text(value.wrappedValue, format: format))
+		} else {
+			Slider(value: value, in: range, step: step, label: { Text(title) })
 		}
 	}
 

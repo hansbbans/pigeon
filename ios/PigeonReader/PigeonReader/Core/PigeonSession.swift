@@ -6,6 +6,18 @@ struct PigeonSession: Codable, Equatable, Sendable {
 	let token: String
 }
 
+extension String {
+	nonisolated var sha256Hex: String {
+		SHA256.hash(data: Data(utf8)).reduce(into: "") { result, byte in
+			let hex = String(byte, radix: 16)
+			if hex.count == 1 {
+				result.append("0")
+			}
+			result.append(contentsOf: hex)
+		}
+	}
+}
+
 extension PigeonSession {
 	/// Returns an opaque, stable identity for session-scoped local preferences.
 	///
@@ -15,15 +27,7 @@ extension PigeonSession {
 	/// server URL keeps credentials out of UserDefaults keys while keeping the same account
 	/// stable across reconnects.
 	var storageIdentity: String {
-		let material = "\(normalizedArticleFilterServerURL)\u{0}\(token)"
-		let digest = SHA256.hash(data: Data(material.utf8))
-		return digest.reduce(into: "") { result, byte in
-			let hex = String(byte, radix: 16)
-			if hex.count == 1 {
-				result.append("0")
-			}
-			result.append(contentsOf: hex)
-		}
+		"\(normalizedArticleFilterServerURL)\u{0}\(token)".sha256Hex
 	}
 
 	var articleFilterStorageIdentity: String { storageIdentity }

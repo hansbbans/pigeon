@@ -1,4 +1,3 @@
-import CryptoKit
 import Foundation
 
 /// The body that is safe to hand to the structured HTML renderer.
@@ -35,15 +34,8 @@ final class ReaderPreparationStore {
 
 		init(article: Recommendation) {
 			articleID = article.id
-			bodyDigest = Self.digest(article.html)
+			bodyDigest = article.html.sha256Hex
 			originalURL = article.originalURL?.absoluteString
-		}
-
-		private static func digest(_ html: String) -> String {
-			SHA256.hash(data: Data(html.utf8)).map { byte in
-				let value = String(byte, radix: 16)
-				return value.count == 1 ? "0\(value)" : value
-			}.joined()
 		}
 	}
 
@@ -51,33 +43,26 @@ final class ReaderPreparationStore {
 		var preparedBody: PreparedReaderBody?
 		var readerDocument: ReaderViewDocument?
 		var scrollAnchors: [String: ReaderScrollAnchor] = [:]
-		var byteCost = 0
 	}
 
-	private let capacity: Int
-	private let byteCapacity: Int
-	private var entries: [Key: Entry] = [:]
-	private var leastRecentlyUsed: [Key] = []
+	private var cache: ReaderFeedThumbnailMemoryCache<Key, Entry>
 	private var inFlight: [Key: Task<PreparedReaderBody?, Never>] = [:]
 	private var inFlightIDs: [Key: UUID] = [:]
 	private var generation = UUID()
-	private var cachedBytes = 0
 	private var memoizedKey: (articleID: String, html: String, originalURL: URL?, value: Key)?
 
 	init(
 		capacity: Int = ReaderPreparationStore.defaultCapacity,
 		byteCapacity: Int = ReaderPreparationStore.defaultByteCapacity,
 	) {
-		self.capacity = max(capacity, 1)
-		self.byteCapacity = max(byteCapacity, 1)
+		cache = ReaderFeedThumbnailMemoryCache(capacity: capacity, byteCapacity: byteCapacity)
 	}
 
 	/// Prepares only the already-downloaded feed body. It never follows the
 	/// article URL or otherwise performs network I/O.
 	func prepare(article: Recommendation) async {
 		let key = contentKey(for: article)
-		if entries[key]?.preparedBody != nil {
-			touch(key)
+		if cache.value(for: key)?.preparedBody != nil {
 			return
 		}
 
@@ -105,61 +90,29 @@ final class ReaderPreparationStore {
 		}
 
 		if let preparedBody {
-			var entry = entries[key] ?? Entry()
-			cachedBytes -= entry.byteCost
-			entry.preparedBody = preparedBody
-			entry.byteCost = byteCost(for: key, entry: entry)
-			entries[key] = entry
-			cachedBytes += entry.byteCost
-			touch(key)
+			updateEntry(for: key) { $0.preparedBody = preparedBody }
 		}
 		finishInFlight(key: key, taskID: taskID)
-		trimToCapacity()
 	}
 
 	func preparedBody(for article: Recommendation) -> PreparedReaderBody? {
-		let key = contentKey(for: article)
-		let preparedBody = entries[key]?.preparedBody
-		if preparedBody != nil { touch(key) }
-		return preparedBody
+		cache.value(for: contentKey(for: article))?.preparedBody
 	}
 
 	func cachedReaderDocument(for article: Recommendation) -> ReaderViewDocument? {
-		let key = contentKey(for: article)
-		let readerDocument = entries[key]?.readerDocument
-		if readerDocument != nil { touch(key) }
-		return readerDocument
+		cache.value(for: contentKey(for: article))?.readerDocument
 	}
 
 	func cacheReaderDocument(_ document: ReaderViewDocument, for article: Recommendation) {
-		let key = contentKey(for: article)
-		var entry = entries[key] ?? Entry()
-		cachedBytes -= entry.byteCost
-		entry.readerDocument = document
-		entry.byteCost = byteCost(for: key, entry: entry)
-		entries[key] = entry
-		cachedBytes += entry.byteCost
-		touch(key)
-		trimToCapacity()
+		updateEntry(for: contentKey(for: article)) { $0.readerDocument = document }
 	}
 
 	func scrollAnchor(for article: Recommendation, mode: String) -> ReaderScrollAnchor? {
-		let key = contentKey(for: article)
-		let anchor = entries[key]?.scrollAnchors[mode]
-		if anchor != nil { touch(key) }
-		return anchor
+		cache.value(for: contentKey(for: article))?.scrollAnchors[mode]
 	}
 
 	func cacheScrollAnchor(_ anchor: ReaderScrollAnchor, for article: Recommendation, mode: String) {
-		let key = contentKey(for: article)
-		var entry = entries[key] ?? Entry()
-		cachedBytes -= entry.byteCost
-		entry.scrollAnchors[mode] = anchor
-		entry.byteCost = byteCost(for: key, entry: entry)
-		entries[key] = entry
-		cachedBytes += entry.byteCost
-		touch(key)
-		trimToCapacity()
+		updateEntry(for: contentKey(for: article)) { $0.scrollAnchors[mode] = anchor }
 	}
 
 	func contentIdentity(for article: Recommendation) -> String {
@@ -185,24 +138,13 @@ final class ReaderPreparationStore {
 		inFlight.values.forEach { $0.cancel() }
 		inFlight.removeAll()
 		inFlightIDs.removeAll()
-		entries.removeAll()
-		leastRecentlyUsed.removeAll()
-		cachedBytes = 0
+		cache.removeAll()
 	}
 
-	private func touch(_ key: Key) {
-		leastRecentlyUsed.removeAll { $0 == key }
-		leastRecentlyUsed.append(key)
-	}
-
-	private func trimToCapacity() {
-		while (entries.count > capacity || cachedBytes > byteCapacity), let oldest = leastRecentlyUsed.first {
-			leastRecentlyUsed.removeFirst()
-			if let entry = entries.removeValue(forKey: oldest) {
-				cachedBytes -= entry.byteCost
-			}
-		}
-		leastRecentlyUsed.removeAll { entries[$0] == nil }
+	private func updateEntry(for key: Key, mutate: (inout Entry) -> Void) {
+		var entry = cache.value(for: key) ?? Entry()
+		mutate(&entry)
+		cache.insert(entry, for: key, cost: byteCost(for: key, entry: entry))
 	}
 
 	private func finishInFlight(key: Key, taskID: UUID) {

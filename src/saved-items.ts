@@ -8,6 +8,7 @@
 
 import { boundedStoredUrl, truncateUtf8 } from './content-size';
 import { createCanonicalItemUuid, findItemByAnyId, googleReaderItemId } from './item-identity';
+import { boundedText, errorMessage, isRecord, methodError, PayloadTooLarge, sha256Hex } from './shared';
 import type { Env } from './types';
 import { extractYouTubeVideoId, type MediaKind } from './youtube';
 
@@ -99,8 +100,7 @@ function withoutTrackingParams(search: string, isYouTube: boolean): string {
 
 /** `saved:` plus the hex SHA-256 of the normalized URL; the items.message_id dedupe key. */
 export async function savedMessageId(normalizedUrl: string): Promise<string> {
-	const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(normalizedUrl));
-	return `saved:${[...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, '0')).join('')}`;
+	return `saved:${await sha256Hex(normalizedUrl)}`;
 }
 
 /** Title shown until extraction finishes: host plus path, without a bare trailing slash. */
@@ -215,19 +215,21 @@ export async function handleSavedRequest(request: Request, env: Env): Promise<Re
 	const path = new URL(request.url).pathname;
 	try {
 		if (path === '/api/v1/saved') {
-			if (request.method !== 'POST') return methodNotAllowed('POST');
+			if (request.method !== 'POST') return methodError('POST');
 			return await handleSave(request, env);
 		}
 		const content = /^\/api\/v1\/saved\/([^/]+)\/content$/.exec(path);
 		if (content) {
-			if (request.method !== 'PUT') return methodNotAllowed('PUT');
+			if (request.method !== 'PUT') return methodError('PUT');
 			return await handleContentUpload(request, env, content[1]);
 		}
 		return new Response('Not found', { status: 404 });
 	} catch (error) {
 		if (error instanceof BadRequest) return Response.json({ error: error.message }, { status: 400 });
-		if (error instanceof PayloadTooLarge) return Response.json({ error: error.message }, { status: 413 });
-		console.error('[Saved] Request failed', error instanceof Error ? error.message : String(error));
+		if (error instanceof PayloadTooLarge) {
+			return Response.json({ error: `Request body must be at most ${MAX_SAVE_REQUEST_BYTES} bytes` }, { status: 413 });
+		}
+		console.error('[Saved] Request failed', errorMessage(error));
 		return Response.json({ error: 'Could not save the item' }, { status: 503 });
 	}
 }
@@ -246,8 +248,7 @@ async function handleSave(request: Request, env: Env): Promise<Response> {
 		.bind(messageId).first<SavedRow>();
 	if (!existing) {
 		const id = await createCanonicalItemUuid({
-			feedKey: SAVED_FEED_KEY, id: null, messageId, subject: '', htmlContent: '',
-			fromName: null, fromEmail: null, receivedAt: '',
+			feedKey: SAVED_FEED_KEY, id: null, messageId, subject: '', fromEmail: null, receivedAt: '',
 		});
 		const mediaKind = urlMediaKind === 'video' ? 'video' : (content?.mediaKind ?? 'text');
 		const state: ExtractionState = content && (content.html !== null || mediaKind === 'video') ? 'done' : 'pending';
@@ -419,29 +420,8 @@ function currentState(row: SavedRow): ExtractionState {
 	return row.extraction_state === 'done' || row.extraction_state === 'failed' ? row.extraction_state : 'pending';
 }
 
-class PayloadTooLarge extends Error {}
-
 async function readJsonBody(request: Request): Promise<unknown> {
-	const declared = Number(request.headers.get('Content-Length') ?? '0');
-	if (Number.isFinite(declared) && declared > MAX_SAVE_REQUEST_BYTES) {
-		throw new PayloadTooLarge(`Request body must be at most ${MAX_SAVE_REQUEST_BYTES} bytes`);
-	}
-	// Count bytes as they arrive: a chunked request has no Content-Length to trust.
-	const decoder = new TextDecoder();
-	let text = '';
-	let received = 0;
-	const reader = request.body?.getReader();
-	while (reader) {
-		const { done, value } = await reader.read();
-		if (done) break;
-		received += value.byteLength;
-		if (received > MAX_SAVE_REQUEST_BYTES) {
-			await reader.cancel().catch(() => undefined);
-			throw new PayloadTooLarge(`Request body must be at most ${MAX_SAVE_REQUEST_BYTES} bytes`);
-		}
-		text += decoder.decode(value, { stream: true });
-	}
-	text += decoder.decode();
+	const text = await boundedText(request, MAX_SAVE_REQUEST_BYTES);
 	try {
 		return JSON.parse(text) as unknown;
 	} catch {
@@ -475,14 +455,6 @@ function utf8Length(value: string): number {
 	// UTF-8 never takes fewer bytes than UTF-16 units, so a longer string is over the cap unencoded.
 	if (value.length > MAX_SAVED_HTML_BYTES) return value.length;
 	return new TextEncoder().encode(value).byteLength;
-}
-
-function methodNotAllowed(allow: string): Response {
-	return new Response('Method not allowed', { status: 405, headers: { Allow: allow } });
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-	return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
 /** Optional saved-item metadata on sync articles (omitted when null). */

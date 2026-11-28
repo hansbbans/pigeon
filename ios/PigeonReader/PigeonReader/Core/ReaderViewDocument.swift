@@ -38,7 +38,7 @@ struct ReaderViewDocument: Equatable, Sendable {
 		self.byline = byline?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
 		self.excerpt = excerpt?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
 		self.contentHTML = trimmedContent
-		self.leadImageURL = leadImageURL.flatMap(Self.safeWebURL)
+		self.leadImageURL = leadImageURL?.safeWebURL
 		self.wordCount = wordCount.flatMap { $0 >= 0 ? $0 : nil }
 		self.publishedAt = publishedAt
 		self.siteName = siteName?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
@@ -62,12 +62,69 @@ struct ReaderViewDocument: Equatable, Sendable {
 			textContent: payload["text"] as? String,
 		)
 	}
+}
 
-	private static func safeWebURL(_ url: URL) -> URL? {
-		guard let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https", url.host != nil else {
-			return nil
+enum ReaderViewError: Error, LocalizedError, Equatable, Sendable {
+	case invalidURL
+	case invalidResponse
+	case httpStatus(Int)
+	case responseTooLarge
+	case unsupportedContent
+	case readabilityUnavailable
+	case extractionFailed
+
+	var errorDescription: String? {
+		switch self {
+		case .invalidURL:
+			"Reader View needs a valid original web address."
+		case .invalidResponse:
+			"The original page returned an unexpected response."
+		case let .httpStatus(status) where status == 404:
+			"The original page was not found (HTTP 404). The web version of this newsletter may have expired or moved."
+		case let .httpStatus(status):
+			"The original page could not be loaded (HTTP \(status))."
+		case .responseTooLarge:
+			"The original page is too large to prepare safely."
+		case .unsupportedContent:
+			"The original address did not return an HTML page."
+		case .readabilityUnavailable:
+			"Reader View is unavailable in this build."
+		case .extractionFailed:
+			"Pigeon could not find a readable article on that page."
 		}
-		return url
+	}
+}
+
+enum ReaderViewLoadState: Equatable, Sendable {
+	case idle
+	case loading
+	case loaded
+	case unavailable
+	case failed(String)
+	case fallback(String)
+}
+
+enum ReaderViewDocumentOwnership {
+	/// Apply an extracted document only to the story that requested it.
+	static func shouldApply(extractedArticleID: String, visibleArticleID: String) -> Bool {
+		extractedArticleID == visibleArticleID
+	}
+
+	/// Hide a leftover document or error from the previous story until the new extract finishes.
+	static func presentedState(
+		stored: ReaderViewLoadState,
+		documentArticleID: String?,
+		visibleArticleID: String,
+	) -> ReaderViewLoadState {
+		guard let documentArticleID, documentArticleID != visibleArticleID else {
+			return stored
+		}
+		switch stored {
+		case .idle, .loading:
+			return stored
+		case .loaded, .unavailable, .failed, .fallback:
+			return .loading
+		}
 	}
 }
 

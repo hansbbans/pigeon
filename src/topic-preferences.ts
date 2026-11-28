@@ -1,3 +1,4 @@
+import { boundedText, isRecord, PayloadTooLarge } from './shared';
 import type { Env } from './types';
 
 export const MONITORED_TOPICS_META_KEY = 'personalization.monitored_topics.v1';
@@ -8,10 +9,6 @@ export const MAX_PERSONALIZATION_BODY_BYTES = 16 * 1024;
 
 interface MetaRow {
 	value: string | null;
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-	return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
 /** Normalize and validate the complete monitored-topic setting before writing. */
@@ -87,36 +84,12 @@ export async function saveMonitoredTopics(env: Env, topics: string[]): Promise<v
 }
 
 export async function readBoundedJson(request: Request): Promise<unknown> {
-	const contentLength = request.headers.get('Content-Length');
-	if (contentLength !== null) {
-		const parsedLength = Number.parseInt(contentLength, 10);
-		if (!Number.isFinite(parsedLength) || parsedLength < 0 || parsedLength > MAX_PERSONALIZATION_BODY_BYTES) {
-			throw new Error('Request body is too large');
-		}
-	}
-
-	let body = '';
-	if (request.body) {
-		const reader = request.body.getReader();
-		const decoder = new TextDecoder();
-		let byteLength = 0;
-		try {
-			while (true) {
-				const chunk = await reader.read();
-				if (chunk.done) {
-					body += decoder.decode();
-					break;
-				}
-				byteLength += chunk.value.byteLength;
-				if (byteLength > MAX_PERSONALIZATION_BODY_BYTES) {
-					await reader.cancel();
-					throw new Error('Request body is too large');
-				}
-				body += decoder.decode(chunk.value, { stream: true });
-			}
-		} finally {
-			reader.releaseLock();
-		}
+	let body: string;
+	try {
+		body = await boundedText(request, MAX_PERSONALIZATION_BODY_BYTES);
+	} catch (error) {
+		if (error instanceof PayloadTooLarge) throw new Error('Request body is too large');
+		throw error;
 	}
 	try {
 		return JSON.parse(body) as unknown;

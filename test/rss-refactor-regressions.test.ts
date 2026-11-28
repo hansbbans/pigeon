@@ -6,9 +6,8 @@ import { afterEach, test } from 'node:test';
 import {
 	buildRssItemStatements,
 	fetchAndStoreRssFeed,
-	htmlToBoundedText,
-	MAX_RSS_TEXT_CONTENT_SIZE,
 } from '../src/rss-fetcher';
+import { htmlToBoundedText, MAX_RSS_TEXT_CONTENT_SIZE } from '../src/preview-text';
 import { subscribeToFeed } from '../src/subscribe';
 import { handleGreaderRequest } from '../src/greader';
 import { generateApiToken } from '../src/api-auth';

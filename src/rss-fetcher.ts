@@ -19,7 +19,8 @@ import {
 import { parseFeed, rssItemIdentitySource, type FeedFormat, type ParsedFeed, type ParsedItem } from './rss-parser';
 import { resolveRssItemUrl, rewriteRssContentLinks } from './rss-links';
 import { assertBoundedIdentifier, boundedStoredUrl, MAX_TEXT_METADATA_BYTES, truncateUtf8 } from './content-size';
-import { decodeHtmlTextEntities } from './preview-text';
+import { htmlToBoundedText, MAX_RSS_TEXT_CONTENT_SIZE } from './preview-text';
+import { sha256Hex } from './shared';
 import type { Env } from './types';
 import { mediaKindForFeedItem } from './youtube';
 
@@ -141,10 +142,6 @@ const MAX_ITEMS_PER_FETCH = 50;
 const MAX_CONTENT_SIZE = 900_000;
 // Ten item columns plus two ownership bindings stay below D1's 100-parameter limit.
 const MAX_ITEMS_PER_INSERT = 9;
-/** Maximum stored plain-text excerpt used by topic matching. */
-export const MAX_RSS_TEXT_CONTENT_SIZE = 8_000;
-/** Maximum HTML source inspected when deriving a plain-text excerpt. */
-export const MAX_RSS_TEXT_SOURCE_SIZE = 32_000;
 const PERSISTENCE_LEASE_MINUTES = 3;
 // `items.created_at` is D1's clock and the attempt time is the Worker's. The margin only decides
 // whether to recount, so erring wide costs one extra count and never a stale one.
@@ -571,31 +568,6 @@ function escapeHtmlText(value: string): string {
 	return value.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
 }
 
-/**
- * Convert bounded RSS HTML to a compact text excerpt for topic matching.
- * Feed markup is untrusted, so comments and non-content containers are
- * removed before tags are stripped. Numeric entities are decoded only when
- * their code point is valid; malformed entities remain literal text.
- */
-export function htmlToBoundedText(value: string): string | null {
-	const source = value.slice(0, MAX_RSS_TEXT_SOURCE_SIZE);
-	const text = decodeHtmlTextEntities(
-		source
-			.replace(/<!--[\s\S]*?(?:-->|$)/g, ' ')
-			.replace(/<head\b[^>]*>[\s\S]*?(?:<\/head\s*>|$)/gi, ' ')
-			.replace(/<(style|script)\b[^>]*>[\s\S]*?(?:<\/\1\s*>|$)/gi, ' ')
-			.replace(/<br\b[^>]*\/?>/gi, ' ')
-			.replace(/<\/(p|div|li|tr|td|th|section|article|h[1-6])>/gi, ' ')
-			.replace(/<[^>]+>/g, ' '),
-	);
-	const normalized = text
-		.replace(/\u00a0/g, ' ')
-		.replace(/\s+/g, ' ')
-		.trim()
-		.slice(0, MAX_RSS_TEXT_CONTENT_SIZE);
-	return normalized || null;
-}
-
 function makeResult(input: {
 	feed: FeedToFetch;
 	outcome: RefreshOutcome;
@@ -896,12 +868,6 @@ function latestTimestamp(values: Array<string | null | undefined>): string | nul
 		if (Number.isFinite(time) && time > latest) latest = time;
 	}
 	return Number.isFinite(latest) ? new Date(latest).toISOString() : null;
-}
-
-async function sha256Hex(input: string): Promise<string> {
-	const data = new TextEncoder().encode(input);
-	const hash = await crypto.subtle.digest('SHA-256', data);
-	return [...new Uint8Array(hash)].map((byte) => byte.toString(16).padStart(2, '0')).join('');
 }
 
 function hexToUuid(hex: string): string {

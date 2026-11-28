@@ -23,20 +23,11 @@ struct ReaderHomeTilesView: View {
 
 		ScrollView {
 			VStack(alignment: .leading, spacing: 24) {
-				LazyVGrid(columns: viewColumns(for: tiles), spacing: 10) {
-					ForEach(tiles.viewItems) { item in
-						Button {
-							model.select(item: item)
-						} label: {
-							ReaderHomeViewTile(item: item)
-						}
-						.buttonStyle(ReaderHomeTileButtonStyle())
-						.accessibilityLabel(item.title)
-						.accessibilityValue("\(item.unreadCount) unread")
-						.accessibilityIdentifier(ReaderSidebarAccessibility.item(item.id))
-						.keyboardShortcut(item.smartSection?.keyboardKey ?? "1", modifiers: .command)
-					}
-				}
+				ReaderHomeViewTilesGrid(
+					items: tiles.viewItems,
+					availableWidth: availableWidth,
+					onSelect: { model.select(item: $0) },
+				)
 
 				if tiles.folders.isEmpty == false {
 					VStack(alignment: .leading, spacing: 10) {
@@ -114,25 +105,9 @@ struct ReaderHomeTilesView: View {
 	}
 
 	private func makeTiles() -> ReaderHomeTiles {
-		let snapshot = ReaderSidebarPresentationSnapshot.make(
-			accountID: model.session?.storageIdentity,
-			selectedNavigationID: model.selectedNavigationID,
-			sidebarFilter: model.sidebarFilter,
-			enabledSmartViewSections: model.enabledSmartViewSections,
-			navigation: model.navigation,
-		)
-		return ReaderHomeTiles.make(snapshot: snapshot, navigation: model.navigation) { folder in
+		ReaderHomeTiles.make(snapshot: model.sidebarPresentationSnapshot, navigation: model.navigation) { folder in
 			model.hasCachedCollection(folder) ? model.allArticles(for: folder) : nil
 		}
-	}
-
-	private func viewColumns(for tiles: ReaderHomeTiles) -> [GridItem] {
-		let count = ReaderHomeTiles.viewColumnCount(
-			itemCount: tiles.viewItems.count,
-			usesAccessibilitySize: dynamicTypeSize.isAccessibilitySize,
-			availableWidth: availableWidth,
-		)
-		return Array(repeating: GridItem(.flexible(), spacing: 10), count: count)
 	}
 
 	private var folderColumns: [GridItem] {
@@ -141,6 +116,48 @@ struct ReaderHomeTilesView: View {
 			availableWidth: availableWidth,
 		)
 		return Array(repeating: GridItem(.flexible(), spacing: 10), count: count)
+	}
+}
+
+struct ReaderHomeViewTilesGrid: View {
+	@Environment(\.dynamicTypeSize) private var dynamicTypeSize
+	let items: [ReaderNavigationItem]
+	let availableWidth: Double?
+	let onSelect: (ReaderNavigationItem) -> Void
+
+	var body: some View {
+		let count = ReaderHomeTiles.viewColumnCount(
+			itemCount: items.count,
+			usesAccessibilitySize: dynamicTypeSize.isAccessibilitySize,
+			availableWidth: availableWidth,
+		)
+		let columns = Array(repeating: GridItem(.flexible(), spacing: 10), count: count)
+		LazyVGrid(columns: columns, spacing: 10) {
+			ForEach(items) { item in
+				Button {
+					onSelect(item)
+				} label: {
+					ReaderHomeViewTile(item: item)
+				}
+				.buttonStyle(ReaderHomeTileButtonStyle())
+				.accessibilityLabel(item.title)
+				.accessibilityValue("\(item.unreadCount) unread")
+				.accessibilityIdentifier(ReaderSidebarAccessibility.item(item.id))
+				.keyboardShortcut(item.smartSection?.keyboardKey ?? "1", modifiers: .command)
+			}
+		}
+	}
+}
+
+extension ReaderAppModel {
+	var sidebarPresentationSnapshot: ReaderSidebarPresentationSnapshot {
+		ReaderSidebarPresentationSnapshot.make(
+			accountID: session?.storageIdentity,
+			selectedNavigationID: selectedNavigationID,
+			sidebarFilter: sidebarFilter,
+			enabledSmartViewSections: enabledSmartViewSections,
+			navigation: navigation,
+		)
 	}
 }
 

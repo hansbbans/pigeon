@@ -150,20 +150,10 @@ struct PersonalizationSettingsView: View {
 			monitoredTopics = []
 			newTopic = ""
 			topicMessage = nil
-			let accountID = model.session?.storageIdentity
-			await model.loadPersonalization()
-			guard !Task.isCancelled,
-				model.session?.storageIdentity == accountID,
-				let snapshot = model.personalization else { return }
-			monitoredTopics = snapshot.monitoredTopics
+			await refreshMonitoredTopics()
 		}
 		.refreshable {
-			let accountID = model.session?.storageIdentity
-			await model.loadPersonalization()
-			guard !Task.isCancelled,
-				model.session?.storageIdentity == accountID,
-				let snapshot = model.personalization else { return }
-			monitoredTopics = snapshot.monitoredTopics
+			await refreshMonitoredTopics()
 		}
 		.sheet(isPresented: Binding(
 			get: { exportText != nil },
@@ -186,6 +176,15 @@ struct PersonalizationSettingsView: View {
 		}
 	}
 
+	private func refreshMonitoredTopics() async {
+		let accountID = model.session?.storageIdentity
+		await model.loadPersonalization()
+		guard !Task.isCancelled,
+			model.session?.storageIdentity == accountID,
+			let snapshot = model.personalization else { return }
+		monitoredTopics = snapshot.monitoredTopics
+	}
+
 	private func addTopic() {
 		// While the saved topics are still loading, the list here is empty or
 		// stale. Saving then would replace the server's topics with one topic.
@@ -204,42 +203,28 @@ struct PersonalizationSettingsView: View {
 			showTopicError(PersonalizationTopicValidationError.tooMany.localizedDescription)
 			return
 		}
-
-		let accountID = model.session?.storageIdentity
-		let previousTopics = monitoredTopics
-		let submittedDraft = newTopic
-		monitoredTopics.append(topic)
-		let proposedTopics = monitoredTopics
-		Task { @MainActor in
-			let saved = await model.saveMonitoredTopics(proposedTopics)
-			guard !Task.isCancelled, model.session?.storageIdentity == accountID else { return }
-			if saved {
-				monitoredTopics = model.personalization?.monitoredTopics ?? proposedTopics
-				if newTopic == submittedDraft {
-					newTopic = ""
-				}
-				topicMessage = "Topics saved."
-				topicMessageIsError = false
-			} else {
-				monitoredTopics = previousTopics
-				showTopicError(model.personalizationErrorMessage ?? "Topics could not be saved. Try again.")
-			}
-		}
+		persistTopics(proposed: monitoredTopics + [topic], submittedDraft: newTopic)
 	}
 
 	private func removeTopic(_ topic: String) {
 		guard model.isUpdatingPersonalization == false, model.isLoadingPersonalization == false else { return }
-		let accountID = model.session?.storageIdentity
-		let previousTopics = monitoredTopics
-		monitoredTopics.removeAll { $0 == topic }
-		let proposedTopics = monitoredTopics
 		model.clearPersonalizationError()
 		topicMessage = nil
+		persistTopics(proposed: monitoredTopics.filter { $0 != topic })
+	}
+
+	private func persistTopics(proposed proposedTopics: [String], submittedDraft: String? = nil) {
+		let accountID = model.session?.storageIdentity
+		let previousTopics = monitoredTopics
+		monitoredTopics = proposedTopics
 		Task { @MainActor in
 			let saved = await model.saveMonitoredTopics(proposedTopics)
 			guard !Task.isCancelled, model.session?.storageIdentity == accountID else { return }
 			if saved {
 				monitoredTopics = model.personalization?.monitoredTopics ?? proposedTopics
+				if let submittedDraft, newTopic == submittedDraft {
+					newTopic = ""
+				}
 				topicMessage = "Topics saved."
 				topicMessageIsError = false
 			} else {

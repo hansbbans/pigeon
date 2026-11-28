@@ -1,9 +1,9 @@
+import { sha256Hex } from './shared';
+
 const AUTH_PREFIX = 'GoogleLogin auth=pigeon/';
 
-export async function generateApiToken(password: string): Promise<string> {
-	const data = new TextEncoder().encode(password);
-	const hash = await crypto.subtle.digest('SHA-256', data);
-	return [...new Uint8Array(hash)].map((b) => b.toString(16).padStart(2, '0')).join('');
+export function generateApiToken(password: string): Promise<string> {
+	return sha256Hex(password);
 }
 
 /** Compares every byte regardless of where the first difference is. */

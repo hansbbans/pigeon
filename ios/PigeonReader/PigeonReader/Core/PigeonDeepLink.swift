@@ -22,8 +22,7 @@ nonisolated enum PigeonDeepLink: Equatable, Sendable {
 			self = .article(value, collection: collection?.isEmpty == false ? collection : nil)
 		case "add":
 			guard let raw = queryItems?.first(where: { $0.name == "url" })?.value,
-				let feedURL = URL(string: raw), let scheme = feedURL.scheme?.lowercased(),
-				["http", "https"].contains(scheme), feedURL.host != nil else { return nil }
+				let feedURL = URL(string: raw), feedURL.isSafeWebURL else { return nil }
 			self = .add(feedURL)
 		default: return nil
 		}

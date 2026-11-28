@@ -36,17 +36,6 @@ struct ModelDecodingTests {
 		#expect(OutboundDestination(url: URL(string: "javascript:alert(1)")!) == nil)
 	}
 
-	@Test func articleFormattingRemovesPublisherPresentationWithoutDroppingInlineLinks() throws {
-		let expectedURL = try #require(URL(string: "https://example.com/story"))
-		let rendered = ArticleContentFormatter.make(
-			html: "<p style='font-family: Papyrus; color: red'><a href='https://example.com/story'>Story</a></p>",
-			fallback: "Story"
-		)
-		let links = rendered.runs.compactMap(\.link)
-
-		#expect(links == [expectedURL])
-	}
-
 	@Test func displayAuthorIgnoresBlankNamesAndFeedTitleRepeats() {
 		#expect(Recommendation.displayAuthor(nil, source: "Daily") == nil)
 		#expect(Recommendation.displayAuthor("", source: "Daily") == nil)

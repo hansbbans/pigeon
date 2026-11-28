@@ -191,7 +191,7 @@ nonisolated struct PendingSavedLinkQueue: Sendable {
 	/// Adds a link, or refreshes the title of one already queued.
 	@discardableResult
 	func enqueue(url: URL, title: String?, now: Date = .now) -> PendingSavedLink? {
-		guard let scheme = url.scheme?.lowercased(), ["http", "https"].contains(scheme), url.host != nil else { return nil }
+		guard url.isSafeWebURL else { return nil }
 		let trimmedTitle = title?.trimmingCharacters(in: .whitespacesAndNewlines)
 		let link = PendingSavedLink(
 			id: Self.fileStem(for: url),
@@ -278,9 +278,7 @@ nonisolated enum SharedShareItem {
 	}
 
 	static func isWebURL(_ url: URL) -> Bool {
-		guard url.isFileURL == false, url.user == nil, url.password == nil, url.host != nil else { return false }
-		guard let scheme = url.scheme?.lowercased() else { return false }
-		return scheme == "http" || scheme == "https"
+		url.isFileURL == false && url.user == nil && url.password == nil && url.isSafeWebURL
 	}
 
 	static func normalizedTitle(_ raw: String?) -> String? {

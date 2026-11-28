@@ -13,16 +13,17 @@ import {
 } from './engagement';
 import { ensureDatabaseSchema } from './migrations';
 import { googleReaderItemId, parseGoogleReaderItemRowid } from './item-identity';
+import { batchJsonArrayByBytes, chunkValues, errorMessage } from './shared';
 
 // --- ID conversion utilities ---
 
 function isMissingColumnError(error: unknown, columnName: string): boolean {
-	const message = error instanceof Error ? error.message : String(error);
+	const message = errorMessage(error);
 	return message.includes('no such column') && message.includes(columnName);
 }
 
 function isMissingTableError(error: unknown, tableName: string): boolean {
-	const message = error instanceof Error ? error.message : String(error);
+	const message = errorMessage(error);
 	return message.includes('no such table') && message.includes(tableName);
 }
 
@@ -136,35 +137,13 @@ interface StreamRow {
 	content_version: number;
 }
 
-function chunkValues<T>(values: T[], size: number): T[][] {
-	const chunks: T[][] = [];
-	for (let i = 0; i < values.length; i += size) {
-		chunks.push(values.slice(i, i + size));
-	}
-	return chunks;
-}
-
 // JSON membership uses one binding instead of one per ID, while bounded groups
 // keep unusually long stored feed keys below the database's parameter limit.
 function membershipPages(values: Array<string | number>): string[] {
-	const pages: string[] = [];
-	const encoder = new TextEncoder();
-	let entries: string[] = [];
-	let bytes = 2;
-	for (const value of values) {
-		const entry = JSON.stringify(value);
-		const entryBytes = encoder.encode(entry).byteLength;
-		if (entryBytes + 2 > MAX_MEMBERSHIP_PAYLOAD_BYTES) throw new Error('Feed identifier exceeds database parameter limit');
-		if (entries.length > 0 && bytes + 1 + entryBytes > MAX_MEMBERSHIP_PAYLOAD_BYTES) {
-			pages.push(`[${entries.join(',')}]`);
-			entries = [];
-			bytes = 2;
-		}
-		bytes += entryBytes + (entries.length > 0 ? 1 : 0);
-		entries.push(entry);
-	}
-	if (entries.length > 0) pages.push(`[${entries.join(',')}]`);
-	return pages;
+	return batchJsonArrayByBytes(values, {
+		maxBytes: MAX_MEMBERSHIP_PAYLOAD_BYTES,
+		errorMessage: 'Feed identifier exceeds database parameter limit',
+	}).map((batch) => batch.json);
 }
 
 async function runStatementChunks(env: Env, statements: D1PreparedStatement[]): Promise<void> {

@@ -308,7 +308,6 @@ export async function createBrowserHarness(options?: {
 		['reader-grid', createElement('', [], 'div', registerFocus)],
 		['sidebar-column-resizer', createElement('', [], 'button', registerFocus)],
 		['stream-column-resizer', createElement('', [], 'button', registerFocus)],
-		['reader-window-address', createElement('', [], 'div', registerFocus)],
 		['login-form', createElement('', [], 'form', registerFocus)],
 		['login-error', createElement('', [], 'div', registerFocus)],
 		['password-input', createElement('secret-password', [], 'input', registerFocus)],

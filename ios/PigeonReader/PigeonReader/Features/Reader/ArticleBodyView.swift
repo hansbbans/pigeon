@@ -14,7 +14,6 @@ struct ArticleBodyView: View {
 	let lineHeight: Double
 	let theme: ReaderTheme
 	let remoteImagePolicy: ReaderRemoteImagePolicy
-	let findQuery: String
 	let imageProxySession: PigeonSession?
 	let preparedBody: PreparedReaderBody?
 	let openedDestination: (OutboundDestination) -> Void
@@ -49,7 +48,6 @@ struct ArticleBodyView: View {
 		lineHeight: Double,
 		theme: ReaderTheme = .system,
 		remoteImagePolicy: ReaderRemoteImagePolicy = .normal,
-		findQuery: String = "",
 		imageProxySession: PigeonSession? = nil,
 		preparedBody: PreparedReaderBody? = nil,
 		openedDestination: @escaping (OutboundDestination) -> Void,
@@ -65,7 +63,6 @@ struct ArticleBodyView: View {
 		self.lineHeight = lineHeight
 		self.theme = theme
 		self.remoteImagePolicy = remoteImagePolicy
-		self.findQuery = findQuery
 		self.imageProxySession = imageProxySession
 		self.preparedBody = preparedBody
 		self.openedDestination = openedDestination
@@ -265,7 +262,6 @@ struct ArticleBodyView: View {
 			theme: theme,
 			typeface: readerTypeface,
 			remoteImagePolicy: remoteImagePolicy,
-			findQuery: findQuery,
 			imageProxySession: imageProxySession,
 			contentHeight: $webViewHeight,
 			onLink: handleLink,

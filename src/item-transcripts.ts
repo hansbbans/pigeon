@@ -30,9 +30,9 @@
  * a few milliseconds; test/item-transcripts.test.ts times it. Contract: docs/superpowers/plans/2026-11-03-read-it-later-05-transcripts.md.
  */
 
-import { boundedBytes, failure, jsonHeaders, PayloadTooLarge } from './browser-reading-api';
 import { truncateUtf8 } from './content-size';
 import { findItemByAnyId } from './item-identity';
+import { boundedBytes, failure, isRecord, jsonHeaders, PayloadTooLarge, sha256Hex } from './shared';
 import { toISO8601 } from './timestamps';
 import type { Env } from './types';
 import { extractYouTubeVideoId } from './youtube';
@@ -150,8 +150,7 @@ export async function parseTranscriptDocument(value: unknown): Promise<ParsedTra
 	if (json.length > MAX_TRANSCRIPT_JSON_BYTES) throw tooLarge(`A stored transcript is at most ${MAX_TRANSCRIPT_JSON_BYTES} bytes`);
 	const encoded = new TextEncoder().encode(json);
 	if (encoded.byteLength > MAX_TRANSCRIPT_JSON_BYTES) throw tooLarge(`A stored transcript is at most ${MAX_TRANSCRIPT_JSON_BYTES} bytes`);
-	const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', encoded));
-	const sha256 = Array.from(digest, (byte) => byte.toString(16).padStart(2, '0')).join('');
+	const sha256 = await sha256Hex(encoded);
 	const text = [...chapters.map((chapter) => chapter.title), ...segments.map((segment) => segment.text)].join('\n');
 	return { document, json, text, bytes: encoded.byteLength, sha256 };
 }
@@ -261,8 +260,4 @@ function tooLarge(message: string): TranscriptError {
 
 function invalid(message: string): TranscriptError {
 	return new TranscriptError(message, 400, 'invalid_transcript');
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-	return typeof value === 'object' && value !== null && !Array.isArray(value);
 }

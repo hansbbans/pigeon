@@ -96,9 +96,7 @@ struct PigeonAPIClient: Sendable {
 	}
 
 	private static func isExpiredRecommendationContinuation(_ message: String) -> Bool {
-		guard let data = message.data(using: .utf8),
-			let payload = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return false }
-		return payload["code"] as? String == "recommendation_continuation_expired"
+		PigeonError.serverCode(in: Data(message.utf8)) == "recommendation_continuation_expired"
 	}
 
 	private func loadRecommendations(for section: ReaderSection, limit: Int) async throws -> [Recommendation] {
@@ -141,12 +139,7 @@ struct PigeonAPIClient: Sendable {
 	}
 
 	func retryFeed(feedKey: String) async throws {
-		var request = makeAuthorizedRequest(url: session.baseURL.appending(path: "app/status/retry"))
-		request.httpMethod = "POST"
-		request.setValue("application/json; charset=utf-8", forHTTPHeaderField: "Content-Type")
-		request.httpBody = try JSONEncoder().encode(["feed_key": feedKey])
-		let (data, response) = try await httpClient.data(for: request)
-		try Self.validate(response: response, data: data)
+		_ = try await sendJSON(path: "app/status/retry", method: "POST", body: ["feed_key": feedKey])
 	}
 
 	func staleFeeds(days: Int = 90) async throws -> StaleFeedSnapshot {
@@ -158,14 +151,11 @@ struct PigeonAPIClient: Sendable {
 
 	func setStaleFeedsArchived(_ feedKeys: [String], action: StaleFeedArchiveAction) async throws {
 		guard feedKeys.isEmpty == false else { return }
-		var request = makeAuthorizedRequest(url: session.baseURL.appending(path: "api/v1/stale-feeds"))
-		request.httpMethod = "POST"
-		request.setValue("application/json; charset=utf-8", forHTTPHeaderField: "Content-Type")
-		request.httpBody = try JSONEncoder().encode(
-			StaleFeedArchiveRequest(action: action, feedKeys: Array(feedKeys.prefix(100)))
+		_ = try await sendJSON(
+			path: "api/v1/stale-feeds",
+			method: "POST",
+			body: StaleFeedArchiveRequest(action: action, feedKeys: Array(feedKeys.prefix(100))),
 		)
-		let (data, response) = try await httpClient.data(for: request)
-		try Self.validate(response: response, data: data)
 	}
 
 	func incrementalSync(cursor: String?, limit: Int = 200) async throws -> IncrementalSyncPage {
@@ -196,13 +186,12 @@ struct PigeonAPIClient: Sendable {
 		guard ids.isEmpty == false else {
 			return LibraryArticlesResponse(articles: [], missing: [])
 		}
-		var request = makeAuthorizedRequest(url: session.baseURL.appending(path: "api/v1/library/articles"))
-		request.httpMethod = "POST"
-		request.setValue("application/json; charset=utf-8", forHTTPHeaderField: "Content-Type")
-		request.httpBody = try JSONEncoder().encode(["ids": Array(ids.prefix(50))])
-		request.timeoutInterval = 30
-		let (data, response) = try await httpClient.data(for: request)
-		try Self.validate(response: response, data: data)
+		let data = try await sendJSON(
+			path: "api/v1/library/articles",
+			method: "POST",
+			body: ["ids": Array(ids.prefix(50))],
+			timeoutInterval: 30,
+		)
 		return try await Self.decodeOffMain(LibraryArticlesResponse.self, from: data)
 	}
 
@@ -210,12 +199,11 @@ struct PigeonAPIClient: Sendable {
 		guard mutations.isEmpty == false else {
 			return OfflineMutationBatchResponse(results: [])
 		}
-		var request = makeAuthorizedRequest(url: session.baseURL.appending(path: "api/v1/mutations"))
-		request.httpMethod = "POST"
-		request.setValue("application/json; charset=utf-8", forHTTPHeaderField: "Content-Type")
-		request.httpBody = try JSONEncoder().encode(OfflineMutationEnvelope(mutations: Array(mutations.prefix(100))))
-		let (data, response) = try await httpClient.data(for: request)
-		try Self.validate(response: response, data: data)
+		let data = try await sendJSON(
+			path: "api/v1/mutations",
+			method: "POST",
+			body: OfflineMutationEnvelope(mutations: Array(mutations.prefix(100))),
+		)
 		let decoded = try decoder.decode(OfflineMutationBatchResponse.self, from: data)
 		guard Set(decoded.results.map(\.mutationId)).count == decoded.results.count else {
 			// OfflineMutationReplayer indexes receipts by mutation ID. Duplicate
@@ -237,9 +225,11 @@ struct PigeonAPIClient: Sendable {
 		let weekBounds = ReaderLocalDayBounds.lastSevenDays(endingWith: bounds.start)
 		async let subscriptions = readerSubscriptions()
 		async let unreadCounts = readerUnreadCounts()
-		async let starredUnreadCount = unreadCountIfAvailable(in: "user/-/state/com.google/starred")
-		async let todayUnreadCount = unreadCountIfAvailable(on: bounds)
-		async let lastSevenDaysUnreadCount = countsLastSevenDays ? unreadArticleCountIfAvailable(in: weekBounds) : nil
+		async let starredUnreadCount = ignoringNonCancellationErrors { try await self.unreadCount(in: "user/-/state/com.google/starred") }
+		async let todayUnreadCount = ignoringNonCancellationErrors { try await self.unreadCount(on: bounds) }
+		async let lastSevenDaysUnreadCount = countsLastSevenDays
+			? ignoringNonCancellationErrors { try await self.unreadArticleCount(in: weekBounds) }
+			: nil
 		return try await ReaderNavigationSnapshot(
 			subscriptions: subscriptions,
 			unreadCounts: unreadCounts,
@@ -546,9 +536,9 @@ struct PigeonAPIClient: Sendable {
 		}
 	}
 
-	private func unreadCountIfAvailable(in streamID: String) async throws -> Int? {
+	private func ignoringNonCancellationErrors<T>(_ operation: () async throws -> T) async throws -> T? {
 		do {
-			return try await unreadCount(in: streamID)
+			return try await operation()
 		} catch is CancellationError {
 			throw CancellationError()
 		} catch {
@@ -571,61 +561,36 @@ struct PigeonAPIClient: Sendable {
 		return try decoder.decode(ArticleCountResponse.self, from: data).count
 	}
 
-	private func unreadArticleCountIfAvailable(in bounds: ReaderLocalDayBounds) async throws -> Int? {
-		do {
-			return try await unreadArticleCount(in: bounds)
-		} catch is CancellationError {
-			throw CancellationError()
-		} catch {
-			return nil
-		}
-	}
-
-	private func unreadCountIfAvailable(on dayBounds: ReaderLocalDayBounds) async throws -> Int? {
-		do {
-			return try await unreadCount(on: dayBounds)
-		} catch is CancellationError {
-			throw CancellationError()
-		} catch {
-			return nil
-		}
-	}
-
 	func updateItemState(readerId: String, tag: String, enabled: Bool) async throws {
-		var request = makeAuthorizedRequest(url: session.baseURL.appending(path: "reader/api/0/edit-tag"))
-		request.httpMethod = "POST"
-		request.setValue("application/x-www-form-urlencoded; charset=utf-8", forHTTPHeaderField: "Content-Type")
-		let parameter = enabled ? "a" : "r"
-		let tagQuery = URLQueryItem(name: parameter, value: tag)
-		var components = URLComponents()
-		components.queryItems = [URLQueryItem(name: "i", value: readerId), tagQuery]
-		request.httpBody = components.percentEncodedQuery?.data(using: .utf8)
-		let (data, response) = try await httpClient.data(for: request)
-		try Self.validate(response: response, data: data)
+		try await sendForm(
+			path: "reader/api/0/edit-tag",
+			queryItems: [
+				URLQueryItem(name: "i", value: readerId),
+				URLQueryItem(name: enabled ? "a" : "r", value: tag),
+			],
+		)
 	}
 
 	func sendEngagement(_ events: [EngagementEvent]) async throws {
-		var request = makeAuthorizedRequest(url: session.baseURL.appending(path: "api/v1/engagement"))
-		request.httpMethod = "POST"
-		request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-		let encoder = JSONEncoder()
-		encoder.dateEncodingStrategy = .iso8601
-		request.httpBody = try encoder.encode(EngagementEnvelope(events: events))
-		let (data, response) = try await httpClient.data(for: request)
-		try Self.validate(response: response, data: data)
+		try await sendEvents(path: "api/v1/engagement", events: events)
 	}
 
 	/// The server accepts 1 to 200 events per request. Servers that predate the
 	/// endpoint answer 404; callers treat every failure as silent.
 	func sendReadingLog(_ events: [ReadingLogEvent]) async throws {
-		var request = makeAuthorizedRequest(url: session.baseURL.appending(path: "api/v1/reading-log"))
-		request.httpMethod = "POST"
-		request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+		try await sendEvents(path: "api/v1/reading-log", events: events)
+	}
+
+	private func sendEvents<Event: Encodable>(path: String, events: [Event]) async throws {
 		let encoder = JSONEncoder()
 		encoder.dateEncodingStrategy = .iso8601
-		request.httpBody = try encoder.encode(ReadingLogEnvelope(events: events))
-		let (data, response) = try await httpClient.data(for: request)
-		try Self.validate(response: response, data: data)
+		_ = try await sendJSON(
+			path: path,
+			method: "POST",
+			body: EventsEnvelope(events: events),
+			contentType: "application/json",
+			encoder: encoder,
+		)
 	}
 
 	func personalization() async throws -> PersonalizationSnapshot {
@@ -636,28 +601,26 @@ struct PigeonAPIClient: Sendable {
 	func updatePersonalization(monitoredTopics: [String]) async throws -> PersonalizationSnapshot {
 		let topics = try PersonalizationTopicRules.validated(monitoredTopics)
 		try Task.checkCancellation()
-		var request = makeAuthorizedRequest(url: session.baseURL.appending(path: "api/v1/personalization"))
-		request.httpMethod = "PUT"
-		request.setValue("application/json; charset=utf-8", forHTTPHeaderField: "Content-Type")
-		request.httpBody = try JSONEncoder().encode(PersonalizationTopicsUpdate(monitoredTopics: topics))
-		let (data, response) = try await httpClient.data(for: request)
-		try Self.validate(response: response, data: data)
+		let data = try await sendJSON(
+			path: "api/v1/personalization",
+			method: "PUT",
+			body: PersonalizationTopicsUpdate(monitoredTopics: topics),
+		)
 		try Task.checkCancellation()
 		return try decoder.decode(PersonalizationSnapshot.self, from: data)
 	}
 
 	func deletePersonalizationHistory(id: String) async throws {
-		var components = try endpointComponents(path: "api/v1/personalization")
-		components.queryItems = [URLQueryItem(name: "id", value: id)]
-		var request = makeAuthorizedRequest(url: try endpointURL(components: components))
-		request.httpMethod = "DELETE"
-		let (data, response) = try await httpClient.data(for: request)
-		try Self.validate(response: response, data: data)
+		try await deletePersonalization(queryItem: URLQueryItem(name: "id", value: id))
 	}
 
 	func resetPersonalization() async throws {
+		try await deletePersonalization(queryItem: URLQueryItem(name: "all", value: "1"))
+	}
+
+	private func deletePersonalization(queryItem: URLQueryItem) async throws {
 		var components = try endpointComponents(path: "api/v1/personalization")
-		components.queryItems = [URLQueryItem(name: "all", value: "1")]
+		components.queryItems = [queryItem]
 		var request = makeAuthorizedRequest(url: try endpointURL(components: components))
 		request.httpMethod = "DELETE"
 		let (data, response) = try await httpClient.data(for: request)
@@ -670,7 +633,7 @@ struct PigeonAPIClient: Sendable {
 	/// afterwards and uploads the result with `uploadSavedContent`.
 	func saveLink(url: URL, title: String? = nil) async throws -> SavedItemResponse {
 		let trimmedTitle = title?.trimmingCharacters(in: .whitespacesAndNewlines)
-		return try await sendSavedJSON(
+		return try await sendEncodedJSON(
 			path: "api/v1/saved",
 			method: "POST",
 			body: SaveLinkRequest(url: url.absoluteString, title: trimmedTitle?.isEmpty == false ? trimmedTitle : nil),
@@ -678,12 +641,12 @@ struct PigeonAPIClient: Sendable {
 	}
 
 	func uploadSavedContent(id: String, content: SavedItemContent) async throws -> SavedItemResponse {
-		try await sendSavedJSON(path: Self.itemPath(prefix: "api/v1/saved", id: id, suffix: "content"), method: "PUT", body: content)
+		try await sendEncodedJSON(path: Self.itemPath(prefix: "api/v1/saved", id: id, suffix: "content"), method: "PUT", body: content)
 	}
 
 	/// Sent after the last extraction attempt. Never downgrades a finished item.
 	func reportSavedExtractionFailure(id: String) async throws -> SavedItemResponse {
-		try await sendSavedJSON(path: Self.itemPath(prefix: "api/v1/saved", id: id, suffix: "content"), method: "PUT", body: SavedExtractionFailure())
+		try await sendEncodedJSON(path: Self.itemPath(prefix: "api/v1/saved", id: id, suffix: "content"), method: "PUT", body: SavedExtractionFailure())
 	}
 
 	/// `<prefix>/<id>/<suffix>`, with the id percent-encoded into one path
@@ -704,14 +667,51 @@ struct PigeonAPIClient: Sendable {
 		return try endpointURL(components: components)
 	}
 
-	private func sendSavedJSON<Body: Encodable>(path: String, method: String, body: Body) async throws -> SavedItemResponse {
-		var request = makeAuthorizedRequest(url: try encodedEndpointURL(path: path))
+	private func sendEncodedJSON<Body: Encodable, Response: Decodable>(
+		path: String,
+		method: String,
+		body: Body,
+	) async throws -> Response {
+		let data = try await sendJSON(url: try encodedEndpointURL(path: path), method: method, body: body)
+		return try decoder.decode(Response.self, from: data)
+	}
+
+	private func sendJSON<Body: Encodable>(
+		path: String,
+		method: String,
+		body: Body,
+		contentType: String = "application/json; charset=utf-8",
+		timeoutInterval: TimeInterval? = nil,
+		encoder: JSONEncoder = JSONEncoder(),
+	) async throws -> Data {
+		try await sendJSON(
+			url: session.baseURL.appending(path: path),
+			method: method,
+			body: body,
+			contentType: contentType,
+			timeoutInterval: timeoutInterval,
+			encoder: encoder,
+		)
+	}
+
+	private func sendJSON<Body: Encodable>(
+		url: URL,
+		method: String,
+		body: Body,
+		contentType: String = "application/json; charset=utf-8",
+		timeoutInterval: TimeInterval? = nil,
+		encoder: JSONEncoder = JSONEncoder(),
+	) async throws -> Data {
+		var request = makeAuthorizedRequest(url: url)
 		request.httpMethod = method
-		request.setValue("application/json; charset=utf-8", forHTTPHeaderField: "Content-Type")
-		request.httpBody = try JSONEncoder().encode(body)
+		request.setValue(contentType, forHTTPHeaderField: "Content-Type")
+		request.httpBody = try encoder.encode(body)
+		if let timeoutInterval {
+			request.timeoutInterval = timeoutInterval
+		}
 		let (data, response) = try await httpClient.data(for: request)
 		try Self.validate(response: response, data: data)
-		return try decoder.decode(SavedItemResponse.self, from: data)
+		return data
 	}
 
 	// MARK: - YouTube transcripts
@@ -734,13 +734,11 @@ struct PigeonAPIClient: Sendable {
 	/// Stores a transcript for a video item. Errors carry the Worker's `code`
 	/// (`PigeonError.serverCode`): 413 `transcript_too_large`, 422 `not_a_video`.
 	func uploadTranscript(itemID: String, transcript: YouTubeTranscript) async throws -> YouTubeTranscriptUploadResponse {
-		var request = makeAuthorizedRequest(url: try encodedEndpointURL(path: Self.itemPath(prefix: "api/v1/items", id: itemID, suffix: "transcript")))
-		request.httpMethod = "PUT"
-		request.setValue("application/json; charset=utf-8", forHTTPHeaderField: "Content-Type")
-		request.httpBody = try JSONEncoder().encode(transcript)
-		let (data, response) = try await httpClient.data(for: request)
-		try Self.validate(response: response, data: data)
-		return try decoder.decode(YouTubeTranscriptUploadResponse.self, from: data)
+		try await sendEncodedJSON(
+			path: Self.itemPath(prefix: "api/v1/items", id: itemID, suffix: "transcript"),
+			method: "PUT",
+			body: transcript,
+		)
 	}
 
 	func exportPersonalization() async throws -> String {
@@ -798,7 +796,11 @@ struct PigeonAPIClient: Sendable {
 	}
 
 	private func sendSubscriptionEdit(_ queryItems: [URLQueryItem]) async throws {
-		var request = makeAuthorizedRequest(url: session.baseURL.appending(path: "reader/api/0/subscription/edit"))
+		try await sendForm(path: "reader/api/0/subscription/edit", queryItems: queryItems)
+	}
+
+	private func sendForm(path: String, queryItems: [URLQueryItem]) async throws {
+		var request = makeAuthorizedRequest(url: session.baseURL.appending(path: path))
 		request.httpMethod = "POST"
 		request.setValue("application/x-www-form-urlencoded; charset=utf-8", forHTTPHeaderField: "Content-Type")
 		var components = URLComponents()
@@ -907,12 +909,8 @@ struct PigeonAPIClient: Sendable {
 	}
 }
 
-private struct EngagementEnvelope: Codable, Sendable {
-	let events: [EngagementEvent]
-}
-
-private struct ReadingLogEnvelope: Codable, Sendable {
-	let events: [ReadingLogEvent]
+private struct EventsEnvelope<Event: Encodable>: Encodable {
+	let events: [Event]
 }
 
 private struct PersonalizationTopicsUpdate: Codable, Sendable {
