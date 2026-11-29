@@ -90,6 +90,7 @@ The `fetch()` handler serves multiple kinds of output:
 - `/feed/:feed_key` returns an Atom feed
 - `/accounts/ClientLogin` and `/reader/api/0/*` provide a Google Reader style API
 - `/api/greader.php/*` supports FreshRSS and Reeder style paths
+- `/app/session/login`, `/app/session/restore` and `/app/session/logout` sign the web app in and out. The web app gets a signed token that expires after 30 days instead of the permanent API token. "Keep me signed in" also stores that token in an HttpOnly cookie scoped to `/app/session`. Each visit swaps the cookie for a fresh token and pushes its expiry 30 days out. Changing `API_PASSWORD` signs every web session out (`src/web-session.ts`).
 
 Feed endpoints are public. The subscription and Google Reader style management endpoints use `API_PASSWORD`.
 

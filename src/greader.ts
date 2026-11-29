@@ -5,7 +5,7 @@ import type { Env } from './types';
 import { subscribeToFeed } from './subscribe';
 import { createRenderedContent } from './rendered-content';
 import { isPaywalledHtml } from './paywall';
-import { constantTimeEqual, generateApiToken, requireApiAuth } from './api-auth';
+import { generateApiToken, presentedApiToken, requireApiAuth } from './api-auth';
 import {
 	buildStateTransitionEventStatements,
 	classifyClientFamily,
@@ -13,7 +13,7 @@ import {
 } from './engagement';
 import { ensureDatabaseSchema } from './migrations';
 import { googleReaderItemId, parseGoogleReaderItemRowid } from './item-identity';
-import { batchJsonArrayByBytes, chunkValues, errorMessage } from './shared';
+import { batchJsonArrayByBytes, chunkValues, constantTimeEqual, errorMessage } from './shared';
 
 // --- ID conversion utilities ---
 
@@ -368,7 +368,7 @@ export async function handleGreaderRequest(request: Request, env: Env): Promise<
 	}
 
 	if (path === '/reader/api/0/token') {
-		return handleToken(env);
+		return handleToken(request);
 	}
 	if (path === '/reader/api/0/user-info') {
 		return handleUserInfo();
@@ -431,9 +431,10 @@ async function handleClientLogin(request: Request, env: Env): Promise<Response> 
 	return new Response(result, { headers: { 'Content-Type': 'text/plain' } });
 }
 
-async function handleToken(env: Env): Promise<Response> {
-	const token = await generateApiToken(env.API_PASSWORD);
-	return new Response(token, { headers: { 'Content-Type': 'text/plain' } });
+// The edit token (`T`) is never checked. Echo the caller's own token so a web session token
+// cannot be traded for the permanent one; GReader clients get back the same value as before.
+function handleToken(request: Request): Response {
+	return new Response(presentedApiToken(request), { headers: { 'Content-Type': 'text/plain' } });
 }
 
 function handleUserInfo(): Response {

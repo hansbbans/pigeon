@@ -54,7 +54,7 @@ test('requireApiAuth rejects tokens that differ only in length or a trailing byt
 });
 
 test('constantTimeEqual compares strings without accepting prefixes or different lengths', async () => {
-	const { constantTimeEqual } = await import('../src/api-auth');
+	const { constantTimeEqual } = await import('../src/shared');
 	assert.equal(constantTimeEqual('abc', 'abc'), true);
 	assert.equal(constantTimeEqual('abc', 'abd'), false);
 	assert.equal(constantTimeEqual('abc', 'ab'), false);

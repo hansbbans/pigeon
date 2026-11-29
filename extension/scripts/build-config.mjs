@@ -17,6 +17,7 @@ export const BROWSERS = {
 export const ENTRY_POINTS = {
 	background: 'src/background/index.ts',
 	extract: 'src/page/inject.ts',
+	toast: 'src/page/toast-inject.ts',
 	options: 'src/options/index.ts',
 };
 

@@ -8,6 +8,7 @@ import { handleCronTrigger } from './cron-handler';
 import { handleSubscribe } from './subscribe';
 import { renderBrowserAppShell } from './browser-app';
 import { requireApiAuth } from './api-auth';
+import { handleWebSessionRequest } from './web-session';
 import { handleStatusRequest, handleStatusRetryRequest } from './status';
 import { ensureDatabaseSchema } from './migrations';
 import { handleNativeApiRequest } from './native-api';
@@ -105,6 +106,11 @@ export default {
 			return (await requireApiAuth(request, env.API_PASSWORD))
 				?? (await ensureSchemaReady(env))
 				?? new Response(null, { status: 204, headers: { 'Cache-Control': 'no-store' } });
+		}
+
+		// Web sign-in, cookie restore and sign-out. No database: a sign-in check must not wait on it.
+		if (path === '/app/session/login' || path === '/app/session/restore' || path === '/app/session/logout') {
+			return handleWebSessionRequest(request, env, path);
 		}
 
 		if (path === '/app/status') {

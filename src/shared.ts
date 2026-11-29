@@ -10,6 +10,18 @@ export async function sha256Hex(input: string | Uint8Array): Promise<string> {
 	return [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, '0')).join('');
 }
 
+/** Compares every byte regardless of where the first difference is. */
+export function constantTimeEqual(a: string, b: string): boolean {
+	const left = new TextEncoder().encode(a);
+	const right = new TextEncoder().encode(b);
+	const length = Math.max(left.length, right.length);
+	let diff = left.length ^ right.length;
+	for (let i = 0; i < length; i++) {
+		diff |= (left[i] ?? 0) ^ (right[i] ?? 0);
+	}
+	return diff === 0;
+}
+
 export function isRecord(value: unknown): value is Record<string, unknown> {
 	return typeof value === 'object' && value !== null && !Array.isArray(value);
 }

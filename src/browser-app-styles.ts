@@ -319,6 +319,8 @@ ${dataIconRules()}
       #login-form { display: grid; gap: 0.75rem; margin-top: 1rem; }
       .login-field { display: grid; gap: 0.35rem; }
       .login-field-label { font-size: 0.8rem; font-weight: 600; color: var(--text-secondary); }
+      .login-remember { display: flex; align-items: center; gap: 0.5rem; font-size: 0.85rem; color: var(--text-secondary); }
+      .login-remember input { margin: 0; }
       .login-help { margin: 0; color: var(--muted); font-size: 0.8rem; line-height: 1.45; }
       .login-help strong { font-weight: 600; color: var(--text-secondary); }
       #login-button { padding: 0.55rem; }
