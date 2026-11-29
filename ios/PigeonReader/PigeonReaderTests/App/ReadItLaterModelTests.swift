@@ -61,8 +61,8 @@ struct ReadItLaterModelTests {
 		let queued = try #require(URL(string: "https://example.com/later"))
 		#expect(try await harness.model.saveForLater(queued, sourceArticleID: "article-1") == .queued)
 
-		try await Task.sleep(for: .milliseconds(100))
-		#expect(await http.requests().contains { $0.path == "/api/v1/engagement" } == false)
+		await http.setOffline(false)
+		try await expectOnlySentinelCredit(http: http, harness: harness)
 	}
 
 	@Test func savingWithoutASourceArticleCreditsNothing() async throws {
@@ -72,8 +72,19 @@ struct ReadItLaterModelTests {
 
 		#expect(try await harness.model.saveForLater(url, title: "From the list") == .saved)
 
-		try await Task.sleep(for: .milliseconds(100))
-		#expect(await http.requests().contains { $0.path == "/api/v1/engagement" } == false)
+		try await expectOnlySentinelCredit(http: http, harness: harness)
+	}
+
+	/// Credits go out in order, so once a later sentinel save's credit has
+	/// arrived, any credit the earlier saves wrongly sent would have too.
+	private func expectOnlySentinelCredit(http: SavedRoutingHTTPClient, harness: Harness) async throws {
+		let sentinel = try #require(URL(string: "https://example.com/sentinel"))
+		#expect(try await harness.model.saveForLater(sentinel, sourceArticleID: "sentinel") == .saved)
+		try await waitUntil { await http.requests().contains { $0.path == "/api/v1/engagement" } }
+		let credited = await http.requests().filter { $0.path == "/api/v1/engagement" }
+			.flatMap { ($0.json?["events"] as? [[String: Any]]) ?? [] }
+			.compactMap { $0["itemId"] as? String }
+		#expect(credited == ["sentinel"])
 	}
 
 	@Test func rapidRepeatsOfOneLinkSendOneRequest() async throws {

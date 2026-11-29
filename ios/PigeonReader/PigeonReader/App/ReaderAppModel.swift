@@ -1756,8 +1756,8 @@ final class ReaderAppModel {
 	/// a link is never lost. Repeats of an in-flight URL send nothing.
 	///
 	/// `sourceArticleID` is the article the link was saved from. Once the save
-	/// lands it is credited like following the link: For You learns from it,
-	/// and a quick open-then-save never looks like a story passed over.
+	/// lands it is credited like following the link: For You learns from it.
+	/// A save that is queued or refused credits nothing.
 	func saveForLater(_ url: URL, title: String? = nil, sourceArticleID: String? = nil) async throws -> SaveForLaterOutcome {
 		guard let destination = OutboundDestination(url: url), url.user == nil, url.password == nil else {
 			throw SaveForLaterError(message: "This link can’t be saved.")
@@ -1776,7 +1776,9 @@ final class ReaderAppModel {
 			if isCurrentAccountOperation(context) {
 				applySavedResponse(response, title: title)
 				if let sourceArticleID {
-					Task { await recordOutboundClick(itemId: sourceArticleID, destinationHost: destination.host) }
+					// The client of the account that saved, even if the account changes before it is sent.
+					let event = EngagementEvent(itemId: sourceArticleID, type: .outboundLink, destinationHost: destination.host)
+					Task { try? await apiClient.sendEngagement([event]) }
 				}
 			}
 			return .saved
