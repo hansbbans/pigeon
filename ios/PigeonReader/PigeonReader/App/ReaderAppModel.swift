@@ -1754,7 +1754,11 @@ final class ReaderAppModel {
 	/// Saves a link to Read It Later without leaving the article. A save the
 	/// server cannot take right now is queued and sent after the next sync, so
 	/// a link is never lost. Repeats of an in-flight URL send nothing.
-	func saveForLater(_ url: URL, title: String? = nil) async throws -> SaveForLaterOutcome {
+	///
+	/// `sourceArticleID` is the article the link was saved from. Once the save
+	/// lands it is credited like following the link: For You learns from it,
+	/// and a quick open-then-save never looks like a story passed over.
+	func saveForLater(_ url: URL, title: String? = nil, sourceArticleID: String? = nil) async throws -> SaveForLaterOutcome {
 		guard let destination = OutboundDestination(url: url), url.user == nil, url.password == nil else {
 			throw SaveForLaterError(message: "This link can’t be saved.")
 		}
@@ -1771,6 +1775,9 @@ final class ReaderAppModel {
 			let response = try await request.value
 			if isCurrentAccountOperation(context) {
 				applySavedResponse(response, title: title)
+				if let sourceArticleID {
+					Task { await recordOutboundClick(itemId: sourceArticleID, destinationHost: destination.host) }
+				}
 			}
 			return .saved
 		} catch {

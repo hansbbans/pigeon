@@ -31,6 +31,51 @@ struct ReadItLaterModelTests {
 		#expect(harness.model.article(withId: SavedRoutingHTTPClient.itemID)?.title == "Slow software, and why it lasts")
 	}
 
+	// MARK: - Crediting the article a link was saved from
+
+	@Test func savingALinkFromAnArticleCreditsThatArticleLikeFollowingIt() async throws {
+		let http = SavedRoutingHTTPClient()
+		let harness = try Harness(http: http)
+		let url = try #require(URL(string: "https://Essays.Example.com/great-work"))
+
+		#expect(try await harness.model.saveForLater(url, sourceArticleID: "article-1") == .saved)
+
+		try await waitUntil { await http.requests().contains { $0.path == "/api/v1/engagement" } }
+		let request = try #require(await http.requests().first { $0.path == "/api/v1/engagement" })
+		let events = try #require(request.json?["events"] as? [[String: Any]])
+		#expect(events.count == 1)
+		#expect(events.first?["itemId"] as? String == "article-1")
+		#expect(events.first?["type"] as? String == "outbound_link")
+		#expect(events.first?["destinationHost"] as? String == "essays.example.com")
+	}
+
+	@Test func aLinkThatIsQueuedOrRejectedGivesItsArticleNoCredit() async throws {
+		let http = SavedRoutingHTTPClient()
+		let harness = try Harness(http: http)
+		let rejected = try #require(URL(string: "https://example.com/rejected"))
+		await http.setSaveStatus(422, for: rejected.absoluteString)
+		await #expect(throws: SaveForLaterError.self) {
+			try await harness.model.saveForLater(rejected, sourceArticleID: "article-1")
+		}
+		await http.setOffline(true)
+		let queued = try #require(URL(string: "https://example.com/later"))
+		#expect(try await harness.model.saveForLater(queued, sourceArticleID: "article-1") == .queued)
+
+		try await Task.sleep(for: .milliseconds(100))
+		#expect(await http.requests().contains { $0.path == "/api/v1/engagement" } == false)
+	}
+
+	@Test func savingWithoutASourceArticleCreditsNothing() async throws {
+		let http = SavedRoutingHTTPClient()
+		let harness = try Harness(http: http)
+		let url = try #require(URL(string: "https://example.com/from-the-list"))
+
+		#expect(try await harness.model.saveForLater(url, title: "From the list") == .saved)
+
+		try await Task.sleep(for: .milliseconds(100))
+		#expect(await http.requests().contains { $0.path == "/api/v1/engagement" } == false)
+	}
+
 	@Test func rapidRepeatsOfOneLinkSendOneRequest() async throws {
 		let http = SavedRoutingHTTPClient(saveDelay: .milliseconds(150))
 		let harness = try Harness(http: http)

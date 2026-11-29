@@ -908,7 +908,7 @@ struct ArticleReaderView: View {
 	/// and shows a toast; it never navigates.
 	private func saveInlineDestination(_ destination: OutboundDestination) async throws -> SaveForLaterOutcome {
 		let articleID = currentArticle.id
-		let outcome = try await model.saveForLater(destination.url)
+		let outcome = try await model.saveForLater(destination.url, sourceArticleID: articleID)
 		guard model.selectedArticleID == articleID else {
 			return outcome
 		}
