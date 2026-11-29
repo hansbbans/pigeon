@@ -1,3 +1,20 @@
+# Web app: stay signed in (started 2026-11-29)
+
+Branch `claude/remember-login`, worktree `~/code/pigeon-remember-login`.
+
+- [x] Worker: signed, expiring web session tokens (`ws1.<exp>.<nonce>.<hmac>`, 30 days, HMAC keyed by `API_PASSWORD`) accepted by `requireApiAuth` next to the permanent token.
+- [x] Worker: `POST /app/session/login` (password + remember), `/restore` (HttpOnly cookie, rolls 30 days), `/logout` (clears cookie). Cookie `__Secure-pigeon-session`, `Path=/app/session`, `SameSite=Strict`, so it never authenticates the API itself.
+- [x] Worker: `/reader/api/0/token` echoes the caller's token instead of the permanent one, so a web token cannot be traded up.
+- [x] Web: sign in through `/app/session/login`; "Keep me signed in" checkbox (on by default); restore from the cookie when the tab has no token; sign-out and "Clear saved session" clear the cookie.
+- [x] Web: account identity (reading positions, offline library, push key) from the server's `accountHash` (same value as before: SHA-256 of the permanent token), so existing local data stays.
+- [x] Tests first for each; `npm run check`; `npm run visual:check`.
+
+## Review
+- Worker suite 1322 tests (2 skipped) green 8 runs in a row; typecheck clean. Two older timing flakes (`j across a window boundary`, `unread uses bounded windows`) also fail on main under load; not touched here.
+- `npm run visual:check` passed, signed-in pages included, which now sign in through the new route.
+- Real Chromium against a local Worker: 18 checks (cookie attributes, script can't read it, 5 reopened tabs, sign-out, no-remember, forged cookie, wrong password), a new browser process from saved cookies, and a Worker restart. All passed.
+- Not covered: a signed-out tab while offline can't clear the cookie, so the next online visit signs in again.
+
 # Feed loading: fixes from the NetNewsWire comparison (started 2026-11-22)
 
 Three branches, one outcome each. Committed locally; nothing is pushed.
