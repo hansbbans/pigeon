@@ -1,7 +1,7 @@
-import { ENGAGEMENT_EVENT_TYPES } from './engagement';
+import { ENGAGEMENT_EVENT_TYPES, READER_OPENED_READ_METADATA } from './engagement';
 import { scoreRecommendation, type ScoringEventType, type SignalSummary } from './scoring';
 import { googleReaderItemId } from './item-identity';
-import { notSavedFeedSql } from './saved-items';
+import { fallbackSavedTitle, notSavedFeedSql, SAVED_FEED_KEY } from './saved-items';
 import {
 	buildTopicProfile,
 	MAX_TOPIC_EXCERPT_CHARS,
@@ -67,6 +67,19 @@ const MAX_TOPIC_HISTORY_ROWS = 600;
 const MAX_TOPIC_HTML_SOURCE_SIZE = MAX_TOPIC_EXCERPT_CHARS * 4;
 const MAX_IN_QUERY_BIND_PARAMS = 100;
 const TOPIC_LEARNING_EVENT_TYPES = ['more_like_this', 'star', 'not_interested', 'unstar', 'outbound_link'] as const;
+// Skips and saves have their own windows so a run of J presses cannot push
+// stars and "more like this" out of the topic history.
+const MAX_TOPIC_SKIP_ROWS = 200;
+const MAX_TOPIC_SAVE_ROWS = 30;
+// A save's headline carries most of its topic weight; a short excerpt of its
+// body is enough and keeps the profile inside the Free plan's CPU budget.
+const MAX_TOPIC_SAVE_TEXT_CHARS = 400;
+// Skips decay with a 45-day time constant, so older ones barely count; the
+// window keeps the skip query's cost flat as reads pile up.
+const SKIP_WINDOW_MS = 180 * 86_400_000;
+// Any of these on an article means it was not passed over on its headline.
+const NOT_A_SKIP_EVENT_TYPES = ['explicit_open', 'star', 'outbound_link', 'more_like_this', 'not_interested', 'unread'] as const;
+const SKIP_MAX_READING_SECONDS = 10;
 
 interface RankedRecommendation {
 	id: string;
@@ -435,8 +448,47 @@ function boundPlainText(value: string | null): string | null {
 	return normalized || null;
 }
 
-async function loadTopicProfile(env: Env, now: string) {
+const TOPIC_TEXT_SOURCE_SQL = (alias: string) => `CASE WHEN NULLIF(TRIM(${alias}.text_content), '') IS NULL
+			            THEN substr(COALESCE(${alias}.html_content, ''), 1, ${MAX_TOPIC_HTML_SOURCE_SIZE})
+			            ELSE substr(${alias}.text_content, 1, ${MAX_TOPIC_EXCERPT_CHARS})
+			       END AS text_source,
+			       CASE WHEN NULLIF(TRIM(${alias}.text_content), '') IS NULL THEN 1 ELSE 0 END AS text_source_is_html`;
+
+function topicText(row: Pick<TopicLearningRow, 'text_source' | 'text_source_is_html'>): string | null {
+	return row.text_source_is_html === 1 ? htmlToBoundedText(row.text_source ?? '') : boundPlainText(row.text_source);
+}
+
+function isFallbackSavedTitle(title: string | null, url: string | null): boolean {
+	if (!title || !url) return false;
+	try {
+		return title === fallbackSavedTitle(url);
+	} catch {
+		return false;
+	}
+}
+
+/**
+ * Item-level events the topic profile learns from: deliberate feedback, skips
+ * and saves.
+ *
+ * A skip is a read the web reader made by itself for a story the reader moved
+ * to (tagged READER_OPENED_READ_METADATA), in the last 180 days, outside Read
+ * It Later, with no open, star, link, "more like this", "not interested" or
+ * unread, and under 10 seconds of reading: passed over on its headline. It
+ * carries only the headline.
+ *
+ * A save is a Read It Later item whose extraction is done, dated when it was
+ * saved: until then its title is link text ("here") or the URL. Only its
+ * extracted plain text is read, never HTML, to keep CPU low. A title that is
+ * still the URL fallback is not a topic, whichever event brings the item in.
+ */
+export async function loadTopicLearningEvents(env: Env, now: string): Promise<TopicLearningEvent[]> {
+	// An ISO timestamp the Worker made itself, so it is safe to inline.
+	const skipWindowStart = new Date(Date.parse(now) - SKIP_WINDOW_MS).toISOString();
 	const eventTypes = TOPIC_LEARNING_EVENT_TYPES.map((eventType) => `'${eventType}'`).join(', ');
+	const notSkipTypes = NOT_A_SKIP_EVENT_TYPES.map((eventType) => `'${eventType}'`).join(', ');
+	// One statement for all three sources: For You runs close to D1's
+	// per-request query budget. Every value here is a constant, so nothing is bound.
 	const { results } = await env.DB.prepare(
 		`WITH recent_topic_events AS (
 			SELECT e.item_id, e.event_type, e.occurred_at
@@ -444,30 +496,61 @@ async function loadTopicProfile(env: Env, now: string) {
 			 WHERE e.event_type IN (${eventTypes})
 			 ORDER BY e.occurred_at DESC, e.id DESC
 			 LIMIT ${MAX_TOPIC_HISTORY_ROWS}
+		), recent_skips AS (
+			SELECT r.item_id, MAX(r.occurred_at) AS occurred_at
+			  FROM engagement_events r
+			  JOIN items si ON si.id = r.item_id
+			 WHERE r.occurred_at >= '${skipWindowStart}'
+			   AND r.event_type = 'read'
+			   AND r.metadata_json = '${READER_OPENED_READ_METADATA}'
+			   AND si.feed_key <> '${SAVED_FEED_KEY}'
+			   AND NOT EXISTS (
+			     SELECT 1 FROM engagement_events x
+			      WHERE x.item_id = r.item_id AND x.event_type IN (${notSkipTypes}))
+			   AND COALESCE((
+			     SELECT SUM(x.duration_seconds) FROM engagement_events x
+			      WHERE x.item_id = r.item_id AND x.event_type = 'active_reading'), 0) < ${SKIP_MAX_READING_SECONDS}
+			 GROUP BY r.item_id
+			 ORDER BY occurred_at DESC, r.item_id
+			 LIMIT ${MAX_TOPIC_SKIP_ROWS}
+		), recent_saves AS (
+			SELECT id, received_at
+			  FROM items
+			 WHERE feed_key = '${SAVED_FEED_KEY}' AND extraction_state = 'done'
+			 ORDER BY received_at DESC, id
+			 LIMIT ${MAX_TOPIC_SAVE_ROWS}
 		)
-			SELECT e.item_id, e.event_type, e.occurred_at,
-			       i.subject AS title,
-			       CASE WHEN NULLIF(TRIM(i.text_content), '') IS NULL
-			            THEN substr(COALESCE(i.html_content, ''), 1, ${MAX_TOPIC_HTML_SOURCE_SIZE})
-			            ELSE substr(i.text_content, 1, ${MAX_TOPIC_EXCERPT_CHARS})
-			       END AS text_source,
-			       CASE WHEN NULLIF(TRIM(i.text_content), '') IS NULL THEN 1 ELSE 0 END AS text_source_is_html
-		  FROM recent_topic_events e
-		  LEFT JOIN items i ON i.id = e.item_id`,
-	).all<TopicLearningRow>();
+			SELECT e.item_id, e.event_type, e.occurred_at, i.subject AS title,
+			       CASE WHEN i.feed_key = '${SAVED_FEED_KEY}' THEN i.original_url END AS original_url,
+			       ${TOPIC_TEXT_SOURCE_SQL('i')}
+			  FROM recent_topic_events e
+			  LEFT JOIN items i ON i.id = e.item_id
+		UNION ALL
+			SELECT s.item_id, 'skip', s.occurred_at, i.subject, NULL, NULL, 0
+			  FROM recent_skips s
+			  JOIN items i ON i.id = s.item_id
+		UNION ALL
+			SELECT v.id, 'save', v.received_at, i.subject, i.original_url,
+			       substr(i.text_content, 1, ${MAX_TOPIC_SAVE_TEXT_CHARS}), 0
+			  FROM recent_saves v
+			  JOIN items i ON i.id = v.id`,
+	).all<TopicLearningRow & { original_url: string | null }>();
 
-	const events: TopicLearningEvent[] = results.flatMap((row) => row.item_id
-		? [{
-			itemId: row.item_id,
-			eventType: row.event_type,
-			occurredAt: row.occurred_at,
-			title: row.title,
-			text: row.text_source_is_html === 1
-				? htmlToBoundedText(row.text_source ?? '')
-				: boundPlainText(row.text_source),
-		}]
-		: []);
-	return buildTopicProfile(events, now);
+	return results.flatMap((row): TopicLearningEvent[] => {
+		if (!row.item_id) return [];
+		if (row.event_type === 'skip') {
+			return [{ itemId: row.item_id, eventType: 'skip', occurredAt: row.occurred_at, title: row.title, text: null }];
+		}
+		// original_url is selected only for Read It Later items.
+		const title = isFallbackSavedTitle(row.title, row.original_url) ? null : row.title;
+		const text = topicText(row);
+		if (row.event_type === 'save' && !title && !text) return [];
+		return [{ itemId: row.item_id, eventType: row.event_type, occurredAt: row.occurred_at, title, text }];
+	});
+}
+
+async function loadTopicProfile(env: Env, now: string) {
+	return buildTopicProfile(await loadTopicLearningEvents(env, now), now);
 }
 
 interface CandidateExcerptRow {

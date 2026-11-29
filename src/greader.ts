@@ -1204,12 +1204,17 @@ async function handleEditTag(request: Request, env: Env): Promise<Response> {
 	}
 
 	if (addTags.has('user/-/state/com.google/read')) {
+		// Pigeon's web reader lists the stories it marked read because the reader moved to them.
+		const requested = new Set(rowids);
+		const readerOpenedRowids = new Set(body.getAll('pigeon_opened').map(parseGoogleReaderItemRowid)
+			.filter((rowid): rowid is number => rowid !== null && requested.has(rowid)));
 		eventStmts.push(
 			...(await buildTransitionEventsBestEffort(env, rowids, {
 				kind: 'read',
 				target: true,
 				eventType: 'read',
 				clientFamily,
+				readerOpenedRowids,
 			})),
 		);
 		addBulkUpdate('is_read', 1);

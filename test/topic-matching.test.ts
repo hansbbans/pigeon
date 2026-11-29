@@ -172,3 +172,85 @@ test('extractTopicFeatures drops stop words that end in s and keeps series intac
 	assert.ok(features.includes('series'), features.join(', '));
 	assert.ok(!features.some((feature) => feature.includes('sery')), features.join(', '));
 });
+
+function skip(index: number, title: string, text: string | null = null) {
+	return { itemId: `skipped-${index}`, eventType: 'skip', occurredAt: NOW, title, text };
+}
+
+test('a skipped headline lowers its topics, from the headline only', () => {
+	const profile = buildTopicProfile([skip(0, 'Crypto exchange fees rise', 'Gardening tips for the weekend.')], NOW);
+	const crypto = scoreTopics({ title: 'Crypto markets wobble', text: null }, [], profile);
+	assert.ok(crypto.learnedBoost < 0, 'the skipped headline topic is marked down');
+	const gardening = scoreTopics({ title: 'Gardening in small spaces', text: null }, [], profile);
+	assert.equal(gardening.learnedBoost, 0, 'the body of a skipped article was never seen, so it teaches nothing');
+});
+
+test('a run of skips is bounded and never outweighs a star on the same topic', () => {
+	const skips = Array.from({ length: 200 }, (_, index) => skip(index, `Crypto update ${index}`));
+	const skipsOnly = scoreTopics({ title: 'Crypto', text: null }, [], buildTopicProfile(skips, NOW));
+	assert.ok(skipsOnly.learnedBoost < 0);
+	assert.ok(skipsOnly.learnedBoost >= -3, `skips alone cap at -3 per topic, got ${skipsOnly.learnedBoost}`);
+
+	const star = { itemId: 'starred-crypto', eventType: 'star', occurredAt: NOW,
+		title: 'Crypto regulation explained in depth for newcomers', text: 'A long explainer about rules, exchanges and custody.' };
+	const withStar = scoreTopics({ title: 'Crypto', text: null }, [], buildTopicProfile([...skips, star], NOW));
+	assert.ok(withStar.learnedBoost > 0, `one star beats 200 skips, got ${withStar.learnedBoost}`);
+	assert.ok(withStar.learnedMatches.includes('crypto'));
+});
+
+test('a saved link raises the topics of what was saved, as strongly as a star', () => {
+	const saved = { itemId: 'saved-1', eventType: 'save', occurredAt: NOW,
+		title: 'How sourdough fermentation works', text: 'Wild yeast and bacteria in a starter.' };
+	const starred = { ...saved, itemId: 'starred-1', eventType: 'star' };
+	const savedScore = scoreTopics({ title: 'Sourdough for beginners', text: null }, [], buildTopicProfile([saved], NOW));
+	const starredScore = scoreTopics({ title: 'Sourdough for beginners', text: null }, [], buildTopicProfile([starred], NOW));
+	assert.ok(savedScore.learnedMatches.includes('sourdough'));
+	assert.equal(savedScore.learnedBoost, starredScore.learnedBoost);
+});
+
+test('a plain read is not a topic signal', () => {
+	const profile = buildTopicProfile([{ itemId: 'read-1', eventType: 'read', occurredAt: NOW,
+		title: 'Sourdough for beginners', text: null }], NOW);
+	assert.equal(profile.entries.size, 0);
+});
+
+test('skips lower a whole headline by at most 6, however many of its words were skipped', () => {
+	const skips = Array.from({ length: 50 }, (_, index) => skip(index, 'Stealing Signals weekly fantasy football roundup'));
+	const score = scoreTopics({ title: 'Stealing Signals weekly fantasy football roundup', text: null }, [], buildTopicProfile(skips, NOW));
+	assert.ok(score.learnedBoost < -3, `many shared skipped words add up, got ${score.learnedBoost}`);
+	assert.ok(score.learnedBoost >= -6, `but stay mild, got ${score.learnedBoost}`);
+});
+
+test('skips alone are not counted as learned evidence', () => {
+	const profile = buildTopicProfile(Array.from({ length: 30 }, (_, index) => skip(index, `Crypto update ${index}`)), NOW);
+	assert.equal(profile.evidenceCount, 0);
+	const withStar = buildTopicProfile([...Array.from({ length: 30 }, (_, index) => skip(index, `Crypto update ${index}`)),
+		{ itemId: 'starred', eventType: 'star', occurredAt: NOW, title: 'Sourdough', text: null }], NOW);
+	assert.equal(withStar.evidenceCount, 1);
+});
+
+test('a faint leftover positive on a headline does not switch off its skip penalty', () => {
+	const skips = Array.from({ length: 50 }, (_, index) => skip(index, 'Apple'));
+	const fadedStar = { itemId: 'old-star', eventType: 'star', occurredAt: '2026-03-01T12:00:00.000Z',
+		title: 'Weather notes', text: 'A long piece about weather patterns, rain, clouds, wind, fronts and forecasts over the year.' };
+	const profile = buildTopicProfile([...skips, fadedStar], NOW);
+	const plain = scoreTopics({ title: 'Apple', text: null }, [], profile);
+	const withFaintMatch = scoreTopics({ title: 'Apple weather', text: null }, [], profile);
+	assert.ok(plain.learnedBoost <= -2.5, `plain ${plain.learnedBoost}`);
+	assert.ok(withFaintMatch.learnedBoost < -2, `a faint positive keeps most of the penalty, got ${withFaintMatch.learnedBoost}`);
+});
+
+test('many skipped headlines do not push starred topics out of the profile', () => {
+	const skips = Array.from({ length: 300 }, (_, index) => skip(index, `Skipped zz${index}a zz${index}b zz${index}c zz${index}d`));
+	const star = { itemId: 'starred', eventType: 'star', occurredAt: NOW, title: 'Notes',
+		text: 'Sourdough fermentation explained with wild yeast. ' + Array.from({ length: 60 }, (_, index) => `detail${index}`).join(' ') };
+	const profile = buildTopicProfile([...skips, star], NOW);
+	assert.ok((profile.entries.get('sourdough')?.weight ?? 0) > 0, 'a starred body topic survives a flood of skipped headlines');
+});
+
+test('skips never read as topics the reader marked down', () => {
+	const profile = buildTopicProfile(Array.from({ length: 20 }, (_, index) => skip(index, `Crypto ${index}`)), NOW);
+	const score = scoreTopics({ title: 'Crypto', text: null }, [], profile);
+	assert.ok(score.learnedBoost < 0);
+	assert.deepEqual(score.learnedNegativeMatches, []);
+});

@@ -1343,7 +1343,7 @@ test('recommendations rank a candidate pool without loading ranking-pool article
 	assert.equal(boundedExcerptSelects.length, 0);
 
 	const engagementSelects = database.executedSql.filter(
-		(entry) => entry.sql.includes('FROM engagement_events') && entry.sql.includes('GROUP BY'),
+		(entry) => entry.sql.includes('FROM engagement_events') && entry.sql.includes('GROUP BY item_id, feed_key, event_type'),
 	);
 	assert.equal(engagementSelects.length, 1);
 	assert.match(engagementSelects[0].sql, /feed_key IN \(/i);
