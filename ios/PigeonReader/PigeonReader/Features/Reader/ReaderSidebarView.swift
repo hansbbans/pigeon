@@ -19,6 +19,7 @@ struct ReaderSidebarView: View {
 	@State private var sidebarNativeScrollView = ReaderSidebarNativeScrollViewProxy()
 	@State private var sidebarPresentationState = ReaderSidebarPresentationState()
 	@State private var prewarmRequest: ReaderSidebarPrewarmRequest?
+	@State private var feedDrop = ReaderSidebarFeedDrop()
 	/// Set on iPhone, where this list is reached from the tile home.
 	var onShowHome: (() -> Void)?
 
@@ -79,6 +80,7 @@ struct ReaderSidebarView: View {
 							.background {
 								ReaderSidebarScrollViewAnchor(proxy: sidebarNativeScrollView)
 							}
+							.readerSidebarFeedDropTarget(rowID: folder.id, folder: folder.title, drop: feedDrop)
 							.contextMenu {
 								ReaderFolderMenu(
 									folder: folder,
@@ -91,18 +93,27 @@ struct ReaderSidebarView: View {
 							if presentedSnapshot.expandedFolderIDs.contains(folder.id) {
 								ForEach(presentedSnapshot.feeds(in: folder.id)) { feed in
 									// Favicons line up under the folder's title.
-									feedRow(feed, indentation: 30, proxy: proxy)
+									feedRow(feed, in: folder.title, indentation: 30, proxy: proxy)
 								}
 							}
 						}
 					}
 				}
 
-				if presentedSnapshot.uncategorizedFeedItems.isEmpty == false {
+				// While a feed is dragged, Feeds stays on screen as the way out of
+				// a folder even when every feed is filed.
+				if presentedSnapshot.uncategorizedFeedItems.isEmpty == false
+					|| (feedDrop.isDragging && presentedSnapshot.folderItems.isEmpty == false) {
 					Section {
 						ReaderLibraryGroupLabel("Feeds")
+							.readerSidebarFeedDropTarget(
+								rowID: ReaderSidebarAccessibility.feedsGroup,
+								folder: nil,
+								drop: feedDrop,
+							)
+							.accessibilityIdentifier(ReaderSidebarAccessibility.feedsGroup)
 						ForEach(presentedSnapshot.uncategorizedFeedItems) { feed in
-							feedRow(feed, proxy: proxy)
+							feedRow(feed, in: nil, proxy: proxy)
 						}
 					}
 				}
@@ -181,6 +192,12 @@ struct ReaderSidebarView: View {
 		}
 		.onAppear {
 			sidebarPresentationState.presentImmediately(model.sidebarPresentationSnapshot)
+			sidebarNativeScrollView.onAttach = { [feedDrop] scrollView in
+				feedDrop.install(on: scrollView)
+			}
+			feedDrop.onDrop = { [model] item, folder in
+				Task { await model.dropFeed(item, onFolder: folder) }
+			}
 		}
 		.onChange(of: model.navigation) { _, _ in
 			receiveNavigationSnapshot()
@@ -227,7 +244,15 @@ struct ReaderSidebarView: View {
 		))
 	}
 
-	private func feedRow(_ feed: ReaderNavigationItem, indentation: CGFloat = 0, proxy: ScrollViewProxy) -> some View {
+	/// - Parameter folder: The folder the row is listed under; `nil` under Feeds.
+	///   Dragging the row lifts it out of that folder, and a feed dropped on
+	///   the row joins it.
+	private func feedRow(
+		_ feed: ReaderNavigationItem,
+		in folder: String?,
+		indentation: CGFloat = 0,
+		proxy: ScrollViewProxy,
+	) -> some View {
 		let frameGeneration = sidebarViewportCoordinator.currentGeneration
 		return ReaderNavigationRowView(
 			item: feed,
@@ -241,6 +266,8 @@ struct ReaderSidebarView: View {
 		.background {
 			ReaderSidebarScrollViewAnchor(proxy: sidebarNativeScrollView)
 		}
+		.readerFeedDraggable(feed, from: folder)
+		.readerSidebarFeedDropTarget(rowID: feed.id, folder: folder, drop: feedDrop)
 		.contextMenu {
 			ReaderFeedMenu(
 				feed: feed,

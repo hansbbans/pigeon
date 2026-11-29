@@ -47,6 +47,12 @@ targets:
           - CFBundleURLName: com.hans.pigeon.reader
             CFBundleURLSchemes:
               - pigeon
+        # A feed dragged within the library (ReaderFeedDragItem).
+        UTExportedTypeDeclarations:
+          - UTTypeIdentifier: com.hans.pigeon.reader.feed
+            UTTypeDescription: Pigeon Feed
+            UTTypeConformsTo:
+              - public.data
         UISupportedInterfaceOrientations:
           - UIInterfaceOrientationPortrait
           - UIInterfaceOrientationLandscapeLeft

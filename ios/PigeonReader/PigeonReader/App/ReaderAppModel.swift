@@ -4281,6 +4281,20 @@ final class ReaderAppModel {
 		return true
 	}
 
+	/// A feed dragged onto a folder (or onto Feeds, `folder == nil`) in the library.
+	@discardableResult
+	func dropFeed(_ item: ReaderFeedDragItem, onFolder folder: String?) async -> Bool {
+		guard let subscription = subscription(id: item.streamID) else { return false }
+		guard let folders = ReaderFeedFolderDrop.folders(
+			after: subscription.folderNames,
+			from: item.sourceFolder,
+			to: folder,
+		) else {
+			return false
+		}
+		return await moveFeed(subscription, toFolderNames: folders)
+	}
+
 	@discardableResult
 	func unsubscribe(_ subscription: FeedSubscription) async -> Bool {
 		guard let context = accountContext() else { return false }

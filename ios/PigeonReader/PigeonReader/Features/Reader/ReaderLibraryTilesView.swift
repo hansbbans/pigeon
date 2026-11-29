@@ -15,6 +15,7 @@ struct ReaderLibraryTilesView: View {
 	@State private var folderPendingDeletion: String?
 	@State private var feedPendingUnsubscribe: FeedSubscription?
 	@State private var availableWidth: Double?
+	@State private var isDraggingFeed = false
 	let onShowHome: (() -> Void)?
 
 	var body: some View {
@@ -47,18 +48,32 @@ struct ReaderLibraryTilesView: View {
 								folderPendingDeletion: $folderPendingDeletion,
 							)
 						}
-						feedGrid(group.feeds)
+						feedGrid(group.feeds, in: group.folder.item.title)
 					}
+					// The whole group takes a dropped feed: the folder's tile
+					// and the feed tiles under it, gaps included.
+					.contentShape(.rect)
+					.readerFeedDropTarget(
+						folder: group.folder.item.title,
+						cornerRadius: 16,
+						outlineInsets: Self.dropOutlineInsets,
+					)
 				}
 
-				if tiles.unfiledFeeds.isEmpty == false {
+				// While a feed is dragged, Feeds stays on screen as the way out of
+				// a folder even when every feed is filed.
+				if tiles.unfiledFeeds.isEmpty == false || (isDraggingFeed && tiles.folders.isEmpty == false) {
 					VStack(alignment: .leading, spacing: 10) {
 						Text("Feeds")
 							.font(.footnote.weight(.semibold))
 							.foregroundStyle(.pigeonSecondary)
 							.accessibilityAddTraits(.isHeader)
-						feedGrid(tiles.unfiledFeeds)
+							.accessibilityIdentifier(ReaderSidebarAccessibility.feedsGroup)
+						feedGrid(tiles.unfiledFeeds, in: nil)
 					}
+					.frame(maxWidth: .infinity, minHeight: 44, alignment: .topLeading)
+					.contentShape(.rect)
+					.readerFeedDropTarget(folder: nil, cornerRadius: 16, outlineInsets: Self.dropOutlineInsets)
 				}
 			}
 			.padding(.horizontal, 16)
@@ -67,6 +82,11 @@ struct ReaderLibraryTilesView: View {
 			.frame(maxWidth: ReaderHomeTiles.maximumContentWidth)
 			.frame(maxWidth: .infinity)
 			.animation(reduceMotion ? nil : ReaderMotion.animation(reduceMotion: false), value: tiles.folders.map(\.id))
+		}
+		.onReaderFeedDragChange { isDragging in
+			if isDraggingFeed != isDragging {
+				isDraggingFeed = isDragging
+			}
 		}
 		.onGeometryChange(for: Double.self) { geometry in
 			Double(geometry.size.width)
@@ -102,7 +122,11 @@ struct ReaderLibraryTilesView: View {
 		))
 	}
 
-	private func feedGrid(_ feeds: [ReaderLibraryTiles.FeedTile]) -> some View {
+	/// Drop outlines sit just outside a group's tiles.
+	private static let dropOutlineInsets = EdgeInsets(top: -6, leading: -6, bottom: -6, trailing: -6)
+
+	/// - Parameter folder: The folder these feeds are shown in; `nil` under Feeds.
+	private func feedGrid(_ feeds: [ReaderLibraryTiles.FeedTile], in folder: String?) -> some View {
 		LazyVGrid(columns: feedColumns, spacing: 10) {
 			ForEach(feeds) { feed in
 				Button {
@@ -118,6 +142,7 @@ struct ReaderLibraryTilesView: View {
 				.accessibilityValue("\(feed.item.unreadCount) unread")
 				.accessibilityHint(feed.headline.map { "Newest: \($0)" } ?? "")
 				.accessibilityIdentifier(ReaderSidebarAccessibility.item(feed.id))
+				.readerFeedDraggable(feed.item, from: folder)
 				.contextMenu {
 					ReaderFeedMenu(
 						feed: feed.item,

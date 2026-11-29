@@ -157,6 +157,58 @@ final class PigeonReederUITests: XCTestCase {
 	}
 
 	/// The first look switch on screen that a tap would reach.
+	/// Sample library: Dense Discovery in Design, Marginal Revolution in
+	/// Technology, Stratechery in no folder. Each drag travels a few rows: a
+	/// row-long move leaves the long press as the context menu.
+	func testDraggingAFeedMovesItIntoAndOutOfFolders() throws {
+		app.launchArguments = ["-reader-sample-data", "-reader-reset-reader-state", "-reader-show-sidebar"]
+		app.launchWithoutAnimations()
+		revealLibrary()
+		XCTAssertTrue(element("reader-sidebar").waitForExistence(timeout: 15))
+
+		let design = element("reader-sidebar-item-user/-/label/Design")
+		let feeds = element("reader-sidebar-feeds-group")
+		let stratechery = element("reader-sidebar-item-feed/3")
+		XCTAssertTrue(stratechery.waitForExistence(timeout: 10))
+
+		// Into a folder: Stratechery leaves Feeds and lists under Technology.
+		drag(stratechery, onto: element("reader-sidebar-item-user/-/label/Technology"))
+		XCTAssertTrue(stratechery.waitForNonExistence(timeout: 10), "Stratechery left Feeds")
+		element("reader-sidebar-folder-toggle-user/-/label/Technology").tap()
+		let inTechnology = element("reader-sidebar-item-feed/3::user/-/label/Technology")
+		XCTAssertTrue(inTechnology.waitForExistence(timeout: 10), "Stratechery lists under Technology")
+		capture("reeder-drag-into-folder")
+
+		// Folder to folder: it moves, it is not copied.
+		drag(inTechnology, onto: design)
+		XCTAssertTrue(inTechnology.waitForNonExistence(timeout: 10), "Stratechery left Technology")
+		element("reader-sidebar-folder-toggle-user/-/label/Design").tap()
+		let inDesign = element("reader-sidebar-item-feed/3::user/-/label/Design")
+		XCTAssertTrue(inDesign.waitForExistence(timeout: 10), "Stratechery lists under Design")
+
+		// Out of a folder: with every feed filed, Feeds shows only once a
+		// drag starts, under the last row; dropped there, it is in no folder.
+		XCTAssertFalse(feeds.exists, "Feeds hides while every feed is filed")
+		let lastRow = element("reader-sidebar-item-feed/2::user/-/label/Technology")
+		XCTAssertTrue(lastRow.exists)
+		let belowLastRow = app.coordinate(withNormalizedOffset: .zero)
+			.withOffset(CGVector(dx: lastRow.frame.midX, dy: lastRow.frame.maxY + 22))
+		inDesign.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+			.press(forDuration: 0.6, thenDragTo: belowLastRow, withVelocity: .slow, thenHoldForDuration: 0.8)
+		XCTAssertTrue(stratechery.waitForExistence(timeout: 10), "Stratechery is back under Feeds")
+		XCTAssertFalse(inDesign.exists)
+		XCTAssertTrue(feeds.exists)
+		capture("reeder-drag-out-of-folder")
+	}
+
+	/// Long-press to lift the row, then move slowly and hold over the target
+	/// so the drop registers.
+	private func drag(_ source: XCUIElement, onto target: XCUIElement) {
+		XCTAssertTrue(source.isHittable, "\(source) can be dragged")
+		XCTAssertTrue(target.isHittable, "\(target) can take a drop")
+		source.press(forDuration: 1.0, thenDragTo: target, withVelocity: .slow, thenHoldForDuration: 0.6)
+	}
+
 	private func hittableLookSwitch(_ label: String) -> XCUIElement? {
 		let switches = app.navigationBars.buttons.matching(NSPredicate(format: "label == %@", label))
 		_ = switches.firstMatch.waitForExistence(timeout: 5)

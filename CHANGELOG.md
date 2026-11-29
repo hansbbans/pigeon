@@ -4,6 +4,10 @@ All notable changes to Pigeon are documented in this file.
 
 ## Unreleased
 
+### Added
+
+- iOS: drag a feed onto a folder in the library (Reeder) or All Feeds (Cards) to move it there, or onto Feeds to take it out of its folders.
+
 ### Changed
 
 - Web: a browser that has never chosen a Mark read setting now marks stories read when opened, as the iOS app does. An explicit choice of Manually is kept.
