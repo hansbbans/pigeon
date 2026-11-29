@@ -1,6 +1,6 @@
-import CoreTransferable
 import Foundation
 import Testing
+import UniformTypeIdentifiers
 @testable import PigeonReader
 
 /// Dragging a feed onto a folder moves it there; dropping it on Feeds takes it
@@ -37,6 +37,9 @@ struct ReaderFeedFolderDropTests {
 		let item = ReaderFeedDragItem(streamID: "feed/1", sourceFolder: "Design")
 		let data = try JSONEncoder().encode(item)
 		#expect(try JSONDecoder().decode(ReaderFeedDragItem.self, from: data) == item)
-		#expect(ReaderFeedDragItem.self is any Transferable.Type)
+		// Declared in Info.plist, so drags carry it as data rather than a dynamic type.
+		#expect(UTType.pigeonFeed.identifier == "com.hans.pigeon.reader.feed")
+		#expect(UTType.pigeonFeed.isDeclared)
+		#expect(UTType.pigeonFeed.conforms(to: .data))
 	}
 }
