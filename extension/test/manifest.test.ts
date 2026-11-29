@@ -48,8 +48,8 @@ test('every browser renders with the package version and names only files the bu
 	for (const browser of Object.keys(BROWSERS)) {
 		const manifest = renderManifest(browser, version) as Manifest;
 		assert.equal(manifest.version, version, browser);
-		// The build copies static/ and writes one bundle per entry point; extract.js is injected by the background.
-		for (const file of [String(manifest.background.service_worker), 'options.js', 'extract.js']) assert.ok(bundles.has(file), `${browser}: ${file}`);
+		// The build copies static/ and writes one bundle per entry point; extract.js and toast.js are injected by the background.
+		for (const file of [String(manifest.background.service_worker), 'options.js', 'extract.js', 'toast.js']) assert.ok(bundles.has(file), `${browser}: ${file}`);
 		for (const file of [manifest.options_ui.page, 'options.css', ...Object.values(manifest.icons), ...Object.values(manifest.action.default_icon)]) {
 			assert.ok(existsSync(join(root, 'static', file)), `${browser}: static/${file}`);
 		}

@@ -65,7 +65,7 @@ mv "$product" "$app"
 "$lsregister" -f "$app" 2>/dev/null || true
 
 # The appex must carry the web extension at the root of its Resources.
-for file in manifest.json background.js extract.js options.html options.js; do
+for file in manifest.json background.js extract.js toast.js options.html options.js; do
 	[ -f "$appex/Contents/Resources/$file" ] || { echo "Missing $file in $appex/Contents/Resources" >&2; exit 1; }
 done
 codesign --verify --deep --strict "$app"

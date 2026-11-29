@@ -7,6 +7,7 @@ All notable changes to Pigeon are documented in this file.
 ### Added
 
 - Web: a "Keep me signed in" choice on the sign-in screen, on by default. The browser stays signed in across restarts for 30 days from the last visit, through an HttpOnly cookie that page scripts cannot read. Signing out or "Clear saved session" forgets it.
+- Browser extension: a card in the top-right corner of the page says how each save went (Saving to Pigeon…, then Saved, Link saved, Not sent yet, Sign in, or Couldn't save with the reason), so a save is confirmed even where the toolbar icon is hidden, as in Ardia.
 
 ### Changed
 
