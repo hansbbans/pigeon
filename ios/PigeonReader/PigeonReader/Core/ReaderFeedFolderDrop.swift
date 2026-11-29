@@ -42,4 +42,9 @@ nonisolated enum ReaderFeedFolderDrop {
 		}
 		return Set(next) == Set(current) ? nil : next
 	}
+
+	/// What VoiceOver offers for dropping a feed on `folder` (`nil` for Feeds).
+	static func accessibilityDescription(folder: String?) -> String {
+		folder.map { "Move to \($0)" } ?? "Move to Feeds"
+	}
 }

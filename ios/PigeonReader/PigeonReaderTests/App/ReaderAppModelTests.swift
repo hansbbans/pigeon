@@ -10149,6 +10149,21 @@ struct ReaderAppModelTests {
 		#expect(model.uncategorizedFeedNavigationItems.map(\.title) == ["Daily"])
 	}
 
+	@Test func droppingAFeedMovesItOutOfAFolderShownUnderATrimmedTitle() async throws {
+		let model = try makeModel(httpClient: MockHTTPClient(shouldFail: true))
+		installSubscriptions(
+			[makeSubscription(id: "feed/1", key: "daily", title: "Daily", folder: " Design ")],
+			on: model,
+		)
+		let dragged = ReaderFeedDragItem(streamID: "feed/1", sourceFolder: "Design")
+
+		#expect(model.folderNavigationItems.map(\.title) == ["Design"])
+		#expect(model.canDropFeed(dragged, onFolder: "Design") == false)
+		#expect(model.canDropFeed(dragged, onFolder: "Studio"))
+		#expect(await model.dropFeed(dragged, onFolder: "Studio"))
+		#expect(model.subscription(id: "feed/1")?.folderNames == ["Studio"])
+	}
+
 	@Test func droppingAFeedWhereItAlreadyIsWritesNothing() async throws {
 		let store = OfflineLibraryStore.inMemory()
 		let model = try makeModel(httpClient: MockHTTPClient(shouldFail: true), offlineStore: store)
@@ -10158,6 +10173,7 @@ struct ReaderAppModelTests {
 		)
 		let accountID = try #require(model.session).storageIdentity
 
+		#expect(model.canDropFeed(ReaderFeedDragItem(streamID: "feed/1", sourceFolder: "Design"), onFolder: "Design") == false)
 		#expect(await model.dropFeed(ReaderFeedDragItem(streamID: "feed/1", sourceFolder: "Design"), onFolder: "Design") == false)
 		#expect(await model.dropFeed(ReaderFeedDragItem(streamID: "feed/missing", sourceFolder: nil), onFolder: "Design") == false)
 		#expect(model.subscription(id: "feed/1")?.folderNames == ["Design"])

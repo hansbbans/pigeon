@@ -156,7 +156,6 @@ final class PigeonReederUITests: XCTestCase {
 		app.launchWithoutAnimations()
 	}
 
-	/// The first look switch on screen that a tap would reach.
 	/// Sample library: Dense Discovery in Design, Marginal Revolution in
 	/// Technology, Stratechery in no folder. Each drag travels a few rows: a
 	/// row-long move leaves the long press as the context menu.
@@ -209,6 +208,7 @@ final class PigeonReederUITests: XCTestCase {
 		source.press(forDuration: 1.0, thenDragTo: target, withVelocity: .slow, thenHoldForDuration: 0.6)
 	}
 
+	/// The first look switch on screen that a tap would reach.
 	private func hittableLookSwitch(_ label: String) -> XCUIElement? {
 		let switches = app.navigationBars.buttons.matching(NSPredicate(format: "label == %@", label))
 		_ = switches.firstMatch.waitForExistence(timeout: 5)

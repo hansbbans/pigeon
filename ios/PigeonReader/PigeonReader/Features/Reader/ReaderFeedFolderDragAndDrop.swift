@@ -75,15 +75,18 @@ private struct ReaderFeedDropTarget: ViewModifier {
 		content
 			.readerFeedDropHighlight(isTargeted, cornerRadius: cornerRadius, outlineInsets: outlineInsets)
 			.dropDestination(for: ReaderFeedDragItem.self) { items, _ in
-				guard let item = items.first else { return false }
-				Task { await model.dropFeed(item, onFolder: folder) }
+				// A drop that changes nothing is refused, so it springs back.
+				let moving = items.filter { model.canDropFeed($0, onFolder: folder) }
+				guard moving.isEmpty == false else { return false }
+				Task {
+					for item in moving {
+						await model.dropFeed(item, onFolder: folder)
+					}
+				}
 				return true
 			} isTargeted: { targeted in
 				isTargeted = targeted
 			}
-			.accessibilityDropPoint(
-				.center,
-				description: folder.map { "Move to \($0)" } ?? "Move to Feeds",
-			)
+			.accessibilityDropPoint(.center, description: ReaderFeedFolderDrop.accessibilityDescription(folder: folder))
 	}
 }

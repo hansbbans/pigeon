@@ -27,8 +27,8 @@ final class ReaderSidebarFeedDrop: NSObject, UICollectionViewDropDelegate {
 	}
 
 	/// Takes over the list's drop delegate, keeping SwiftUI's to pass other
-	/// drops on to. Safe to call on every update: SwiftUI may set its own
-	/// delegate again.
+	/// drops on to. Rows call this through their scroll-view anchors on every
+	/// update, so it takes the delegate back if SwiftUI ever sets its own again.
 	func install(on scrollView: UIScrollView) {
 		guard let collectionView = scrollView as? UICollectionView,
 			collectionView.dropDelegate !== self else { return }
@@ -51,7 +51,7 @@ final class ReaderSidebarFeedDrop: NSObject, UICollectionViewDropDelegate {
 
 	func collectionView(_ collectionView: UICollectionView, canHandle session: any UIDropSession) -> Bool {
 		if carriesFeed(session) { return true }
-		return listDelegate?.collectionView?(collectionView, canHandle: session) ?? true
+		return listDelegate?.collectionView?(collectionView, canHandle: session) ?? false
 	}
 
 	func collectionView(_ collectionView: UICollectionView, dropSessionDidEnter session: any UIDropSession) {
@@ -110,15 +110,17 @@ final class ReaderSidebarFeedDrop: NSObject, UICollectionViewDropDelegate {
 		let location = coordinator.session.location(in: collectionView)
 		let rowID = targetRowID(at: location, in: collectionView)
 		targetRowID = nil
-		guard let rowID, let target = targets[rowID], let dropItem = coordinator.items.first else { return }
-		// Settle the lifted row onto the target, so the session ends cleanly.
-		coordinator.drop(dropItem.dragItem, to: UIDragPreviewTarget(container: collectionView, center: location))
-		let provider = dropItem.dragItem.itemProvider
+		guard let rowID, let target = targets[rowID] else { return }
 		let folder = target.folder
-		_ = provider.loadTransferable(type: ReaderFeedDragItem.self) { [weak self] result in
-			guard case .success(let item) = result else { return }
-			Task { @MainActor in
-				self?.onDrop?(item, folder)
+		// Every feed in the session lands (on iPad a drag can carry several).
+		for dropItem in coordinator.items {
+			// Settle the lifted row onto the target, so the session ends cleanly.
+			coordinator.drop(dropItem.dragItem, to: UIDragPreviewTarget(container: collectionView, center: location))
+			_ = dropItem.dragItem.itemProvider.loadTransferable(type: ReaderFeedDragItem.self) { [weak self] result in
+				guard case .success(let item) = result else { return }
+				Task { @MainActor in
+					self?.onDrop?(item, folder)
+				}
 			}
 		}
 	}
@@ -155,7 +157,20 @@ extension View {
 		folder: String?,
 		drop: ReaderSidebarFeedDrop,
 	) -> some View {
-		readerFeedDropHighlight(drop.targetRowID == rowID, outlineInsets: .readerLibraryRow)
+		modifier(ReaderSidebarFeedDropTarget(rowID: rowID, folder: folder, drop: drop))
+	}
+}
+
+/// Reads the hovered row here rather than in the list's body, so a drag
+/// crossing rows redraws only the two rows it leaves and enters.
+private struct ReaderSidebarFeedDropTarget: ViewModifier {
+	let rowID: String
+	let folder: String?
+	let drop: ReaderSidebarFeedDrop
+
+	func body(content: Content) -> some View {
+		content
+			.readerFeedDropHighlight(drop.targetRowID == rowID, outlineInsets: .readerLibraryRow)
 			.onGeometryChange(for: CGRect.self) { geometry in
 				geometry.frame(in: .named(ReaderSidebarCoordinateSpace.name))
 			} action: { _, frame in
@@ -164,9 +179,6 @@ extension View {
 			.onDisappear {
 				drop.removeTarget(rowID: rowID)
 			}
-			.accessibilityDropPoint(
-				.center,
-				description: folder.map { "Move to \($0)" } ?? "Move to Feeds",
-			)
+			.accessibilityDropPoint(.center, description: ReaderFeedFolderDrop.accessibilityDescription(folder: folder))
 	}
 }
