@@ -23,8 +23,23 @@ makes the ranker like it more.
   turn into skips.
 - Skips must not crowd stars and "more like this" out of the topic history.
 
+## Revision after review (2026-11-29)
+Review of the first cut (pure server inference, approach A) found real reads
+classified as skips: the web's own first pick in every view (marked read with
+no open and no reading timer) and reads made offline (opens dropped, reads
+queued). The bulk-action guess (one timestamp for many rows) also dropped a
+fast run of j presses. So skips are now positively identified: the web tags
+its automatic When opened read of a story the reader moved to, edit-tag
+stores that tag on the read event (`metadata_json`), and only tagged reads
+can be skips. This needs a small web change but still no schema change. The
+date cutoff and bulk heuristic are gone (old reads carry no tag); the scan is
+bounded to 180 days. Skips are capped at -3 per topic and -6 per headline,
+take back at most half of a headline's deliberate weight, and are not counted
+as learned evidence. On iOS, paging sends opens, so iOS reads are never
+skips; tagging iOS "mark read on scroll" is left for later.
+
 ## Approaches
-- **A. Infer skips when scoring (picked).** Uses events already stored,
+- **A. Infer skips when scoring (first picked, revised above).** Uses events already stored,
   covers both apps and counts skips since 2026-11-17 from the day it ships.
   Cost: pressing `m` on something read elsewhere also counts as a skip.
 - B. Clients send a `skip` event. Exact, but needs a one-way schema change

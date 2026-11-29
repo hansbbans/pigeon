@@ -469,3 +469,28 @@ test('impressions of compact read rows are marked, so row shape stays apart from
 		assert.equal(metadata.row === 'compact', compact.has(itemRowid(String(row.item_id))), `item ${row.item_id}`);
 	}
 });
+
+test('reads of stories the reader moved to are tagged for skip detection; the list pick is not', async () => {
+	const { harness, database, run, settle } = await openBrowser({ policy: 'opened' });
+	const ready = () => harness.window.__readyReaderItemId();
+	const reads = () => database.prepare(
+		"SELECT item_id, metadata_json FROM engagement_events WHERE event_type = 'read' ORDER BY item_id",
+	).all().map((row) => ({ ...row })) as Array<{ item_id: string; metadata_json: string | null }>;
+	await waitForBrowserCondition(() => ready() !== null, 100);
+	await run(1_000);
+	await waitForBrowserCondition(() => reads().length === 1, 100);
+	const listPick = reads()[0].item_id;
+	assert.equal(reads()[0].metadata_json, null, 'the list picked this story; the reader did not move to it');
+
+	for (let step = 0; step < 2; step += 1) {
+		const before = ready();
+		assert.equal(harness.dispatchKeydown('j'), true);
+		await waitForBrowserCondition(() => ready() !== before && ready() !== null, 100);
+		await settle();
+	}
+	await run(500);
+	await waitForBrowserCondition(() => reads().length === 3, 100);
+	const tagged = reads().filter((row) => row.item_id !== listPick);
+	assert.equal(tagged.length, 2);
+	assert.ok(tagged.every((row) => row.metadata_json === '{"autoRead":"reader_opened"}'), JSON.stringify(reads()));
+});

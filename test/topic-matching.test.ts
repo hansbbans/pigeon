@@ -214,3 +214,18 @@ test('a plain read is not a topic signal', () => {
 		title: 'Sourdough for beginners', text: null }], NOW);
 	assert.equal(profile.entries.size, 0);
 });
+
+test('skips lower a whole headline by at most 6, however many of its words were skipped', () => {
+	const skips = Array.from({ length: 50 }, (_, index) => skip(index, 'Stealing Signals weekly fantasy football roundup'));
+	const score = scoreTopics({ title: 'Stealing Signals weekly fantasy football roundup', text: null }, [], buildTopicProfile(skips, NOW));
+	assert.ok(score.learnedBoost < -3, `many shared skipped words add up, got ${score.learnedBoost}`);
+	assert.ok(score.learnedBoost >= -6, `but stay mild, got ${score.learnedBoost}`);
+});
+
+test('skips alone are not counted as learned evidence', () => {
+	const profile = buildTopicProfile(Array.from({ length: 30 }, (_, index) => skip(index, `Crypto update ${index}`)), NOW);
+	assert.equal(profile.evidenceCount, 0);
+	const withStar = buildTopicProfile([...Array.from({ length: 30 }, (_, index) => skip(index, `Crypto update ${index}`)),
+		{ itemId: 'starred', eventType: 'star', occurredAt: NOW, title: 'Sourdough', text: null }], NOW);
+	assert.equal(withStar.evidenceCount, 1);
+});

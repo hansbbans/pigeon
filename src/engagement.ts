@@ -267,6 +267,15 @@ export async function handleEngagementIngestion(request: Request, env: Env): Pro
 	return Response.json({ accepted: events.length, clientFamily });
 }
 
+/**
+ * Tags a read the Pigeon web reader made by itself, under Mark read "When
+ * opened", for a story the reader moved to (j, k, a click, a window step).
+ * Only such a read can become a skip in the topic profile: bulk actions,
+ * reads queued offline, other clients and the list's own first pick never
+ * carry it. See loadTopicLearningEvents in recommendations.ts.
+ */
+export const READER_OPENED_READ_METADATA = '{"autoRead":"reader_opened"}';
+
 export async function buildStateTransitionEventStatements(
 	env: Env,
 	rowids: number[],
@@ -275,6 +284,8 @@ export async function buildStateTransitionEventStatements(
 		target: boolean;
 		eventType: 'read' | 'unread' | 'star' | 'unstar' | 'bulk_mark_all_read';
 		clientFamily: ClientFamily;
+		/** Rows whose read gets READER_OPENED_READ_METADATA; honoured only for a Pigeon read. */
+		readerOpenedRowids?: ReadonlySet<number>;
 	},
 ): Promise<D1PreparedStatement[]> {
 	const uniqueRowids = [...new Set(rowids)].filter((rowid) => Number.isFinite(rowid));
@@ -292,15 +303,18 @@ export async function buildStateTransitionEventStatements(
 		const oldValue = options.kind === 'read' ? row.is_read === 1 : row.is_starred === 1;
 		if (oldValue === options.target) return [];
 		const eventKey = `state:${row.id}:${options.kind}:${oldValue ? 1 : 0}->${options.target ? 1 : 0}:${options.eventType}:${options.clientFamily}:${now}:${crypto.randomUUID()}`;
-		return [{ id: crypto.randomUUID(), eventKey, itemId: row.id, feedKey: row.feed_key }];
+		const readerOpened = options.eventType === 'read' && options.clientFamily === 'pigeon' &&
+			options.readerOpenedRowids?.has(row.rowid) === true;
+		return [{ id: crypto.randomUUID(), eventKey, itemId: row.id, feedKey: row.feed_key,
+			metadata: readerOpened ? READER_OPENED_READ_METADATA : null }];
 	});
 	return batchJsonArrayByBytes(payloads, { errorMessage: 'State transition event is too large' }).map((batch) =>
 		env.DB.prepare(
 			`INSERT OR IGNORE INTO engagement_events
-			 (id, event_key, item_id, feed_key, event_type, client_family, occurred_at)
+			 (id, event_key, item_id, feed_key, event_type, client_family, metadata_json, occurred_at)
 			 SELECT json_extract(value, '$.id'), json_extract(value, '$.eventKey'),
 			        json_extract(value, '$.itemId'), json_extract(value, '$.feedKey'),
-			        ?, ?, ? FROM json_each(?)`,
+			        ?, ?, json_extract(value, '$.metadata'), ? FROM json_each(?)`,
 		).bind(options.eventType, options.clientFamily, now, batch.json),
 	);
 }

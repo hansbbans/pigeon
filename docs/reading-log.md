@@ -46,12 +46,16 @@ minutes away. A card seen in two sessions is two impressions.
   keeps the two Pigeon apps apart as `pigeon_web` and `pigeon_ios`;
   `engagement_events` can only say `pigeon` for both.
 
-The ranker infers a skip from these rules: a read from a Pigeon app from
-2026-11-17 on, alone at its moment (bulk actions stamp one time), with no
-open, star, link, "more like this", "not interested" or unread, and under ten
-seconds of reading. Skips lower the headline's topics (`skip` in
-`src/topic-matching.ts`); saving a link from inside an article on the web also
-logs an `outbound_link` for that article.
+Skips: under Mark read "When opened", the web app's automatic read of a story
+the reader moved to (j, k, a click, a window step; not the list's own pick)
+lists that story in `pigeon_opened` on `/reader/api/0/edit-tag`, and the read
+is stored with `metadata_json` `{"autoRead":"reader_opened"}`. The ranker
+counts such a read as a skip when the story has no open, star, link, "more like
+this", "not interested" or unread and under ten seconds of reading, and lowers
+the headline's topics (`skip` in `src/topic-matching.ts`). Manual and bulk
+marks, reads queued offline and other clients never carry the tag. Saving a
+link from inside an article on the web logs an `outbound_link` for that
+article once the save succeeds.
 
 The web app sent no open, reading-time, scroll or link events before this. The
 live ranker reads `engagement_events`, so reading on the web now counts toward

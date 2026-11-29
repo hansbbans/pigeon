@@ -1,11 +1,14 @@
 import * as assert from 'node:assert/strict';
 import { test } from 'node:test';
 
+import { generateApiToken } from '../src/api-auth';
+import { READER_OPENED_READ_METADATA } from '../src/engagement';
+import { handleGreaderRequest } from '../src/greader';
 import { loadTopicLearningEvents } from '../src/recommendations';
 import { fallbackSavedTitle, SAVED_FEED_KEY } from '../src/saved-items';
 import { createSchemaDatabase } from './helpers/sqlite-d1';
 
-const AFTER_CUTOFF = '2026-11-20T09:00:00.000Z';
+const RECENT = new Date(Date.now() - 86_400_000).toISOString();
 
 function setup() {
 	const state = createSchemaDatabase();
@@ -22,13 +25,15 @@ function setup() {
 		).run(id, options.feed ?? 'blog', options.title ?? `Headline ${id}`, options.text ?? null, options.url ?? null,
 			`message-${id}`, options.receivedAt ?? '2026-11-19T00:00:00.000Z', options.state ?? null);
 	};
-	const insertEvent = (itemId: string, eventType: string, options: { at?: string; client?: string; duration?: number } = {}) => {
+	/** Reads default to the web's "moved here and marked read on open" tag; pass `tagged: false` for any other read. */
+	const insertEvent = (itemId: string, eventType: string, options: { at?: string; client?: string; duration?: number; tagged?: boolean } = {}) => {
 		events += 1;
+		const metadata = eventType === 'read' && options.tagged !== false ? READER_OPENED_READ_METADATA : null;
 		state.database.prepare(
-			`INSERT INTO engagement_events (id, event_key, item_id, feed_key, event_type, client_family, duration_seconds, occurred_at)
-			 VALUES (?, ?, ?, (SELECT feed_key FROM items WHERE id = ?), ?, ?, ?, ?)`,
+			`INSERT INTO engagement_events (id, event_key, item_id, feed_key, event_type, client_family, duration_seconds, metadata_json, occurred_at)
+			 VALUES (?, ?, ?, (SELECT feed_key FROM items WHERE id = ?), ?, ?, ?, ?, ?)`,
 		).run(`event-${events}`, `key-${events}`, itemId, itemId, eventType, options.client ?? 'pigeon', options.duration ?? null,
-			options.at ?? new Date(Date.parse(AFTER_CUTOFF) + events * 1_000).toISOString());
+			metadata, options.at ?? new Date(Date.parse(RECENT) + events * 1_000).toISOString());
 	};
 	return { ...state, insertItem, insertEvent, env: { DB: state.db } as never };
 }
@@ -37,7 +42,7 @@ function byType(events: Awaited<ReturnType<typeof loadTopicLearningEvents>>, eve
 	return events.filter((event) => event.eventType === eventType).map((event) => event.itemId).sort();
 }
 
-test('a lone read from a Pigeon app with no sign of reading is a skip, carrying only its headline', async () => {
+test('a tagged read with no sign of reading is a skip, carrying only its headline', async () => {
 	const state = setup();
 	state.insertItem('skipped', { title: 'Crypto exchange fees rise', text: 'Body the reader never saw.' });
 	state.insertEvent('skipped', 'read');
@@ -53,11 +58,12 @@ test('a lone read from a Pigeon app with no sign of reading is a skip, carrying 
 	assert.equal(skipped?.text, null);
 });
 
-test('reads that are not skips: Reeder, before the cutoff, opened, read for 10 seconds, linked, starred, marked unread, saved, or bulk', async () => {
+test('reads that are not skips: untagged (manual, bulk, offline, Reeder), old, opened, read for 10 seconds, linked, starred, marked unread, or saved', async () => {
 	const state = setup();
 	const notSkips: Array<[string, () => void]> = [
-		['reeder', () => state.insertEvent('reeder', 'read', { client: 'reeder_classic' })],
-		['before-cutoff', () => state.insertEvent('before-cutoff', 'read', { at: '2026-11-16T12:00:00.000Z' })],
+		['untagged', () => state.insertEvent('untagged', 'read', { tagged: false })],
+		['reeder', () => state.insertEvent('reeder', 'read', { client: 'reeder_classic', tagged: false })],
+		['too-old', () => state.insertEvent('too-old', 'read', { at: new Date(Date.now() - 200 * 86_400_000).toISOString() })],
 		['opened', () => { state.insertEvent('opened', 'read'); state.insertEvent('opened', 'explicit_open'); }],
 		['read-ten-seconds', () => {
 			state.insertEvent('read-ten-seconds', 'read');
@@ -76,16 +82,49 @@ test('reads that are not skips: Reeder, before the cutoff, opened, read for 10 s
 	}
 	state.insertItem('archived-save', { feed: SAVED_FEED_KEY, title: 'Archived save', text: 'Saved text.' });
 	state.insertEvent('archived-save', 'read');
-	// Mark above, mark older and mark-all style batches stamp every row with one time.
-	state.insertItem('bulk-1');
-	state.insertItem('bulk-2');
-	state.insertEvent('bulk-1', 'read', { at: '2026-11-21T08:00:00.000Z' });
-	state.insertEvent('bulk-2', 'read', { at: '2026-11-21T08:00:00.000Z' });
 
 	const events = await loadTopicLearningEvents(state.env);
 	assert.deepEqual(byType(events, 'skip'), []);
 	assert.deepEqual(byType(events, 'star'), ['starred']);
 	assert.deepEqual(byType(events, 'outbound_link'), ['linked']);
+});
+
+test('several stories passed over in one write are each a skip', async () => {
+	const state = setup();
+	state.insertItem('passed-1');
+	state.insertItem('passed-2');
+	state.insertEvent('passed-1', 'read', { at: RECENT });
+	state.insertEvent('passed-2', 'read', { at: RECENT });
+	assert.deepEqual(byType(await loadTopicLearningEvents(state.env), 'skip'), ['passed-1', 'passed-2']);
+});
+
+test('edit-tag tags only the reads of stories the Pigeon reader opened itself', async () => {
+	const state = setup();
+	for (const id of ['moved-to', 'bulk-neighbour', 'reeder-read']) state.insertItem(id);
+	const rowid = (id: string) => String((state.database.prepare('SELECT rowid FROM items WHERE id = ?').get(id) as { rowid: number }).rowid);
+	const password = 'test-password';
+	const env = { DB: state.db, BASE_URL: 'https://pigeon.example', API_PASSWORD: password } as never;
+	const auth = `GoogleLogin auth=pigeon/${await generateApiToken(password)}`;
+	const editTag = (form: URLSearchParams, client: string | null) => handleGreaderRequest(new Request('https://pigeon.example/reader/api/0/edit-tag', {
+		method: 'POST', body: form,
+		headers: { Authorization: auth, 'Content-Type': 'application/x-www-form-urlencoded', ...(client ? { 'X-Pigeon-Client': client } : {}) },
+	}), env);
+
+	const web = new URLSearchParams([['i', rowid('moved-to')], ['i', rowid('bulk-neighbour')], ['a', 'user/-/state/com.google/read'],
+		['pigeon_opened', rowid('moved-to')], ['pigeon_opened', 'not-an-id']]);
+	assert.equal((await editTag(web, 'pigeon-web/1')).status, 200);
+	const reeder = new URLSearchParams([['i', rowid('reeder-read')], ['a', 'user/-/state/com.google/read'], ['pigeon_opened', rowid('reeder-read')]]);
+	assert.equal((await editTag(reeder, null)).status, 200);
+
+	const tags = state.database.prepare(
+		"SELECT item_id, client_family, metadata_json FROM engagement_events WHERE event_type = 'read' ORDER BY item_id",
+	).all().map((row) => ({ ...row }));
+	assert.deepEqual(tags, [
+		{ item_id: 'bulk-neighbour', client_family: 'pigeon', metadata_json: null },
+		{ item_id: 'moved-to', client_family: 'pigeon', metadata_json: READER_OPENED_READ_METADATA },
+		{ item_id: 'reeder-read', client_family: 'other', metadata_json: null },
+	]);
+	assert.deepEqual(byType(await loadTopicLearningEvents(state.env), 'skip'), ['moved-to']);
 });
 
 test('every saved link is a save, dated when it was saved; a bare URL title without text waits for extraction', async () => {
@@ -98,6 +137,7 @@ test('every saved link is a save, dated when it was saved; a bare URL title with
 	state.insertItem('text-only', { feed: SAVED_FEED_KEY, title: fallbackSavedTitle(textOnlyUrl), url: textOnlyUrl,
 		text: 'Notes on rye flour.', state: 'done' });
 	state.insertItem('feed-article', { title: 'Not a save' });
+	state.insertEvent('pending', 'star');
 
 	const events = await loadTopicLearningEvents(state.env);
 	assert.deepEqual(byType(events, 'save'), ['extracted', 'text-only']);
@@ -108,4 +148,6 @@ test('every saved link is a save, dated when it was saved; a bare URL title with
 	const textOnly = events.find((event) => event.itemId === 'text-only');
 	assert.equal(textOnly?.title, null, 'the URL fallback title is not a topic');
 	assert.equal(textOnly?.text, 'Notes on rye flour.');
+	const starredPending = events.find((event) => event.itemId === 'pending' && event.eventType === 'star');
+	assert.equal(starredPending?.title, null, 'a star on a pending save does not learn its URL as a headline');
 });

@@ -784,3 +784,16 @@ test('saving a link from an article credits that article like following the link
 	await waitForBrowserCondition(() => outboundLinks().length > 0, 200);
 	assert.deepEqual(outboundLinks(), [{ subject: 'Story 3', destination_host: 'essays.example.com' }]);
 });
+
+test('a link that fails to save gives its article no credit', async (t) => {
+	const { database, harness } = await createStatefulArticleBrowser({
+		now: NOW, seed: seedSaved,
+		fetchOverride: async (input, init, next) => input === '/api/v1/saved' ? new Response('Error', { status: 500 }) : next(),
+	});
+	t.after(() => database.close());
+	assert.equal(rightClickLink(harness, 'https://essays.example.com/failing'), true);
+	harness.elements.get('link-save-button')!.dispatch('click');
+	await waitForBrowserCondition(() => harness.elements.get('app-toast')!.textContent === 'Could not save the link. Try again.', 200);
+	await flushBrowserTasks();
+	assert.equal((database.prepare("SELECT COUNT(*) AS count FROM engagement_events WHERE event_type = 'outbound_link'").get() as any).count, 0);
+});

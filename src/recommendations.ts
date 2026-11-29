@@ -1,4 +1,4 @@
-import { ENGAGEMENT_EVENT_TYPES } from './engagement';
+import { ENGAGEMENT_EVENT_TYPES, READER_OPENED_READ_METADATA } from './engagement';
 import { scoreRecommendation, type ScoringEventType, type SignalSummary } from './scoring';
 import { googleReaderItemId } from './item-identity';
 import { fallbackSavedTitle, notSavedFeedSql, SAVED_FEED_KEY } from './saved-items';
@@ -71,9 +71,9 @@ const TOPIC_LEARNING_EVENT_TYPES = ['more_like_this', 'star', 'not_interested', 
 // stars and "more like this" out of the topic history.
 const MAX_TOPIC_SKIP_ROWS = 300;
 const MAX_TOPIC_SAVE_ROWS = 150;
-// The web app sent no opens before the reading log shipped on 2026-11-16, so
-// earlier reads would all look like skips.
-const SKIP_DETECTION_START = '2026-11-17T00:00:00.000Z';
+// Skips decay with a 45-day time constant, so older ones barely count; the
+// window keeps the skip query's cost flat as reads pile up.
+const SKIP_WINDOW_DAYS = 180;
 // Any of these on an article means it was not passed over on its headline.
 const NOT_A_SKIP_EVENT_TYPES = ['explicit_open', 'star', 'outbound_link', 'more_like_this', 'not_interested', 'unread'] as const;
 const SKIP_MAX_READING_SECONDS = 10;
@@ -468,16 +468,15 @@ function isFallbackSavedTitle(title: string | null, url: string | null): boolean
  * Item-level events the topic profile learns from: deliberate feedback, skips
  * and saves.
  *
- * A skip is a read from a Pigeon app, after skip detection started, that was
- * the only read at its moment (bulk actions stamp every row with one time),
- * on an article outside Read It Later with no open, star, link, "more like
- * this", "not interested" or unread, and under 10 seconds of reading. Reeder
- * and other clients send no opens, so their reads never count. A skip carries
- * only its headline.
+ * A skip is a read the web reader made by itself for a story the reader moved
+ * to (tagged READER_OPENED_READ_METADATA), in the last 180 days, outside Read
+ * It Later, with no open, star, link, "more like this", "not interested" or
+ * unread, and under 10 seconds of reading: passed over on its headline. It
+ * carries only the headline.
  *
  * A save is every Read It Later item, dated when it was saved. A title that is
- * still the URL fallback is not a topic; a save with nothing else waits for
- * its extraction.
+ * still the URL fallback is not a topic, whichever event brings the item in;
+ * a save with nothing else waits for its extraction.
  */
 export async function loadTopicLearningEvents(env: Env): Promise<TopicLearningEvent[]> {
 	const eventTypes = TOPIC_LEARNING_EVENT_TYPES.map((eventType) => `'${eventType}'`).join(', ');
@@ -495,13 +494,10 @@ export async function loadTopicLearningEvents(env: Env): Promise<TopicLearningEv
 			SELECT r.item_id, MAX(r.occurred_at) AS occurred_at
 			  FROM engagement_events r
 			  JOIN items si ON si.id = r.item_id
-			 WHERE r.event_type = 'read'
-			   AND r.client_family = 'pigeon'
-			   AND r.occurred_at >= '${SKIP_DETECTION_START}'
+			 WHERE r.occurred_at >= strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-${SKIP_WINDOW_DAYS} days')
+			   AND r.event_type = 'read'
+			   AND r.metadata_json = '${READER_OPENED_READ_METADATA}'
 			   AND si.feed_key <> '${SAVED_FEED_KEY}'
-			   AND NOT EXISTS (
-			     SELECT 1 FROM engagement_events b
-			      WHERE b.occurred_at = r.occurred_at AND b.event_type = 'read' AND b.id <> r.id)
 			   AND NOT EXISTS (
 			     SELECT 1 FROM engagement_events x
 			      WHERE x.item_id = r.item_id AND x.event_type IN (${notSkipTypes}))
@@ -518,7 +514,8 @@ export async function loadTopicLearningEvents(env: Env): Promise<TopicLearningEv
 			 ORDER BY received_at DESC, id
 			 LIMIT ${MAX_TOPIC_SAVE_ROWS}
 		)
-			SELECT e.item_id, e.event_type, e.occurred_at, i.subject AS title, NULL AS original_url,
+			SELECT e.item_id, e.event_type, e.occurred_at, i.subject AS title,
+			       CASE WHEN i.feed_key = '${SAVED_FEED_KEY}' THEN i.original_url END AS original_url,
 			       ${TOPIC_TEXT_SOURCE_SQL('i')}
 			  FROM recent_topic_events e
 			  LEFT JOIN items i ON i.id = e.item_id
@@ -538,7 +535,8 @@ export async function loadTopicLearningEvents(env: Env): Promise<TopicLearningEv
 		if (row.event_type === 'skip') {
 			return [{ itemId: row.item_id, eventType: 'skip', occurredAt: row.occurred_at, title: row.title, text: null }];
 		}
-		const title = row.event_type === 'save' && isFallbackSavedTitle(row.title, row.original_url) ? null : row.title;
+		// original_url is selected only for Read It Later items.
+		const title = isFallbackSavedTitle(row.title, row.original_url) ? null : row.title;
 		const text = topicText(row);
 		if (row.event_type === 'save' && !title && !text) return [];
 		return [{ itemId: row.item_id, eventType: row.event_type, occurredAt: row.occurred_at, title, text }];

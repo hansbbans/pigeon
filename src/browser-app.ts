@@ -686,6 +686,10 @@ export function renderBrowserAppRuntimeScript(): string {
   // Stories passed over and not yet marked, each with the item as it was when
   // left: switching view clears loadedItemsById before the write can go out.
   const passedOverStories = new Map();
+  // Stories the reader moved to (j, k, a click, a window step), not the list's
+  // own pick. Their automatic When opened read is tagged so the ranker can tell
+  // a headline passed over from a bulk or manual mark. Entries go once sent.
+  const readerOpenedItemIds = new Set();
   // The story whose body the reader last showed on screen: only a story shown
   // counts as opened when the reader moves past it.
   let shownReaderItemId = null;
@@ -2067,6 +2071,8 @@ export function renderBrowserAppRuntimeScript(): string {
     }
     reportReadingTime(1);
     readingMeter.open(itemId, now);
+    if (readerOpenedItemIds.size >= 1000) readerOpenedItemIds.delete(readerOpenedItemIds.values().next().value);
+    readerOpenedItemIds.add(itemId);
     pendingKeyboardOpen = fromKeyboard ? itemId : null;
     if (!fromKeyboard) sendEngagementEvent({ itemId, type: 'explicit_open' });
   }
@@ -2091,11 +2097,11 @@ export function renderBrowserAppRuntimeScript(): string {
     }
   }
 
-  function noteOutboundLink(href) {
+  function noteOutboundLink(href, itemId = selectedItemId) {
     const destinationHost = client.outboundLinkHost(href);
     // A link back into Pigeon is not a link out.
     if (destinationHost && destinationHost === client.outboundLinkHost(window.location?.href)) return;
-    if (destinationHost && selectedItemId) sendEngagementEvent({ itemId: selectedItemId, type: 'outbound_link', destinationHost });
+    if (destinationHost && itemId) sendEngagementEvent({ itemId, type: 'outbound_link', destinationHost });
   }
 
   // Also bound to auxclick for middle-click; a right-click only opens the link menu.
@@ -4106,14 +4112,14 @@ export function renderBrowserAppRuntimeScript(): string {
     closeLinkContextMenu(true);
     if (!target || target.generation !== accountGeneration) return;
     // The link menu only opens on links inside the article: saving one credits
-    // the article the same way following the link does.
-    if (action === 'save') { noteOutboundLink(target.url); void saveLink(target.url, target.title); }
+    // the article the same way following the link does, once the save lands.
+    if (action === 'save') void saveLink(target.url, target.title, selectedItemId);
     else if (action === 'open') { noteOutboundLink(target.url); openInNewTab(target.url); }
     else void copyLinkWithToast(target.url);
   }
 
   // Saving never navigates or touches the reader; the server dedupes by URL.
-  function saveLink(url, linkText) {
+  function saveLink(url, linkText, sourceItemId = null) {
     if (isOfflineReading() || window.navigator?.onLine === false) {
       showToast('You are offline. The link was not saved.', 'error');
       return Promise.resolve(false);
@@ -4132,6 +4138,7 @@ export function renderBrowserAppRuntimeScript(): string {
         });
         if (!requestBelongsToCurrentSession(generation, token)) return false;
         if (!response.ok) throw new Error('Save failed: ' + response.status);
+        if (sourceItemId) noteOutboundLink(url, sourceItemId);
         showToast('Saved to Read It Later');
         void refreshSavedNavigation(generation, token);
         if (isSavedView()) void revalidateActiveView({ refreshUnread: false });
@@ -5853,7 +5860,7 @@ export function renderBrowserAppRuntimeScript(): string {
     renderMarkAllAsReadAction();
     let activeCollectionChanged = false;
     try {
-      const queuedOffline = await sendArticleStateWrite([itemId], field, target, isCurrentRequest);
+      const queuedOffline = await sendArticleStateWrite([itemId], field, target, isCurrentRequest, options?.readerOpenedIds);
       if (!isCurrentRequest()) return;
       activeCollectionChanged = applyArticleState(itemId, field, target, !options?.automatic);
       undoArticleMutation = options?.undo ? null : { ...request, action, itemSnapshot: createArticleMetadata(item) };
@@ -5893,7 +5900,7 @@ export function renderBrowserAppRuntimeScript(): string {
   // offline queue when reading offline or when the connection fails and an
   // offline library exists. A server error throws. Resolves to whether the
   // change was queued offline.
-  async function sendArticleStateWrite(itemIds, field, target, isCurrentRequest) {
+  async function sendArticleStateWrite(itemIds, field, target, isCurrentRequest, readerOpenedIds = []) {
     const kind = field === 'read' ? 'set_read' : 'set_starred';
     const queueOffline = async () => { for (const itemId of itemIds) await offlineLibrary.queueMutation(itemId, kind, target); };
     let queuedOffline = false;
@@ -5904,6 +5911,7 @@ export function renderBrowserAppRuntimeScript(): string {
       const form = new FormData();
       for (const itemId of itemIds) form.append('i', itemId);
       form.set(target ? 'a' : 'r', 'user/-/state/com.google/' + field);
+      if (field === 'read' && target) for (const itemId of readerOpenedIds) form.append('pigeon_opened', itemId);
       let response;
       try { response = await authenticatedFetch('/reader/api/0/edit-tag', { method: 'POST', body: form }); }
       catch (error) {
@@ -6204,7 +6212,8 @@ export function renderBrowserAppRuntimeScript(): string {
   async function writePassedOverReads(request) {
     let activeCollectionChanged = false;
     try {
-      const queuedOffline = await sendArticleStateWrite(request.itemIds, 'read', true, () => isCurrentBulkRequest(request));
+      const queuedOffline = await sendArticleStateWrite(request.itemIds, 'read', true, () => isCurrentBulkRequest(request),
+        takeReaderOpened(request.itemIds));
       if (!isCurrentBulkRequest(request)) return;
       for (const itemId of request.itemIds) {
         if (applyArticleState(itemId, 'read', true, false)) activeCollectionChanged = true;
@@ -6226,6 +6235,13 @@ export function renderBrowserAppRuntimeScript(): string {
     renderMarkAllAsReadAction();
     if (activeCollectionChanged) void revalidateActiveView({ refreshUnread: false });
     maybeAutoMarkRead();
+  }
+
+  // The tagged subset of stories about to be marked read under When opened.
+  function takeReaderOpened(itemIds) {
+    const opened = itemIds.filter((itemId) => readerOpenedItemIds.has(itemId));
+    for (const itemId of opened) readerOpenedItemIds.delete(itemId);
+    return opened;
   }
 
   function maybeAutoMarkRead(fromScroll = false) {
@@ -6258,7 +6274,8 @@ export function renderBrowserAppRuntimeScript(): string {
           getAutoReadPolicy(loadedItemsById[owner.itemId], owner.policy === 'end') !== owner.policy || document.visibilityState === 'hidden' || window.navigator?.onLine === false ||
           readyReaderItemId !== owner.itemId || pendingArticleMutation || getArticleState(loadedItemsById[owner.itemId], 'read')) return;
       autoReadAttempt = attempt;
-      void mutateArticleState(owner.itemId, 'read', true, { automatic: true });
+      void mutateArticleState(owner.itemId, 'read', true,
+        { automatic: true, readerOpenedIds: owner.policy === 'opened' ? takeReaderOpened([owner.itemId]) : [] });
     });
   }
 
