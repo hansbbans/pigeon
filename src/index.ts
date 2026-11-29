@@ -18,6 +18,7 @@ import { handleReadwiseTokenRequest } from './readwise-token-api';
 import { renderBrowserServiceWorker } from './browser-service-worker';
 import { handleBrowserInstallationAsset } from './browser-manifest';
 import { handleBrowserFontRequest } from './browser-fonts';
+import { clampedLimit, methodError, sha256Hex } from './shared';
 
 export default {
 	async fetch(request: Request, env: Env): Promise<Response> {
@@ -99,7 +100,7 @@ export default {
 		// answers 503, which is what sends the app to its offline library.
 		if (path === '/app/session') {
 			if (request.method !== 'GET' && request.method !== 'HEAD') {
-				return new Response('Method not allowed', { status: 405, headers: { Allow: 'GET, HEAD' } });
+				return methodError('GET, HEAD');
 			}
 			return (await requireApiAuth(request, env.API_PASSWORD))
 				?? (await ensureSchemaReady(env))
@@ -118,28 +119,7 @@ export default {
 			return handleReadwiseTokenRequest(request, env);
 		}
 
-		if (
-			path === '/api/v1/recommendations' ||
-			path === '/api/v1/engagement' ||
-			path === '/api/v1/reading-log' ||
-			path === '/api/v1/sync' ||
-			path === '/api/v1/library' ||
-			path === '/api/v1/library/articles' ||
-			path === '/api/v1/mutations' ||
-			path === '/api/v1/personalization' ||
-			path === '/api/v1/image-proxy' ||
-			path === '/api/v1/stale-feeds' ||
-			path === '/api/v1/browser/articles' ||
-			path === '/api/v1/browser/articles/count' ||
-			path === '/api/v1/browser/reader-source' ||
-			path === '/api/v1/browser/youtube-proxy' ||
-			path === '/api/v1/browser/readwise/save' ||
-			path === '/api/v1/browser/push/capabilities' ||
-			path === '/api/v1/browser/push/subscription' ||
-			path === '/api/v1/saved' ||
-			path.startsWith('/api/v1/saved/') ||
-			path.startsWith('/api/v1/items/')
-		) {
+		if (path.startsWith('/api/v1/')) {
 			return handleNativeApiRequest(request, env);
 		}
 
@@ -230,10 +210,8 @@ async function handleFeed(request: Request, url: URL, env: Env): Promise<Respons
 
 	// Get items
 	const defaultLimit = isLight ? (env.LIGHT_ITEMS_PER_FEED || '12') : (env.ITEMS_PER_FEED || '50');
-	const configuredLimit = Number.parseInt(defaultLimit, 10);
-	const fallbackLimit = Number.isFinite(configuredLimit) ? configuredLimit : (isLight ? 12 : 50);
-	const requestedLimit = Number.parseInt(url.searchParams.get('limit') || defaultLimit, 10);
-	const limit = Math.min(Math.max(Number.isFinite(requestedLimit) ? requestedLimit : fallbackLimit, 1), 100);
+	const fallbackLimit = clampedLimit(defaultLimit, isLight ? 12 : 50, 100);
+	const limit = clampedLimit(url.searchParams.get('limit'), fallbackLimit, 100);
 
 	const { results: cacheItems } = await env.DB.prepare(
 		`SELECT i.id, i.message_id, i.subject, i.original_url, i.from_name, i.from_email, i.received_at,
@@ -256,7 +234,7 @@ async function handleFeed(request: Request, url: URL, env: Env): Promise<Respons
 	const feedUrl = `${env.BASE_URL}/feed/${feedKey}${isLight ? '/light' : ''}`;
 	// Current IDs detect insertions/deletions; indexed article revisions detect
 	// body edits and pruning. Cache hits do not fetch or hash article bodies.
-	const etag = `W/"${await hashFeedCacheInput({ feed, items: cacheItems, variant, limit, feedUrl, baseUrl: env.BASE_URL })}"`;
+	const etag = `W/"${await sha256Hex(JSON.stringify({ feed, items: cacheItems, variant, limit, feedUrl, baseUrl: env.BASE_URL }))}"`;
 	const headers = {
 		'Content-Type': 'application/atom+xml; charset=utf-8',
 		'Cache-Control': 'public, max-age=300',
@@ -294,11 +272,6 @@ function matchesIfNoneMatch(ifNoneMatch: string | null, etag: string): boolean {
 		const candidate = value.trim();
 		return candidate === '*' || candidate.replace(/^W\//, '') === opaqueTag;
 	});
-}
-
-async function hashFeedCacheInput(value: unknown): Promise<string> {
-	const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(JSON.stringify(value)));
-	return [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, '0')).join('');
 }
 
 async function handleFeedList(env: Env): Promise<Response> {

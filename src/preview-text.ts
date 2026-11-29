@@ -22,11 +22,14 @@ export function decodeHtmlTextEntities(value: string): string {
 	});
 }
 
+export const MAX_RSS_TEXT_CONTENT_SIZE = 8_000;
+export const MAX_RSS_TEXT_SOURCE_SIZE = 32_000;
+
 function stripHtmlToText(html: string): string {
 	return html
-		.replace(/<!--[\s\S]*?-->/g, ' ')
-		.replace(/<head\b[^>]*>[\s\S]*?<\/head>/gi, ' ')
-		.replace(/<(style|script)\b[^>]*>[\s\S]*?<\/\1>/gi, ' ')
+		.replace(/<!--[\s\S]*?(?:-->|$)/g, ' ')
+		.replace(/<head\b[^>]*>[\s\S]*?(?:<\/head\s*>|$)/gi, ' ')
+		.replace(/<(style|script)\b[^>]*>[\s\S]*?(?:<\/\1\s*>|$)/gi, ' ')
 		.replace(/<br\b[^>]*\/?>/gi, ' ')
 		.replace(/<\/(p|div|li|tr|td|th|section|article|h[1-6])>/gi, ' ')
 		.replace(/<[^>]+>/g, ' ');
@@ -51,6 +54,18 @@ function truncatePreview(value: string): string {
 		: truncated;
 
 	return `${safeTruncation.trimEnd()}...`;
+}
+
+/**
+ * Convert bounded RSS HTML to a compact text excerpt for topic matching.
+ * Feed markup is untrusted, so comments and non-content containers are
+ * removed before tags are stripped. Numeric entities are decoded only when
+ * their code point is valid; malformed entities remain literal text.
+ */
+export function htmlToBoundedText(value: string): string | null {
+	const text = decodeHtmlTextEntities(stripHtmlToText(value.slice(0, MAX_RSS_TEXT_SOURCE_SIZE)));
+	const normalized = normalizeWhitespace(text).slice(0, MAX_RSS_TEXT_CONTENT_SIZE);
+	return normalized || null;
 }
 
 export function createPreviewText(input: {

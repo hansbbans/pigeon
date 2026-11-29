@@ -149,10 +149,7 @@ nonisolated struct Recommendation: Codable, Equatable, Hashable, Identifiable, S
 	}
 
 	var safeOriginalURL: URL? {
-		guard let originalURL, let scheme = originalURL.scheme?.lowercased(), scheme == "http" || scheme == "https" else {
-			return nil
-		}
-		return originalURL
+		originalURL?.safeWebURL
 	}
 
 	/// Visible byline, ignoring blank GReader authors and names that only repeat the feed.

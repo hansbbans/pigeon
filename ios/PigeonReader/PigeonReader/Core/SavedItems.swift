@@ -69,10 +69,7 @@ nonisolated struct SavedArticleMetadata: Codable, Equatable, Hashable, Sendable 
 	}
 
 	static func safeWebURL(_ url: URL) -> URL? {
-		guard let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https", url.host != nil else {
-			return nil
-		}
-		return url
+		url.safeWebURL
 	}
 }
 

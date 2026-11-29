@@ -1,3 +1,36 @@
+import Foundation
+
+nonisolated enum ReaderSearchScope: String, CaseIterable, Identifiable, Sendable {
+	case collection
+	case library
+
+	var id: Self { self }
+	var title: String {
+		switch self {
+		case .collection: "This View"
+		case .library: "Full Library"
+		}
+	}
+}
+
+nonisolated struct ReaderArticleSearchRequest: Equatable, Sendable {
+	let accountID: String?
+	let collectionID: String
+	let scope: ReaderSearchScope
+	let query: String
+	var attempt = 0
+
+	var isActive: Bool { query.isEmpty == false }
+
+	func sharesResultContext(with other: Self) -> Bool {
+		accountID == other.accountID && collectionID == other.collectionID && scope == other.scope
+	}
+}
+
+nonisolated enum ReaderArticleSearchOutcome: Equatable, Sendable {
+	case completed, failed, cancelled
+}
+
 /// Pending is derived from the visible query, so it includes the typing debounce.
 nonisolated struct ReaderArticleSearchPresentation {
 	enum Phase: Equatable {

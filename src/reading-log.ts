@@ -1,4 +1,5 @@
 import { classifyClientFamily, loadItemsByIDs } from './engagement';
+import { isRecord } from './shared';
 import type { Env } from './types';
 
 /**
@@ -44,10 +45,6 @@ const MAX_POSITION = 100_000;
 const MAX_VALUE = 86_400;
 const MAX_METADATA_BYTES = 1_024;
 const VIEW_PATTERN = /^[a-z][a-z0-9-]{0,39}$/;
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-	return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
 
 function isAbsent(value: unknown): value is undefined | null {
 	return value === undefined || value === null;

@@ -25,7 +25,6 @@ const ICON_PATHS: Record<string, string> = {
 	moon: "<path d='M12 3c.132 0 .263 0 .393 0a7.5 7.5 0 0 0 7.92 12.446a9 9 0 1 1 -8.313 -12.454l0 .008' />",
 	sun: "<path d='M8 12a4 4 0 1 0 8 0a4 4 0 1 0 -8 0' /> <path d='M3 12h1m8 -9v1m8 8h1m-9 8v1m-6.4 -15.4l.7 .7m12.1 -.7l-.7 .7m0 11.4l.7 .7m-12.1 -.7l-.7 .7' />",
 	logout: "<path d='M14 8v-2a2 2 0 0 0 -2 -2h-7a2 2 0 0 0 -2 2v12a2 2 0 0 0 2 2h7a2 2 0 0 0 2 -2v-2' /> <path d='M9 12h12l-3 -3' /> <path d='M18 15l3 -3' />",
-	refresh: "<path d='M20 11a8.1 8.1 0 0 0 -15.5 -2m-.5 -4v4h4' /> <path d='M4 13a8.1 8.1 0 0 0 15.5 2m.5 4v-4h-4' />",
 	close: "<path d='M18 6l-12 12' /> <path d='M6 6l12 12' />",
 	inbox: "<path d='M4 6a2 2 0 0 1 2 -2h12a2 2 0 0 1 2 2v12a2 2 0 0 1 -2 2h-12a2 2 0 0 1 -2 -2l0 -12' /> <path d='M4 13h3l3 3h4l3 -3h3' />",
 	unread: "<path d='M3 12a9 9 0 1 0 18 0a9 9 0 1 0 -18 0' />",
@@ -33,7 +32,6 @@ const ICON_PATHS: Record<string, string> = {
 	week: "<path d='M4 7a2 2 0 0 1 2 -2h12a2 2 0 0 1 2 2v12a2 2 0 0 1 -2 2h-12a2 2 0 0 1 -2 -2v-12' /> <path d='M16 3v4' /> <path d='M8 3v4' /> <path d='M4 11h16' /> <path d='M7 14h.013' /> <path d='M10.01 14h.005' /> <path d='M13.01 14h.005' /> <path d='M16.015 14h.005' /> <path d='M7.01 17h.005' /> <path d='M10.01 17h.005' /> <path d='M13.015 17h.005' />",
 	recent: "<path d='M3 12a9 9 0 1 0 18 0a9 9 0 0 0 -18 0' /> <path d='M12 7v5l3 3' />",
 	sparkle: "<path d='M16 18a2 2 0 0 1 2 2a2 2 0 0 1 2 -2a2 2 0 0 1 -2 -2a2 2 0 0 1 -2 2m0 -12a2 2 0 0 1 2 2a2 2 0 0 1 2 -2a2 2 0 0 1 -2 -2a2 2 0 0 1 -2 2m-7 12a6 6 0 0 1 6 -6a6 6 0 0 1 -6 -6a6 6 0 0 1 -6 6a6 6 0 0 1 6 6' />",
-	folder: "<path d='M5 4h4l3 3h7a2 2 0 0 1 2 2v8a2 2 0 0 1 -2 2h-14a2 2 0 0 1 -2 -2v-11a2 2 0 0 1 2 -2' />",
 	rss: "<path d='M4 19a1 1 0 1 0 2 0a1 1 0 1 0 -2 0' /> <path d='M4 4a16 16 0 0 1 16 16' /> <path d='M4 11a9 9 0 0 1 9 9' />",
 	bookmark: "<path d='M18 7v14l-6 -4l-6 4v-14a4 4 0 0 1 4 -4h4a4 4 0 0 1 4 4z' />",
 	archive: "<path d='M3 6a2 2 0 0 1 2 -2h14a2 2 0 0 1 2 2a2 2 0 0 1 -2 2h-14a2 2 0 0 1 -2 -2' /> <path d='M5 8v10a2 2 0 0 0 2 2h10a2 2 0 0 0 2 -2v-10' /> <path d='M10 12l4 0' />",
@@ -47,6 +45,12 @@ const ICON_PATHS: Record<string, string> = {
 	"filter-filled": "F:<path d='M20 3h-16a1 1 0 0 0 -1 1v2.227l.008 .223a3 3 0 0 0 .772 1.795l4.22 4.641v8.114a1 1 0 0 0 1.316 .949l6 -2l.108 -.043a1 1 0 0 0 .576 -.906v-6.586l4.121 -4.12a3 3 0 0 0 .879 -2.123v-2.171a1 1 0 0 0 -1 -1z' />",
 };
 
+const DATA_ICON_BUTTONS = [
+	'search', 'check', 'check-all', 'star', 'share', 'open', 'more', 'undo',
+	'sidebar', 'back', 'gear', 'library', 'logout', 'close', 'archive',
+	'trash', 'link', 'transcript', 'cards', 'filter',
+];
+
 function iconUrl(name: string): string {
 	const markup = ICON_PATHS[name];
 	const filled = markup.startsWith('F:');
@@ -58,6 +62,12 @@ function iconUrl(name: string): string {
 function iconVariables(): string {
 	return Object.keys(ICON_PATHS)
 		.map((name) => `        --icon-${name}: ${iconUrl(name)};`)
+		.join('\n');
+}
+
+function dataIconRules(): string {
+	return DATA_ICON_BUTTONS
+		.map((name) => `      [data-icon="${name}"] { --icon: var(--icon-${name}); }`)
 		.join('\n');
 }
 
@@ -263,29 +273,9 @@ ${iconVariables()}
 
       @keyframes pigeon-pulse { from { opacity: 1; } to { opacity: 0.35; } }
 
-      [data-icon="search"] { --icon: var(--icon-search); }
-      [data-icon="check"] { --icon: var(--icon-check); }
-      [data-icon="check-all"] { --icon: var(--icon-check-all); }
-      [data-icon="star"] { --icon: var(--icon-star); }
-      [data-icon="share"] { --icon: var(--icon-share); }
-      [data-icon="open"] { --icon: var(--icon-open); }
-      [data-icon="more"] { --icon: var(--icon-more); }
-      [data-icon="undo"] { --icon: var(--icon-undo); }
-      [data-icon="sidebar"] { --icon: var(--icon-sidebar); }
-      [data-icon="back"] { --icon: var(--icon-back); }
-      [data-icon="gear"] { --icon: var(--icon-gear); }
-      [data-icon="library"] { --icon: var(--icon-library); }
-      [data-icon="logout"] { --icon: var(--icon-logout); }
-      [data-icon="refresh"] { --icon: var(--icon-refresh); }
-      [data-icon="close"] { --icon: var(--icon-close); }
+${dataIconRules()}
       [data-icon="theme"] { --icon: var(--icon-moon); }
       [data-icon="theme"][aria-pressed="true"] { --icon: var(--icon-sun); }
-      [data-icon="archive"] { --icon: var(--icon-archive); }
-      [data-icon="trash"] { --icon: var(--icon-trash); }
-      [data-icon="link"] { --icon: var(--icon-link); }
-      [data-icon="transcript"] { --icon: var(--icon-transcript); }
-      [data-icon="cards"] { --icon: var(--icon-cards); }
-      [data-icon="filter"] { --icon: var(--icon-filter); }
 
       #sidebar-unread-filter-button[aria-pressed="true"] { --icon: var(--icon-filter-filled); background: var(--sidebar-selected); color: var(--text); }
       #mark-unread-button[data-read="true"] { --icon: var(--icon-check-filled); color: var(--text-secondary); }
@@ -615,7 +605,6 @@ ${iconVariables()}
         font-size: 0.78rem;
         line-height: 1.3;
       }
-      .active-filter-bar.hidden { display: none; }
       .text-action-button {
         border: 0;
         padding: 0.1rem 0.25rem;
@@ -650,6 +639,7 @@ ${iconVariables()}
         top: calc(100% + 4px);
         right: 0;
         min-width: 15rem;
+        max-width: calc(100vw - 1rem);
         display: grid;
         gap: 1px;
         padding: 0.35rem;
@@ -660,7 +650,6 @@ ${iconVariables()}
         font-size: 0.85rem;
       }
 
-      .menu-panel { max-width: calc(100vw - 1rem); }
       .context-menu { position: fixed; top: 0; left: 0; right: auto; z-index: 40; min-width: 12rem; }
       .menu-panel > label, .menu-bulk > label { white-space: nowrap; }
 
@@ -725,9 +714,8 @@ ${iconVariables()}
       .list-shell { flex: 1 1 auto; min-height: 0; overflow: auto; }
 
       #articles-list-shell { border-top: 1px solid var(--hairline); }
-      .list-shell #load-more-button { margin-top: 0.25rem; }
-
       #load-more-button { display: block; margin: 0.75rem auto 1.25rem; border: 0; color: var(--accent); }
+      .list-shell #load-more-button { margin-top: 0.25rem; }
 
       #articles-list { padding: 0.35rem 0.4rem 0.5rem; }
 
@@ -1125,10 +1113,8 @@ ${iconVariables()}
         background: var(--surface);
       }
 
-      .sheet-header h2 { margin: 0; font-size: 1rem; font-weight: 650; }
-
       .sheet h2, .sheet h3, .sheet legend { margin: 0 0 0.5rem; font-size: 0.8rem; font-weight: 600; color: var(--text-secondary); }
-      .sheet-header h2 { margin: 0; font-size: 1rem; letter-spacing: -0.005em; color: var(--text); }
+      .sheet-header h2 { margin: 0; font-size: 1rem; font-weight: 650; letter-spacing: -0.005em; color: var(--text); }
 
       .sheet section, .sheet > details, .settings-group {
         margin: 0;

@@ -1,3 +1,4 @@
+import { errorMessage } from './shared';
 import type { Env } from './types';
 
 const REQUIRED_SCHEMA_VERSION = '17';
@@ -37,6 +38,33 @@ const ARTICLE_UPDATE_SYNC_TRIGGER_V16 = `CREATE TRIGGER IF NOT EXISTS trg_sync_a
 		   INSERT INTO sync_changes (entity_type, entity_id) VALUES ('article', NEW.id);
 		 END`;
 
+const FEED_MIGRATION_COLUMNS = [
+	"source_type TEXT NOT NULL DEFAULT 'email'",
+	'source_url TEXT',
+	'fetch_interval_minutes INTEGER DEFAULT 60',
+	'last_fetched_at TEXT',
+	'fetch_error TEXT',
+	'etag TEXT',
+	'last_modified TEXT',
+	'icon_url TEXT',
+	'site_url TEXT',
+	'canonical_url TEXT',
+	'feed_format TEXT',
+	'next_fetch_at TEXT',
+	'last_attempt_at TEXT',
+	'last_success_at TEXT',
+	'consecutive_failures INTEGER NOT NULL DEFAULT 0',
+	'last_http_status INTEGER',
+	'retry_after_at TEXT',
+	'content_hash TEXT',
+	'conditional_checked_at TEXT',
+	'refresh_lease_until TEXT',
+	'refresh_lease_token TEXT',
+	'last_refresh_outcome TEXT',
+	'last_fetch_duration_ms INTEGER',
+	'stale_archived INTEGER NOT NULL DEFAULT 0',
+];
+
 const ITEM_METADATA_COLUMNS_V16 = [
 	'word_count INTEGER',
 	'media_kind TEXT',
@@ -72,7 +100,7 @@ interface TableInfoRow {
 }
 
 function isDuplicateColumnError(error: unknown, columnName: string): boolean {
-	const message = error instanceof Error ? error.message : String(error);
+	const message = errorMessage(error);
 	return message.includes('duplicate column name') && message.includes(columnName);
 }
 
@@ -115,30 +143,9 @@ async function runDatabaseMigrations(db: D1Database): Promise<void> {
 		);
 	}
 
-	await addColumnIfMissing(db, feedColumns, 'feeds', "source_type TEXT NOT NULL DEFAULT 'email'");
-	await addColumnIfMissing(db, feedColumns, 'feeds', 'source_url TEXT');
-	await addColumnIfMissing(db, feedColumns, 'feeds', 'fetch_interval_minutes INTEGER DEFAULT 60');
-	await addColumnIfMissing(db, feedColumns, 'feeds', 'last_fetched_at TEXT');
-	await addColumnIfMissing(db, feedColumns, 'feeds', 'fetch_error TEXT');
-	await addColumnIfMissing(db, feedColumns, 'feeds', 'etag TEXT');
-	await addColumnIfMissing(db, feedColumns, 'feeds', 'last_modified TEXT');
-	await addColumnIfMissing(db, feedColumns, 'feeds', 'icon_url TEXT');
-	await addColumnIfMissing(db, feedColumns, 'feeds', 'site_url TEXT');
-	await addColumnIfMissing(db, feedColumns, 'feeds', 'canonical_url TEXT');
-	await addColumnIfMissing(db, feedColumns, 'feeds', 'feed_format TEXT');
-	await addColumnIfMissing(db, feedColumns, 'feeds', 'next_fetch_at TEXT');
-	await addColumnIfMissing(db, feedColumns, 'feeds', 'last_attempt_at TEXT');
-	await addColumnIfMissing(db, feedColumns, 'feeds', 'last_success_at TEXT');
-	await addColumnIfMissing(db, feedColumns, 'feeds', 'consecutive_failures INTEGER NOT NULL DEFAULT 0');
-	await addColumnIfMissing(db, feedColumns, 'feeds', 'last_http_status INTEGER');
-	await addColumnIfMissing(db, feedColumns, 'feeds', 'retry_after_at TEXT');
-	await addColumnIfMissing(db, feedColumns, 'feeds', 'content_hash TEXT');
-	await addColumnIfMissing(db, feedColumns, 'feeds', 'conditional_checked_at TEXT');
-	await addColumnIfMissing(db, feedColumns, 'feeds', 'refresh_lease_until TEXT');
-	await addColumnIfMissing(db, feedColumns, 'feeds', 'refresh_lease_token TEXT');
-	await addColumnIfMissing(db, feedColumns, 'feeds', 'last_refresh_outcome TEXT');
-	await addColumnIfMissing(db, feedColumns, 'feeds', 'last_fetch_duration_ms INTEGER');
-	await addColumnIfMissing(db, feedColumns, 'feeds', 'stale_archived INTEGER NOT NULL DEFAULT 0');
+	for (const column of FEED_MIGRATION_COLUMNS) {
+		await addColumnIfMissing(db, feedColumns, 'feeds', column);
+	}
 
 	await db
 		.prepare(
@@ -288,13 +295,7 @@ async function runDatabaseMigrations(db: D1Database): Promise<void> {
 			)`,
 		)
 		.run();
-	try {
-		await db.prepare('ALTER TABLE engagement_events ADD COLUMN destination_host TEXT').run();
-	} catch (error) {
-		if (!isDuplicateColumnError(error, 'destination_host')) {
-			throw error;
-		}
-	}
+	await addColumnIfMissing(db, undefined, 'engagement_events', 'destination_host TEXT');
 	await db.prepare('CREATE INDEX IF NOT EXISTS idx_engagement_events_feed ON engagement_events(feed_key, event_type, occurred_at DESC)').run();
 	await db.prepare('CREATE INDEX IF NOT EXISTS idx_engagement_events_item ON engagement_events(item_id, event_type, occurred_at DESC)').run();
 	await db.prepare('CREATE INDEX IF NOT EXISTS idx_engagement_events_occurred ON engagement_events(occurred_at DESC)').run();
@@ -606,12 +607,12 @@ async function getTableColumns(db: D1Database, tableName: 'feeds' | 'items'): Pr
 
 async function addColumnIfMissing(
 	db: D1Database,
-	columns: Set<string>,
-	tableName: 'feeds' | 'items',
+	columns: Set<string> | undefined,
+	tableName: 'feeds' | 'items' | 'engagement_events',
 	columnDefinition: string,
 ): Promise<void> {
 	const columnName = columnDefinition.split(/\s+/, 1)[0];
-	if (columns.has(columnName)) {
+	if (columns?.has(columnName)) {
 		return;
 	}
 
@@ -622,5 +623,5 @@ async function addColumnIfMissing(
 			throw error;
 		}
 	}
-	columns.add(columnName);
+	columns?.add(columnName);
 }

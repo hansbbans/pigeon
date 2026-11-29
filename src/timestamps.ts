@@ -34,3 +34,11 @@ export function apiTimestamp(value: string | null | undefined): string | null {
 	if (!date) return null;
 	return API_ISO_UTC.test(value) ? value : date.toISOString();
 }
+
+/** Validates a strict UTC ISO-8601 timestamp (optional milliseconds) and returns its canonical ISO string, or null. */
+export function parseStrictIsoUtc(value: string): string | null {
+	if (!API_ISO_UTC.test(value)) return null;
+	const date = new Date(value);
+	const expected = value.includes('.') ? value : value.replace(/Z$/, '.000Z');
+	return Number.isFinite(date.getTime()) && date.toISOString() === expected ? date.toISOString() : null;
+}

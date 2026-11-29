@@ -10,7 +10,7 @@ struct AddFeedIntent: AppIntent {
 	var url: URL
 
 	func perform() async throws -> some IntentResult & ProvidesDialog {
-		guard let scheme = url.scheme?.lowercased(), ["http", "https"].contains(scheme), url.host != nil else {
+		guard url.isSafeWebURL else {
 			throw AddFeedIntentError.invalidURL
 		}
 		PendingFeedStore.save(url)

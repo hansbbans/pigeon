@@ -1,6 +1,7 @@
 import type { D1PreparedStatement } from '@cloudflare/workers-types';
 
 import { parseGoogleReaderItemRowid } from './item-identity';
+import { batchJsonArrayByBytes, chunkValues, errorMessage, isRecord } from './shared';
 import type { Env } from './types';
 
 export const CLIENT_FAMILIES = ['pigeon', 'reeder_classic', 'netnewswire', 'other'] as const;
@@ -43,10 +44,6 @@ interface ItemStateRow {
 const MAX_EVENTS_PER_REQUEST = 100;
 const MAX_ITEM_ID_LENGTH = 200;
 const MAX_DESTINATION_HOST_LENGTH = 253;
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-	return typeof value === 'object' && value !== null;
-}
 
 function numberOrNull(value: unknown): number | null {
 	if (value === undefined || value === null || value === '') {
@@ -170,14 +167,6 @@ export function validateEngagementEvents(value: unknown): ValidatedEngagementEve
 	});
 }
 
-function chunkValues<T>(values: T[], size: number): T[][] {
-	const chunks: T[][] = [];
-	for (let index = 0; index < values.length; index += size) {
-		chunks.push(values.slice(index, index + size));
-	}
-	return chunks;
-}
-
 export async function loadItemsByIDs(env: Env, itemIds: string[]): Promise<Map<string, { id: string; feed_key: string }>> {
 	const uniqueIds = [...new Set(itemIds)];
 	const storedIds: string[] = [];
@@ -299,33 +288,19 @@ export async function buildStateTransitionEventStatements(
 	).bind(JSON.stringify(uniqueRowids)).all<ItemStateRow>();
 
 	const now = new Date().toISOString();
-	const statements: D1PreparedStatement[] = [];
-	const maxPayloadBytes = 900_000;
-	let encodedRows: string[] = [];
-	let payloadBytes = 2;
-	const flush = () => {
-		if (encodedRows.length === 0) return;
-		statements.push(env.DB.prepare(
+	const payloads = rows.flatMap((row) => {
+		const oldValue = options.kind === 'read' ? row.is_read === 1 : row.is_starred === 1;
+		if (oldValue === options.target) return [];
+		const eventKey = `state:${row.id}:${options.kind}:${oldValue ? 1 : 0}->${options.target ? 1 : 0}:${options.eventType}:${options.clientFamily}:${now}:${crypto.randomUUID()}`;
+		return [{ id: crypto.randomUUID(), eventKey, itemId: row.id, feedKey: row.feed_key }];
+	});
+	return batchJsonArrayByBytes(payloads, { errorMessage: 'State transition event is too large' }).map((batch) =>
+		env.DB.prepare(
 			`INSERT OR IGNORE INTO engagement_events
 			 (id, event_key, item_id, feed_key, event_type, client_family, occurred_at)
 			 SELECT json_extract(value, '$.id'), json_extract(value, '$.eventKey'),
 			        json_extract(value, '$.itemId'), json_extract(value, '$.feedKey'),
 			        ?, ?, ? FROM json_each(?)`,
-		).bind(options.eventType, options.clientFamily, now, `[${encodedRows.join(',')}]`));
-		encodedRows = [];
-		payloadBytes = 2;
-	};
-	for (const row of rows) {
-		const oldValue = options.kind === 'read' ? row.is_read === 1 : row.is_starred === 1;
-		if (oldValue === options.target) continue;
-		const eventKey = `state:${row.id}:${options.kind}:${oldValue ? 1 : 0}->${options.target ? 1 : 0}:${options.eventType}:${options.clientFamily}:${now}:${crypto.randomUUID()}`;
-		const encoded = JSON.stringify({ id: crypto.randomUUID(), eventKey, itemId: row.id, feedKey: row.feed_key });
-		const encodedBytes = new TextEncoder().encode(encoded).byteLength;
-		if (encodedBytes + 2 > maxPayloadBytes) throw new Error('State transition event is too large');
-		if (payloadBytes + encodedBytes + 1 > maxPayloadBytes) flush();
-		payloadBytes += encodedBytes + (encodedRows.length > 0 ? 1 : 0);
-		encodedRows.push(encoded);
-	}
-	flush();
-	return statements;
+		).bind(options.eventType, options.clientFamily, now, batch.json),
+	);
 }

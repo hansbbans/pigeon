@@ -1,18 +1,16 @@
+import { ENGAGEMENT_EVENT_TYPES } from './engagement';
 import { scoreRecommendation, type ScoringEventType, type SignalSummary } from './scoring';
 import { googleReaderItemId } from './item-identity';
 import { notSavedFeedSql } from './saved-items';
 import {
 	buildTopicProfile,
-	extractTopicFeatures,
 	MAX_TOPIC_EXCERPT_CHARS,
 	scoreTopics,
 	type TopicLearningEvent,
 } from './topic-matching';
 import { loadMonitoredTopics } from './topic-preferences';
-import {
-	htmlToBoundedText,
-	MAX_RSS_TEXT_CONTENT_SIZE,
-} from './rss-fetcher';
+import { htmlToBoundedText, MAX_RSS_TEXT_CONTENT_SIZE } from './preview-text';
+import { batchJsonArrayByBytes, chunkValues, clampedLimit } from './shared';
 import type { Env } from './types';
 import { ARTICLE_AUTHOR_SQL } from './article-author';
 import { isPaywalledHtml } from './paywall';
@@ -54,19 +52,6 @@ interface SignalRow {
 }
 
 const VALID_VIEWS: readonly RecommendationView[] = ['for-you', 'unread', 'starred'];
-const SCORING_EVENT_TYPES: readonly ScoringEventType[] = [
-	'explicit_open',
-	'active_reading',
-	'scroll_depth',
-	'outbound_link',
-	'star',
-	'unstar',
-	'more_like_this',
-	'not_interested',
-	'read',
-	'unread',
-	'bulk_mark_all_read',
-];
 
 const CANDIDATE_POOL_SIZE = 100;
 // Freshness alone tops out at 50. For You requires evidence of relevance.
@@ -104,94 +89,8 @@ function compareRankedRecency(left: RankedRecommendation, right: RankedRecommend
 	return right.receivedAt.localeCompare(left.receivedAt) || left.id.localeCompare(right.id);
 }
 
-function hasStrongTopicMatch(candidate: RankedRecommendation): boolean {
-	return (candidate.topicStrength ?? 0) >= 12 || (candidate.matchedTopics?.length ?? 0) > 0;
-}
-
-export function selectDiverseRecommendations<T extends RankedRecommendation>(
-	ranked: T[],
-	limit: number,
-): T[] {
-	if (limit <= 0 || ranked.length === 0) return [];
-	if (ranked.length <= limit) return ranked.slice(0, limit);
-	const perFeedLimit = Math.max(2, Math.ceil(limit * 0.35));
-	const exploration = limit >= 5
-		? ranked.slice(limit).find((candidate) => candidate.sampleCount === 0 && !hasStrongTopicMatch(candidate))
-		: undefined;
-	const selected: T[] = [];
-	const feedCounts = new Map<string, number>();
-	const target = exploration ? limit - 1 : limit;
-	const remaining = ranked.filter((candidate) => candidate.id !== exploration?.id);
-	const titleFeatures = new Map<string, Set<string>>(
-		remaining.map((candidate) => [candidate.id, extractTopicFeatures({ title: candidate.title })]),
-	);
-	const utilityById = new Map<string, number>(remaining.map((candidate) => [candidate.id, candidate.score]));
-	const similarityBetween = (left: T, right: T): number => {
-		const leftFeatures = titleFeatures.get(left.id) ?? new Set<string>();
-		const rightFeatures = titleFeatures.get(right.id) ?? new Set<string>();
-		let intersection = 0;
-		for (const feature of leftFeatures) if (rightFeatures.has(feature)) intersection += 1;
-		const similarity = leftFeatures.size === 0 || rightFeatures.size === 0
-			? 0
-			: intersection / (leftFeatures.size + rightFeatures.size - intersection);
-		return similarity;
-	};
-
-	while (selected.length < target && remaining.length > 0) {
-		const previous = selected.at(-1);
-		const alternativeAvailable = remaining.some((candidate) => {
-			if (candidate.feedKey === previous?.feedKey) return false;
-			return (feedCounts.get(candidate.feedKey) ?? 0) < perFeedLimit || hasStrongTopicMatch(candidate);
-		});
-		let bestIndex = -1;
-		let bestUtility = Number.NEGATIVE_INFINITY;
-		for (let index = 0; index < remaining.length; index += 1) {
-			const candidate = remaining[index];
-			const feedCount = feedCounts.get(candidate.feedKey) ?? 0;
-			const strongTopic = hasStrongTopicMatch(candidate);
-			if (feedCount >= perFeedLimit && !strongTopic && alternativeAvailable) continue;
-
-			let utility = utilityById.get(candidate.id) ?? candidate.score;
-			if (previous?.feedKey === candidate.feedKey && alternativeAvailable && !strongTopic) {
-				utility -= 5;
-			}
-			if (utility > bestUtility) {
-				bestUtility = utility;
-				bestIndex = index;
-			}
-		}
-
-		if (bestIndex < 0) break;
-		const [chosen] = remaining.splice(bestIndex, 1);
-		selected.push(chosen);
-		feedCounts.set(chosen.feedKey, (feedCounts.get(chosen.feedKey) ?? 0) + 1);
-		if (selected.length < target) {
-			for (const candidate of remaining) {
-				const utility = utilityById.get(candidate.id) ?? candidate.score;
-				utilityById.set(candidate.id, utility - similarityBetween(candidate, chosen) * 10);
-			}
-		}
-	}
-
-	// A soft cap is preferable to returning too few stories when one publisher
-	// is all that exists. Strong topic matches can always pass the cap.
-	for (const candidate of remaining) {
-		if (selected.length >= target) break;
-		if (selected.some((item) => item.id === candidate.id)) continue;
-		selected.push(candidate);
-		feedCounts.set(candidate.feedKey, (feedCounts.get(candidate.feedKey) ?? 0) + 1);
-	}
-	if (exploration) {
-		selected.push({
-			...exploration,
-			explanation: `A fresh exploration pick from ${exploration.source} to keep recommendations varied.`,
-		});
-	}
-	return selected.slice(0, limit);
-}
-
 function isScoringEventType(value: string): value is ScoringEventType {
-	return SCORING_EVENT_TYPES.includes(value as ScoringEventType);
+	return (ENGAGEMENT_EVENT_TYPES as readonly string[]).includes(value);
 }
 
 function parseView(raw: string | null): RecommendationView {
@@ -199,8 +98,7 @@ function parseView(raw: string | null): RecommendationView {
 }
 
 function parseLimit(raw: string | null, defaultLimit = 30): number {
-	const parsed = Number.parseInt(raw ?? String(defaultLimit), 10);
-	return Number.isFinite(parsed) ? Math.min(Math.max(parsed, 1), 50) : defaultLimit;
+	return clampedLimit(raw, defaultLimit, 50);
 }
 
 const MAX_RECOMMENDATION_CANDIDATES = CANDIDATE_POOL_SIZE + PER_FEED_CANDIDATE_LIMIT * MAX_FEED_SLICES;
@@ -426,14 +324,6 @@ function expiredContinuation(): Response {
 		error: 'Recommendation continuation expired; reload recommendations',
 		code: 'recommendation_continuation_expired',
 	}, { status: 410 });
-}
-
-function chunkValues<T>(values: T[], size: number): T[][] {
-	const chunks: T[][] = [];
-	for (let i = 0; i < values.length; i += size) {
-		chunks.push(values.slice(i, i + size));
-	}
-	return chunks;
 }
 
 const PER_ITEM_EVENT_CAPS: Record<ScoringEventType, number> = {
@@ -746,27 +636,10 @@ interface RecommendationPageRow extends RecommendationCandidate, RecommendationC
 }
 
 function snapshotMembershipPages(entries: RecommendationSnapshotEntry[], offset: number): Array<{ offset: number; length: number; membership: string }> {
-	const pages: Array<{ offset: number; length: number; membership: string }> = [];
-	const encoder = new TextEncoder();
-	const maxBytes = 900_000;
-	let start = offset;
-	let values: string[] = [];
-	let bytes = 2;
-	for (let index = offset; index < entries.length; index += 1) {
-		const value = JSON.stringify(entries[index].id);
-		const valueBytes = encoder.encode(value).byteLength;
-		if (valueBytes + 2 > maxBytes) throw new Error('Recommendation identifier exceeds database parameter limit');
-		if (values.length > 0 && bytes + 1 + valueBytes > maxBytes) {
-			pages.push({ offset: start, length: values.length, membership: `[${values.join(',')}]` });
-			start = index;
-			values = [];
-			bytes = 2;
-		}
-		bytes += valueBytes + (values.length > 0 ? 1 : 0);
-		values.push(value);
-	}
-	if (values.length > 0) pages.push({ offset: start, length: values.length, membership: `[${values.join(',')}]` });
-	return pages;
+	return batchJsonArrayByBytes(
+		entries.map((entry) => entry.id),
+		{ startOffset: offset, errorMessage: 'Recommendation identifier exceeds database parameter limit' },
+	).map(({ offset: batchOffset, length, json }) => ({ offset: batchOffset, length, membership: json }));
 }
 
 async function loadForYouPage(env: Env, entries: RecommendationSnapshotEntry[], offset: number, limit: number) {

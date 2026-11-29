@@ -179,8 +179,7 @@ private nonisolated final class OPMLParserDelegate: NSObject, XMLParserDelegate 
 			}
 		}
 		let rawURL = attributes["xmlurl"]
-		if let rawURL, let url = URL(string: rawURL), let scheme = url.scheme?.lowercased(),
-			["http", "https"].contains(scheme), url.host != nil {
+		if let rawURL, let url = URL(string: rawURL), url.isSafeWebURL {
 			outlineWasFolder.append(false)
 			let fallback = url.host ?? "Untitled Feed"
 			let title = [attributes["title"], attributes["text"]]

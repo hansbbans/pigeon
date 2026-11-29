@@ -1,7 +1,8 @@
 import * as assert from 'node:assert/strict';
 import { afterEach, test } from 'node:test';
 import { handleCronTrigger } from '../src/cron-handler';
-import { parseYouTubeDuration, runYouTubeDurationBackfill } from '../src/item-metadata-backfill';
+import { runYouTubeDurationBackfill } from '../src/item-metadata-backfill';
+import { parseYouTubeDuration } from '../src/youtube';
 import { RefreshQueryBudget } from '../src/rss-fetcher';
 import { articleSyncChanges, createSchemaDatabase } from './helpers/sqlite-d1';
 

@@ -1,15 +1,6 @@
-export type ScoringEventType =
-	| 'explicit_open'
-	| 'active_reading'
-	| 'scroll_depth'
-	| 'outbound_link'
-	| 'star'
-	| 'unstar'
-	| 'more_like_this'
-	| 'not_interested'
-	| 'read'
-	| 'unread'
-	| 'bulk_mark_all_read';
+import type { EngagementEventType } from './engagement';
+
+export type ScoringEventType = EngagementEventType;
 
 export type EventCounts = Partial<Record<ScoringEventType, number>>;
 

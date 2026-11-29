@@ -53,17 +53,9 @@ struct ArticleReaderView: View {
 			compactBackBar
 			if visibleMode == .website, let originalURL = current.safeOriginalURL {
 				VStack(spacing: 0) {
-					ArticleReaderHeaderView(
-						article: current,
-						selectedMode: visibleMode,
-						hasOriginalURL: true,
-						textScale: model.readerTypography.textScale,
-						canUseReaderView: YouTubeVideo(url: current.safeOriginalURL) == nil,
-						onSelectMode: selectMode,
-						onOpenOriginal: openOriginal,
-					)
-					.padding(.horizontal)
-					.padding(.vertical, 16)
+					readerHeader(for: current, mode: visibleMode)
+						.padding(.horizontal)
+						.padding(.vertical, 16)
 					Divider()
 
 					ArticleWebsiteView(articleID: current.id, url: originalURL)
@@ -79,15 +71,7 @@ struct ArticleReaderView: View {
 						)
 						ScrollView(.vertical) {
 							VStack(alignment: .leading, spacing: 18) {
-								ArticleReaderHeaderView(
-									article: current,
-								selectedMode: visibleMode,
-								hasOriginalURL: current.safeOriginalURL != nil,
-								textScale: model.readerTypography.textScale,
-									canUseReaderView: YouTubeVideo(url: current.safeOriginalURL) == nil,
-									onSelectMode: selectMode,
-									onOpenOriginal: openOriginal,
-								)
+								readerHeader(for: current, mode: visibleMode)
 
 								Divider()
 
@@ -321,14 +305,7 @@ struct ArticleReaderView: View {
 			outerScrollOffset = 0
 			articleBodyFrameMinY = nil
 			articleBodyContentOrigin = nil
-			let mode = readerMode(for: current)
-			let key = readerContentKey(article: current, mode: mode)
-			if let anchor = readerAnchors[key]
-				?? model.readerPreparation.scrollAnchor(for: current, mode: mode.rawValue) {
-				pendingReaderAnchor = ReaderAnchorRequest(key: key, anchor: anchor)
-			} else {
-				pendingReaderAnchor = nil
-			}
+			queuePendingAnchor(for: current, mode: readerMode(for: current))
 			pendingRestoredDepth = model.articleScrollOffset(for: current.id)
 			await model.recordExplicitOpen(for: current)
 		}
@@ -359,13 +336,7 @@ struct ArticleReaderView: View {
 			articleBodyFrameMinY = nil
 			articleBodyContentOrigin = nil
 			outerScrollOffset = 0
-			let key = readerContentKey(article: current, mode: newMode)
-			if let anchor = readerAnchors[key]
-				?? model.readerPreparation.scrollAnchor(for: current, mode: newMode.rawValue) {
-				pendingReaderAnchor = ReaderAnchorRequest(key: key, anchor: anchor)
-			} else {
-				pendingReaderAnchor = nil
-			}
+			queuePendingAnchor(for: current, mode: newMode)
 			if newMode == .readerView && YouTubeVideo(url: current.safeOriginalURL) != nil {
 				return
 			}
@@ -379,6 +350,58 @@ struct ArticleReaderView: View {
 			persistReaderAnchors(for: current)
 			boundaryPullController.cancel()
 			saveConfirmation = nil
+		}
+	}
+
+	private func readerHeader(for article: Recommendation, mode: ReaderMode) -> some View {
+		ArticleReaderHeaderView(
+			article: article,
+			selectedMode: mode,
+			hasOriginalURL: article.safeOriginalURL != nil,
+			textScale: model.readerTypography.textScale,
+			canUseReaderView: YouTubeVideo(url: article.safeOriginalURL) == nil,
+			onSelectMode: selectMode,
+			onOpenOriginal: openOriginal,
+		)
+	}
+
+	private func articleBody(
+		for article: Recommendation,
+		content: String,
+		fallbackText: String,
+		leadImageURL: URL? = nil,
+		mode: ReaderMode,
+		preparedBody: PreparedReaderBody? = nil,
+	) -> some View {
+		ArticleBodyView(
+			content: content,
+			fallbackText: fallbackText,
+			baseURL: article.safeOriginalURL,
+			leadImageURL: leadImageURL,
+			textScale: model.readerTypography.textScale,
+			lineHeight: model.readerTypography.lineHeight,
+			theme: model.readerTypography.theme,
+			remoteImagePolicy: model.readerTypography.remoteImagePolicy,
+			imageProxySession: model.session,
+			preparedBody: preparedBody,
+			openedDestination: openInlineDestination,
+			saveForLater: saveInlineDestination,
+			onHTMLLayout: { layout in
+				handleReaderLayout(layout, article: article, mode: mode)
+			},
+			onBodyFrameChange: { minY in
+				handleArticleBodyFrameChange(minY, article: article, mode: mode)
+			},
+		)
+		.id(ArticleBodyLayoutIdentity(articleID: article.id, content: content))
+	}
+
+	private func queuePendingAnchor(for article: Recommendation, mode: ReaderMode) {
+		let key = readerContentKey(article: article, mode: mode)
+		if let anchor = readerAnchors[key] ?? model.readerPreparation.scrollAnchor(for: article, mode: mode.rawValue) {
+			pendingReaderAnchor = ReaderAnchorRequest(key: key, anchor: anchor)
+		} else {
+			pendingReaderAnchor = nil
 		}
 	}
 
@@ -416,27 +439,13 @@ struct ArticleReaderView: View {
 					.accessibilityElement(children: .combine)
 					.accessibilityIdentifier("article-body-loading")
 				} else {
-					ArticleBodyView(
+					articleBody(
+						for: article,
 						content: article.html,
 						fallbackText: article.text ?? article.title,
-						baseURL: article.safeOriginalURL,
-						leadImageURL: nil,
-						textScale: model.readerTypography.textScale,
-						lineHeight: model.readerTypography.lineHeight,
-						theme: model.readerTypography.theme,
-						remoteImagePolicy: model.readerTypography.remoteImagePolicy,
-						imageProxySession: model.session,
+						mode: .feedContent,
 						preparedBody: model.readerPreparation.preparedBody(for: article),
-						openedDestination: openInlineDestination,
-						saveForLater: saveInlineDestination,
-						onHTMLLayout: { layout in
-							handleReaderLayout(layout, article: article, mode: .feedContent)
-						},
-						onBodyFrameChange: { minY in
-							handleArticleBodyFrameChange(minY, article: article, mode: .feedContent)
-						},
 					)
-					.id(ArticleBodyLayoutIdentity(articleID: article.id, content: article.html))
 				}
 			}
 			.task(id: article.id) {
@@ -482,28 +491,15 @@ struct ArticleReaderView: View {
 							.font(.subheadline)
 							.foregroundStyle(.pigeonSecondary)
 					}
-					ArticleBodyView(
+					// ArticleBodyView prepares once off the main actor, keyed by
+					// exact HTML and source URL. Scroll updates reuse that body.
+					articleBody(
+						for: article,
 						content: readerDocument.contentHTML,
 						fallbackText: readerDocument.excerpt ?? article.text ?? article.title,
-						baseURL: article.safeOriginalURL,
 						leadImageURL: readerDocument.leadImageURL,
-						textScale: model.readerTypography.textScale,
-						lineHeight: model.readerTypography.lineHeight,
-						theme: model.readerTypography.theme,
-						remoteImagePolicy: model.readerTypography.remoteImagePolicy,
-						imageProxySession: model.session,
-						// ArticleBodyView prepares once off the main actor, keyed by
-						// exact HTML and source URL. Scroll updates reuse that body.
-						openedDestination: openInlineDestination,
-						saveForLater: saveInlineDestination,
-						onHTMLLayout: { layout in
-							handleReaderLayout(layout, article: article, mode: .readerView)
-						},
-						onBodyFrameChange: { minY in
-							handleArticleBodyFrameChange(minY, article: article, mode: .readerView)
-						},
+						mode: .readerView,
 					)
-					.id(ArticleBodyLayoutIdentity(articleID: article.id, content: readerDocument.contentHTML))
 				}
 				.accessibilityElement(children: .contain)
 				.accessibilityIdentifier("reader-view-loaded-content")
@@ -535,20 +531,31 @@ struct ArticleReaderView: View {
 		selectedMode = mode
 	}
 
+	private func applyReaderViewOutcome(
+		_ state: ReaderViewLoadState,
+		document: ReaderViewDocument? = nil,
+		for article: Recommendation,
+	) {
+		guard ReaderViewDocumentOwnership.shouldApply(
+			extractedArticleID: article.id,
+			visibleArticleID: currentArticle.id,
+		) else {
+			return
+		}
+		if let document {
+			readerDocument = document
+		}
+		readerDocumentArticleID = article.id
+		readerViewArticleID = article.id
+		readerViewState = state
+	}
+
 	private func loadReaderViewIfNeeded(for article: Recommendation) async {
 		guard selectedMode == .readerView, YouTubeVideo(url: article.safeOriginalURL) == nil else {
 			return
 		}
 		guard article.safeOriginalURL != nil else {
-			guard ReaderViewDocumentOwnership.shouldApply(
-				extractedArticleID: article.id,
-				visibleArticleID: currentArticle.id,
-			) else {
-				return
-			}
-			readerViewState = .unavailable
-			readerDocumentArticleID = article.id
-			readerViewArticleID = article.id
+			applyReaderViewOutcome(.unavailable, for: article)
 			return
 		}
 		if let cached = model.readerPreparation.cachedReaderDocument(for: article) {
@@ -561,32 +568,18 @@ struct ArticleReaderView: View {
 		}
 
 		readerViewState = .loading
-			do {
+		do {
 			let document = try await model.loadReaderView(for: article)
 			try Task.checkCancellation()
-			guard ReaderViewDocumentOwnership.shouldApply(
-				extractedArticleID: article.id,
-				visibleArticleID: currentArticle.id,
-			) else {
-				return
-			}
-			readerDocument = document
-			readerDocumentArticleID = article.id
-			readerViewArticleID = article.id
-			readerViewState = .loaded
+			applyReaderViewOutcome(.loaded, document: document, for: article)
 		} catch is CancellationError {
 			return
 		} catch {
-			guard ReaderViewDocumentOwnership.shouldApply(
-				extractedArticleID: article.id,
-				visibleArticleID: currentArticle.id,
-			) else {
-				return
-			}
 			let hasFeedContent = article.html.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
-			readerViewState = hasFeedContent ? .fallback(error.localizedDescription) : .failed(error.localizedDescription)
-			readerDocumentArticleID = article.id
-			readerViewArticleID = article.id
+			let failureState: ReaderViewLoadState = hasFeedContent
+				? .fallback(error.localizedDescription)
+				: .failed(error.localizedDescription)
+			applyReaderViewOutcome(failureState, for: article)
 		}
 	}
 
@@ -735,27 +728,13 @@ struct ArticleReaderView: View {
 			}
 			.buttonStyle(.borderedProminent)
 			if showingFeedContent {
-				ArticleBodyView(
+				articleBody(
+					for: article,
 					content: article.html,
 					fallbackText: article.text ?? article.title,
-					baseURL: article.safeOriginalURL,
-					leadImageURL: nil,
-					textScale: model.readerTypography.textScale,
-					lineHeight: model.readerTypography.lineHeight,
-					theme: model.readerTypography.theme,
-					remoteImagePolicy: model.readerTypography.remoteImagePolicy,
-					imageProxySession: model.session,
+					mode: .feedContent,
 					preparedBody: model.readerPreparation.preparedBody(for: article),
-					openedDestination: openInlineDestination,
-					saveForLater: saveInlineDestination,
-					onHTMLLayout: { layout in
-						handleReaderLayout(layout, article: article, mode: .feedContent)
-					},
-					onBodyFrameChange: { minY in
-						handleArticleBodyFrameChange(minY, article: article, mode: .feedContent)
-					},
 				)
-				.id(ArticleBodyLayoutIdentity(articleID: article.id, content: article.html))
 			}
 		}
 		.frame(maxWidth: .infinity, alignment: .leading)

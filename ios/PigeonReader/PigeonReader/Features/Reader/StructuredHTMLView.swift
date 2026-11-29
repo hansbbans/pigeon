@@ -35,7 +35,6 @@ struct StructuredHTMLView: UIViewRepresentable {
 	let theme: ReaderTheme
 	let typeface: ReaderTypeface
 	let remoteImagePolicy: ReaderRemoteImagePolicy
-	let findQuery: String
 	let imageProxySession: PigeonSession?
 	@Binding var contentHeight: CGFloat
 	let onLink: (URL) -> Void
@@ -52,7 +51,6 @@ struct StructuredHTMLView: UIViewRepresentable {
 		theme: ReaderTheme = .system,
 		typeface: ReaderTypeface = .geistSerif,
 		remoteImagePolicy: ReaderRemoteImagePolicy = .normal,
-		findQuery: String = "",
 		imageProxySession: PigeonSession? = nil,
 		contentHeight: Binding<CGFloat>,
 		onLink: @escaping (URL) -> Void,
@@ -68,7 +66,6 @@ struct StructuredHTMLView: UIViewRepresentable {
 		self.theme = theme
 		self.typeface = typeface
 		self.remoteImagePolicy = remoteImagePolicy
-		self.findQuery = findQuery
 		self.imageProxySession = imageProxySession
 		_contentHeight = contentHeight
 		self.onLink = onLink
@@ -81,11 +78,11 @@ struct StructuredHTMLView: UIViewRepresentable {
 	func makeCoordinator() -> Coordinator {
 		let heightBinding = _contentHeight
 		return Coordinator(
-				onLink: onLink,
-				onImage: onImage,
-				onImageFailure: onImageFailure,
-				onLayout: onLayout,
-				onLinkMenuAction: onLinkMenuAction,
+			onLink: onLink,
+			onImage: onImage,
+			onImageFailure: onImageFailure,
+			onLayout: onLayout,
+			onLinkMenuAction: onLinkMenuAction,
 			onHeight: { height in
 				heightBinding.wrappedValue = height
 			},
@@ -123,7 +120,6 @@ struct StructuredHTMLView: UIViewRepresentable {
 			typeface: typeface,
 			remoteImagePolicy: remoteImagePolicy,
 		)
-		context.coordinator.find(findQuery)
 	}
 
 	final class Coordinator: NSObject, WKNavigationDelegate, WKScriptMessageHandler, WKUIDelegate {
@@ -146,7 +142,6 @@ struct StructuredHTMLView: UIViewRepresentable {
 		private var pendingPayload: Payload?
 		private var renderedSignature: String?
 		private var renderingGeneration: UInt = 0
-		private var pendingFindQuery = ""
 
 		init(
 			onLink: @escaping (URL) -> Void,
@@ -197,14 +192,6 @@ struct StructuredHTMLView: UIViewRepresentable {
 				return
 			}
 			evaluate(payload)
-		}
-
-		func find(_ query: String) {
-			pendingFindQuery = query.trimmingCharacters(in: .whitespacesAndNewlines)
-			guard isShellLoaded, pendingFindQuery.isEmpty == false else { return }
-			let configuration = WKFindConfiguration()
-			configuration.wraps = true
-			webView?.find(pendingFindQuery, configuration: configuration) { _ in }
 		}
 
 		func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
@@ -325,7 +312,6 @@ struct StructuredHTMLView: UIViewRepresentable {
 				guard let self else { return }
 				guard self.renderingGeneration == generation, error == nil else { return }
 				self.renderedSignature = payload.signature
-				self.find(self.pendingFindQuery)
 			}
 		}
 

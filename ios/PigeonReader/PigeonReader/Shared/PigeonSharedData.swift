@@ -39,9 +39,22 @@ nonisolated struct PigeonWidgetSnapshot: Codable, Equatable, Sendable {
 	}
 }
 
+extension URL {
+	nonisolated var isSafeWebURL: Bool {
+		guard let scheme = scheme?.lowercased(), scheme == "http" || scheme == "https" else {
+			return false
+		}
+		return host != nil
+	}
+
+	nonisolated var safeWebURL: URL? {
+		isSafeWebURL ? self : nil
+	}
+}
+
 nonisolated enum PendingFeedStore {
 	static func save(_ url: URL, defaults: UserDefaults = PigeonSharedData.defaults) {
-		guard let scheme = url.scheme?.lowercased(), ["http", "https"].contains(scheme), url.host != nil else { return }
+		guard url.isSafeWebURL else { return }
 		defaults.set(url.absoluteString, forKey: PigeonSharedData.pendingFeedURLKey)
 	}
 

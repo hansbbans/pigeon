@@ -11,9 +11,6 @@ import { fetchBoundedFeedResource } from './feed-network';
 import type { RefreshQueryBudget } from './rss-fetcher';
 import { extractYouTubeVideoId, parseYouTubeDuration } from './youtube';
 
-// Moved to ./youtube (self-contained, also bundled into the browser extension).
-export { parseYouTubeDuration };
-
 export const YOUTUBE_DURATION_BATCH = 50;
 // Premieres and live streams report P0D until they finish; keep asking for
 // a week before settling on "unknown".

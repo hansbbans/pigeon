@@ -22,31 +22,35 @@ struct PigeonReaderApp: App {
 			UIView.setAnimationsEnabled(false)
 		}
 		if ProcessInfo.processInfo.arguments.contains("-reader-reset-reader-state") {
-			UserDefaults.standard.removeObject(forKey: "pigeon.reader.mode.dense-discovery")
-			UserDefaults.standard.removeObject(forKey: ReaderModeStore.defaultArticleViewKey)
-			UserDefaults.standard.removeObject(forKey: "pigeon.reader.typography.text-scale")
-			UserDefaults.standard.removeObject(forKey: "pigeon.reader.typography.line-height")
-			UserDefaults.standard.removeObject(forKey: "pigeon.reader.typography.horizontal-margin")
-			UserDefaults.standard.removeObject(forKey: "pigeon.reader.typography.column-width")
-			UserDefaults.standard.removeObject(forKey: "pigeon.reader.theme")
-			UserDefaults.standard.removeObject(forKey: ReaderTypographySettings.typefaceKey)
-			UserDefaults.standard.removeObject(forKey: "pigeon.reader.remote-images")
-			UserDefaults.standard.removeObject(forKey: "pigeon.reader.timeline-density")
-			UserDefaults.standard.removeObject(forKey: "pigeon.reader.mark-read-behavior")
-			UserDefaults.standard.removeObject(forKey: ReaderTypographySettings.legacyHomeLayoutKey)
+			for key in [
+				"pigeon.reader.mode.dense-discovery",
+				ReaderModeStore.defaultArticleViewKey,
+				"pigeon.reader.typography.text-scale",
+				"pigeon.reader.typography.line-height",
+				"pigeon.reader.typography.horizontal-margin",
+				"pigeon.reader.typography.column-width",
+				"pigeon.reader.theme",
+				ReaderTypographySettings.typefaceKey,
+				"pigeon.reader.remote-images",
+				"pigeon.reader.timeline-density",
+				"pigeon.reader.mark-read-behavior",
+				ReaderTypographySettings.legacyHomeLayoutKey,
+				ReaderTypographySettings.showsReadingTimeKey,
+				ReaderKeyboardShortcutSettings.nextKey,
+				ReaderKeyboardShortcutSettings.previousKey,
+				ReaderSmartViewStore.key,
+				SavedListFilter.kindKey,
+				SavedListFilter.lengthKey,
+				SavedExtractionAttemptStore.key,
+			] {
+				UserDefaults.standard.removeObject(forKey: key)
+			}
 			// UI tests were written against the story list, so a reset starts in
 			// Reeder; tests of the Cards look ask for it.
 			UserDefaults.standard.set(
 				ProcessInfo.processInfo.environment["PIGEON_UI_TEST_LOOK"] ?? ReaderLook.reeder.rawValue,
 				forKey: ReaderTypographySettings.lookKey,
 			)
-			UserDefaults.standard.removeObject(forKey: ReaderTypographySettings.showsReadingTimeKey)
-			UserDefaults.standard.removeObject(forKey: ReaderKeyboardShortcutSettings.nextKey)
-			UserDefaults.standard.removeObject(forKey: ReaderKeyboardShortcutSettings.previousKey)
-			UserDefaults.standard.removeObject(forKey: ReaderSmartViewStore.key)
-			UserDefaults.standard.removeObject(forKey: SavedListFilter.kindKey)
-			UserDefaults.standard.removeObject(forKey: SavedListFilter.lengthKey)
-			UserDefaults.standard.removeObject(forKey: SavedExtractionAttemptStore.key)
 			ReaderArticleFilterStore().removeAll()
 		}
 		if let launchFixtureScenario = PreviewData.launchFixtureScenario {

@@ -1,6 +1,132 @@
 import Combine
+import CoreGraphics
 import Foundation
 import UIKit
+
+nonisolated enum ZoomableImageGeometry {
+	static func visibleCenterRatio(offset: CGPoint, viewport: CGSize, content: CGSize) -> CGPoint {
+		CGPoint(
+			x: content.width > 0 ? (offset.x + viewport.width / 2) / content.width : 0.5,
+			y: content.height > 0 ? (offset.y + viewport.height / 2) / content.height : 0.5
+		)
+	}
+
+	static func fittedSize(imageSize: CGSize, in viewportSize: CGSize) -> CGSize {
+		guard imageSize.width.isFinite, imageSize.height.isFinite,
+			viewportSize.width.isFinite, viewportSize.height.isFinite,
+			imageSize.width > 0, imageSize.height > 0,
+			viewportSize.width > 0, viewportSize.height > 0 else {
+			return .zero
+		}
+
+		let scale = min(
+			viewportSize.width / imageSize.width,
+			viewportSize.height / imageSize.height,
+		)
+		guard scale.isFinite, scale > 0 else { return .zero }
+		return CGSize(width: imageSize.width * scale, height: imageSize.height * scale)
+	}
+
+	static func centeringInset(viewportSize: CGSize, contentSize: CGSize) -> CGSize {
+		guard viewportSize.width.isFinite, viewportSize.height.isFinite,
+			contentSize.width.isFinite, contentSize.height.isFinite else {
+			return .zero
+		}
+
+		return CGSize(
+			width: max((viewportSize.width - contentSize.width) / 2, 0),
+			height: max((viewportSize.height - contentSize.height) / 2, 0),
+		)
+	}
+}
+
+nonisolated enum ZoomableImageInteraction {
+	static let minimumZoomScale: CGFloat = 1
+	static let maximumZoomScale: CGFloat = 5
+	static let doubleTapZoomScale: CGFloat = 2.5
+	static let accessibilityZoomStep: CGFloat = 1.5
+	static let zoomedThreshold: CGFloat = 1.01
+
+	static func clampedZoomScale(_ value: CGFloat) -> CGFloat {
+		guard value.isFinite else { return minimumZoomScale }
+		return min(max(value, minimumZoomScale), maximumZoomScale)
+	}
+
+	static func isZoomed(_ value: CGFloat) -> Bool {
+		clampedZoomScale(value) > zoomedThreshold
+	}
+
+	static func canPanImage(at value: CGFloat) -> Bool {
+		isZoomed(value)
+	}
+
+	static func canDismissSheet(at value: CGFloat) -> Bool {
+		canPanImage(at: value) == false
+	}
+
+	static func shouldDismissAfterDrag(translation: CGPoint, velocity: CGPoint, zoomScale: CGFloat) -> Bool {
+		guard canDismissSheet(at: zoomScale), translation.y > abs(translation.x), velocity.y >= 0 else {
+			return false
+		}
+		return translation.y >= 100 || (translation.y >= 30 && velocity.y >= 800)
+	}
+
+	static func accessibilityIncrement(from value: CGFloat) -> CGFloat {
+		clampedZoomScale(max(value, minimumZoomScale) * accessibilityZoomStep)
+	}
+
+	static func accessibilityDecrement(from value: CGFloat) -> CGFloat {
+		clampedZoomScale(max(value, minimumZoomScale) / accessibilityZoomStep)
+	}
+}
+
+nonisolated struct ZoomableImageCacheKey: Hashable, Sendable {
+	let url: URL
+	let policy: ReaderRemoteImagePolicy
+	let sessionScope: String
+
+	@MainActor
+	init(url: URL, policy: ReaderRemoteImagePolicy, session: PigeonSession?) {
+		self.url = url
+		self.policy = policy
+		self.sessionScope = session?.storageIdentity ?? "no-session"
+	}
+
+	var cacheIdentifier: String {
+		[
+			url.absoluteString,
+			policy.rawValue,
+			sessionScope,
+		].joined(separator: "\u{0}")
+	}
+}
+
+@MainActor
+final class ZoomableImageMemoryCache {
+	static let shared = ZoomableImageMemoryCache()
+
+	private let cache: NSCache<NSString, UIImage>
+
+	init(countLimit: Int = 12, totalCostLimit: Int = 64 * 1_024 * 1_024) {
+		cache = NSCache<NSString, UIImage>()
+		cache.countLimit = max(countLimit, 1)
+		cache.totalCostLimit = max(totalCostLimit, 1)
+	}
+
+	func image(for key: ZoomableImageCacheKey) -> UIImage? {
+		cache.object(forKey: key.cacheIdentifier as NSString)
+	}
+
+	func insert(_ image: UIImage, for key: ZoomableImageCacheKey) {
+		cache.setObject(image, forKey: key.cacheIdentifier as NSString, cost: Self.cost(of: image))
+	}
+
+	private static func cost(of image: UIImage) -> Int {
+		guard let cgImage = image.cgImage else { return 1 }
+		let (rowCost, overflowed) = cgImage.bytesPerRow.multipliedReportingOverflow(by: cgImage.height)
+		return overflowed ? Int.max : max(rowCost, 1)
+	}
+}
 
 @MainActor
 final class ZoomableImageLoader: ObservableObject {

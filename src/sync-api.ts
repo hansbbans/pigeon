@@ -5,6 +5,7 @@ import type { Env } from './types';
 import { ARTICLE_AUTHOR_SQL } from './article-author';
 import { isPaywalledHtml } from './paywall';
 import { toISO8601 } from './timestamps';
+import { chunkValues, clampedLimit, errorMessage } from './shared';
 
 const DEFAULT_SYNC_LIMIT = 100;
 const MAX_SYNC_LIMIT = 200;
@@ -145,13 +146,6 @@ export function decodeCursor(value: string | null): number {
 	const sequence = Number(raw);
 	if (!Number.isSafeInteger(sequence) || sequence < 0) throw new Error('Invalid sync cursor');
 	return sequence;
-}
-
-/** A `limit` query parameter clamped to 1…`max`; missing or junk gives `fallback`. */
-export function clampedLimit(value: string | null, fallback: number, max: number): number {
-	const parsed = Number.parseInt(value ?? String(fallback), 10);
-	if (!Number.isFinite(parsed)) return fallback;
-	return Math.min(Math.max(parsed, 1), max);
 }
 
 /** The newest change-log sequence, or 0 for an empty log. */
@@ -339,7 +333,7 @@ export function articlePayload(
 async function loadRows<T>(db: D1Database, ids: string[], sqlPrefix: string): Promise<T[]> {
 	if (ids.length === 0) return [];
 	const pages = await Promise.all(
-		chunk(ids, QUERY_CHUNK_SIZE).map((page) => {
+		chunkValues(ids, QUERY_CHUNK_SIZE).map((page) => {
 			const placeholders = page.map(() => '?').join(',');
 			return db.prepare(`${sqlPrefix} (${placeholders})`).bind(...page).all<T>();
 		}),
@@ -353,16 +347,4 @@ function uniqueEntityIDs(events: SyncEventRow[], type: SyncEventRow['entity_type
 
 function eventKey(type: SyncEventRow['entity_type'], id: string): string {
 	return `${type}\u0000${id}`;
-}
-
-function chunk<T>(values: T[], size: number): T[][] {
-	const pages: T[][] = [];
-	for (let index = 0; index < values.length; index += size) {
-		pages.push(values.slice(index, index + size));
-	}
-	return pages;
-}
-
-function errorMessage(error: unknown): string {
-	return error instanceof Error ? error.message : String(error);
 }

@@ -68,18 +68,7 @@ nonisolated enum ReaderNavigationCatalog {
 
 		let folderItems = folderItemsByID.values
 			.map { folder in
-				let count = countsByID[folder.id] ?? folderFallbackCounts[folder.id, default: 0]
-				return ReaderNavigationItem(
-					id: folder.id,
-					title: folder.title,
-					streamID: folder.streamID,
-					kind: folder.kind,
-					unreadCount: count,
-					parentID: folder.parentID,
-					feedKey: folder.feedKey,
-					iconURL: folder.iconURL,
-					smartSection: folder.smartSection,
-				)
+				folder.replacingUnreadCount(countsByID[folder.id] ?? folderFallbackCounts[folder.id, default: 0])
 			}
 			.sorted(by: sortByTitle)
 
@@ -133,7 +122,7 @@ nonisolated enum ReaderNavigationCatalog {
 	}
 
 	private static func makeFeedItem(
-			subscription: ReaderSubscription,
+		subscription: ReaderSubscription,
 		parentID: String?,
 		feedID: String,
 		unreadCount: Int,
@@ -163,14 +152,15 @@ nonisolated enum ReaderNavigationCatalog {
 	}
 
 	private static func sortByTitle(_ left: ReaderNavigationItem, _ right: ReaderNavigationItem) -> Bool {
-		localizedTitle(left.title, before: right.title) || (left.title.compare(right.title, options: .caseInsensitive) == .orderedSame && left.id < right.id)
+		compareTitleAndID((left.title, left.id), (right.title, right.id))
 	}
 
 	private static func sortByTitle(_ left: ReaderSubscription, _ right: ReaderSubscription) -> Bool {
-		localizedTitle(left.title, before: right.title) || (left.title.compare(right.title, options: .caseInsensitive) == .orderedSame && left.id < right.id)
+		compareTitleAndID((left.title, left.id), (right.title, right.id))
 	}
 
-	private static func localizedTitle(_ left: String, before right: String) -> Bool {
-		left.localizedStandardCompare(right) == .orderedAscending
+	private static func compareTitleAndID(_ left: (title: String, id: String), _ right: (title: String, id: String)) -> Bool {
+		left.title.localizedStandardCompare(right.title) == .orderedAscending
+			|| (left.title.compare(right.title, options: .caseInsensitive) == .orderedSame && left.id < right.id)
 	}
 }

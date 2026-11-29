@@ -1,5 +1,4 @@
 #if DEBUG
-import CryptoKit
 import Foundation
 
 private actor PreviewPersonalizationStore {
@@ -74,7 +73,7 @@ struct PreviewHTTPClient: HTTPClient {
 
 	/// A stable UUID per saved URL, like the Worker's.
 	nonisolated static func savedItemID(for url: String) -> String {
-		let hex = Array(SHA256.hash(data: Data(url.utf8)).map { String(format: "%02x", $0) }.joined())
+		let hex = Array(url.sha256Hex)
 		return [hex[0..<8], hex[8..<12], hex[12..<16], hex[16..<20], hex[20..<32]].map { String($0) }.joined(separator: "-")
 	}
 	private let recommendations: [Recommendation]

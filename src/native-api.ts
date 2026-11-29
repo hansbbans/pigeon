@@ -12,6 +12,7 @@ import { handleBrowserArticleCount, handleBrowserArticles } from './browser-libr
 import { handleSavedRequest } from './saved-items';
 import { handleBrowserReaderSource, handleBrowserReadwiseSave, handleBrowserYouTubeProxy } from './browser-reading-api';
 import { handleItemTranscriptRequest } from './item-transcripts';
+import { errorMessage, methodError } from './shared';
 import type { Env } from './types';
 import { handleBrowserPush } from './web-push';
 
@@ -32,9 +33,7 @@ export async function handleNativeApiRequest(request: Request, env: Env): Promis
 		return forwardRecommendations(request, env);
 	}
 	if (path === '/api/v1/image-proxy') {
-		if (request.method !== 'GET') {
-			return new Response('Method not allowed', { status: 405, headers: { Allow: 'GET' } });
-		}
+		if (request.method !== 'GET') return methodError('GET');
 		return handleImageProxy(request);
 	}
 	if (path === '/api/v1/browser/reader-source') return handleBrowserReaderSource(request);
@@ -101,10 +100,7 @@ async function forwardRecommendations(request: Request, env: Env): Promise<Respo
 		forwardedRequest.headers.delete('cookie');
 		return await stub.fetch(forwardedRequest);
 	} catch (error) {
-		console.error(
-			'[Recommendations] Durable Object request failed',
-			error instanceof Error ? error.message : String(error),
-		);
+		console.error('[Recommendations] Durable Object request failed', errorMessage(error));
 		return new Response('Recommendation service unavailable', { status: 503 });
 	}
 }

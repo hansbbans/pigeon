@@ -73,72 +73,32 @@ struct ReaderModeStore {
 		defaults.set(normalizedMode.rawValue, forKey: Self.defaultArticleViewKey)
 	}
 
-	func mode(for feedID: String) -> ReaderMode {
-		mode(for: [feedID])
-	}
-
-	func mode(for feedIDs: [String]) -> ReaderMode {
-		storedMode(for: feedIDs) ?? defaultArticleView
-	}
-
-	func mode(for feedID: String, session: PigeonSession) -> ReaderMode {
+	func mode(for feedID: String, session: PigeonSession? = nil) -> ReaderMode {
 		mode(for: [feedID], session: session)
 	}
 
-	func mode(for feedIDs: [String], session: PigeonSession) -> ReaderMode {
+	func mode(for feedIDs: [String], session: PigeonSession? = nil) -> ReaderMode {
 		storedMode(for: feedIDs, session: session) ?? defaultArticleView
 	}
 
-	func storedMode(for feedIDs: [String]) -> ReaderMode? {
+	func storedMode(for feedIDs: [String], session: PigeonSession? = nil) -> ReaderMode? {
 		for feedID in uniqueFeedIDs(feedIDs) {
-			if let stored = storedMode(for: feedID) {
+			if let rawValue = defaults.string(forKey: key(for: feedID, session: session)),
+				let stored = ReaderMode(rawValue: rawValue) {
 				return stored
 			}
 		}
 		return nil
 	}
 
-	func storedMode(for feedIDs: [String], session: PigeonSession) -> ReaderMode? {
-		for feedID in uniqueFeedIDs(feedIDs) {
-			if let stored = storedMode(for: feedID, session: session) {
-				return stored
-			}
-		}
-		return nil
-	}
-
-	func setMode(_ mode: ReaderMode, for feedID: String) {
-		setMode(mode, for: [feedID])
-	}
-
-	func setMode(_ mode: ReaderMode, for feedIDs: [String]) {
-		for feedID in uniqueFeedIDs(feedIDs) {
-			defaults.set(mode.rawValue, forKey: key(for: feedID))
-		}
-	}
-
-	func setMode(_ mode: ReaderMode, for feedID: String, session: PigeonSession) {
+	func setMode(_ mode: ReaderMode, for feedID: String, session: PigeonSession? = nil) {
 		setMode(mode, for: [feedID], session: session)
 	}
 
-	func setMode(_ mode: ReaderMode, for feedIDs: [String], session: PigeonSession) {
+	func setMode(_ mode: ReaderMode, for feedIDs: [String], session: PigeonSession? = nil) {
 		for feedID in uniqueFeedIDs(feedIDs) {
 			defaults.set(mode.rawValue, forKey: key(for: feedID, session: session))
 		}
-	}
-
-	private func storedMode(for feedID: String) -> ReaderMode? {
-		guard let rawValue = defaults.string(forKey: key(for: feedID)) else {
-			return nil
-		}
-		return ReaderMode(rawValue: rawValue)
-	}
-
-	private func storedMode(for feedID: String, session: PigeonSession) -> ReaderMode? {
-		guard let rawValue = defaults.string(forKey: key(for: feedID, session: session)) else {
-			return nil
-		}
-		return ReaderMode(rawValue: rawValue)
 	}
 
 	private func uniqueFeedIDs(_ feedIDs: [String]) -> [String] {
@@ -154,11 +114,10 @@ struct ReaderModeStore {
 		return unique
 	}
 
-	private func key(for feedID: String) -> String {
-		keyPrefix + feedID
-	}
-
-	private func key(for feedID: String, session: PigeonSession) -> String {
-		keyPrefix + session.storageIdentity + "." + feedID
+	private func key(for feedID: String, session: PigeonSession?) -> String {
+		if let session {
+			return keyPrefix + session.storageIdentity + "." + feedID
+		}
+		return keyPrefix + feedID
 	}
 }

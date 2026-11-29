@@ -1,4 +1,5 @@
 import { requireApiAuth } from './api-auth';
+import { errorMessage } from './shared';
 import {
 	assertSafeFeedUrl,
 	fetchBoundedFeedResource,
@@ -432,10 +433,6 @@ function decodeHtmlEntities(value: string): string {
 function redactedFailure(error: unknown): string {
 	const message = errorMessage(error).replace(/https?:\/\/[^\s)]+/gi, '[feed URL]');
 	return message.slice(0, 240);
-}
-
-function errorMessage(error: unknown): string {
-	return error instanceof Error ? error.message : String(error);
 }
 
 async function forEachConcurrent<T>(

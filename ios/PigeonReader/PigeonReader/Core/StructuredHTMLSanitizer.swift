@@ -177,11 +177,7 @@ nonisolated enum StructuredHTMLSanitizer {
 		let trimmed = decodeHTMLAttributeReferences(rawValue)
 			.trimmingCharacters(in: .whitespacesAndNewlines)
 		guard trimmed.isEmpty == false else { return nil }
-		guard let url = URL(string: trimmed, relativeTo: baseURL)?.absoluteURL,
-			let scheme = url.scheme?.lowercased(), (scheme == "http" || scheme == "https"), url.host != nil else {
-			return nil
-		}
-		return url
+		return URL(string: trimmed, relativeTo: baseURL)?.absoluteURL.safeWebURL
 	}
 
 	private struct ParsedTag {

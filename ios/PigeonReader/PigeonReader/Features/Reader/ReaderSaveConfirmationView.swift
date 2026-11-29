@@ -1,5 +1,11 @@
 import SwiftUI
 
+struct ReaderSaveConfirmation: Identifiable {
+	let id = UUID()
+	let message: String
+	let isSuccess: Bool
+}
+
 struct ReaderSaveConfirmationView: View {
 	let confirmation: ReaderSaveConfirmation
 	let dismiss: () -> Void

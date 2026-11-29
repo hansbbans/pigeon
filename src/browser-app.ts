@@ -53,16 +53,20 @@ function buildBrowserAppHtml(baseUrl: string): string {
 	} catch {
 		// Keep the configured value visible if it is not a complete URL.
 	}
-	const sharedClientScript = renderBrowserAppClientScript();
+	const inlineScripts = [
+		renderBrowserAppClientScript(),
+		renderBrowserLibraryManagementScript(),
+		renderBrowserReadingScript(),
+		renderBrowserReadabilityScript(),
+		renderBrowserTranscriptScript(),
+		renderBrowserOfflineScript(),
+		renderBrowserNotificationsScript(),
+		renderBrowserPersonalizationScript(),
+	]
+		.map((script) => `    <script>${escapeInlineScript(script)}</script>`)
+		.join('\n');
 	const themeBootstrapScript = renderBrowserAppThemeBootstrapScript();
 	const runtimeScript = renderBrowserAppRuntimeScript();
-	const libraryScript = renderBrowserLibraryManagementScript();
-	const personalizationScript = renderBrowserPersonalizationScript();
-	const readingScript = renderBrowserReadingScript();
-	const offlineScript = renderBrowserOfflineScript();
-	const notificationScript = renderBrowserNotificationsScript();
-	const readabilityScript = renderBrowserReadabilityScript();
-	const transcriptScript = renderBrowserTranscriptScript();
 
 	return `<!doctype html>
 <html lang="en">
@@ -75,25 +79,16 @@ function buildBrowserAppHtml(baseUrl: string): string {
     <meta name="apple-mobile-web-app-title" content="Pigeon" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>Pigeon</title>
-    <script>${escapeScript(themeBootstrapScript)}</script>
+    <script>${escapeInlineScript(themeBootstrapScript)}</script>
     <style>
 ${renderBrowserAppStyles()}
     </style>
   </head>
   <body>
     <script>
-      window.__PIGEON_CONFIG__ = ${escapeScript(config)};
+      window.__PIGEON_CONFIG__ = ${escapeJsonScript(config)};
     </script>
-    <script>
-      ${sharedClientScript}
-    </script>
-    <script>${libraryScript.replace(/<\/script/gi, '<\\/script')}</script>
-    <script>${readingScript.replace(/<\/script/gi, '<\\/script')}</script>
-    <script>${readabilityScript}</script>
-    <script>${transcriptScript.replace(/<\/script/gi, '<\\/script')}</script>
-    <script>${offlineScript.replace(/<\/script/gi, '<\\/script')}</script>
-    <script>${notificationScript.replace(/<\/script/gi, '<\\/script')}</script>
-    <script>${personalizationScript.replace(/<\/script/gi, '<\\/script')}</script>
+${inlineScripts}
     <div id="app" data-base-url="${escapeHtml(baseUrl)}">
       <section class="login-shell" id="login-screen">
         <div class="login-card">
@@ -419,9 +414,7 @@ ${renderBrowserAppStyles()}
         <div id="library-content"></div>
       </aside>
     </div>
-    <script>
-      ${runtimeScript}
-    </script>
+    <script>${escapeInlineScript(runtimeScript)}</script>
   </body>
 </html>`;
 }
@@ -4647,14 +4640,18 @@ export function renderBrowserAppRuntimeScript(): string {
     zoomImage.setAttribute('src',src);zoomImage.setAttribute('alt',event.target.getAttribute('alt')||'Article image');
     zoomPanel.classList.remove('hidden');document.getElementById('close-image-zoom').focus();
   }
+  async function sha256Hex(value) {
+    const digest=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(value));
+    return [...new Uint8Array(digest)].map(byte=>byte.toString(16).padStart(2,'0')).join('');
+  }
   async function loadReadingIdentity() {
     if (readingAccountHash || !session.token) return;
     if (readingIdentityPromise) return readingIdentityPromise;
     const generation=accountGeneration, token=session.token;
     const promise=(async()=>{
-      const digest=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(token));
+      const hash=await sha256Hex(token);
       if (!requestBelongsToCurrentSession(generation,token)) return;
-      readingAccountHash=[...new Uint8Array(digest)].map(byte=>byte.toString(16).padStart(2,'0')).join('');
+      readingAccountHash=hash;
       try { const data=JSON.parse(window.localStorage.getItem('pigeon.browser.reading-account.'+readingAccountHash)||'null');
         if(data && typeof data.modes==='object' && typeof data.positions==='object') readingData=data;
       } catch(_) {}
@@ -6464,8 +6461,7 @@ export function renderBrowserAppRuntimeScript(): string {
     } catch (_error) {
       if (attemptId !== activeLoginAttemptId) return false;
       if(window.PigeonOffline)try {
-        const digest=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(password));if(attemptId!==activeLoginAttemptId)return false;
-        const token=[...new Uint8Array(digest)].map(byte=>byte.toString(16).padStart(2,'0')).join('');
+        const token=await sha256Hex(password);if(attemptId!==activeLoginAttemptId)return false;
         beginAuthenticatedSession(token);const library=await openOfflineLibrary(true);if(attemptId!==activeLoginAttemptId)return false;
         if(library){offlineSession=true;cancelPendingValidation();setStoredToken(token);setLoggedIn();void restoreOrBootstrapReader();return true;}
       }catch(_){}
@@ -7120,6 +7116,10 @@ function escapeHtml(value: string): string {
 		.replace(/>/g, '&gt;');
 }
 
-function escapeScript(value: string): string {
+function escapeJsonScript(value: string): string {
 	return value.replace(/</g, '\\u003c');
+}
+
+function escapeInlineScript(value: string): string {
+	return value.replace(/<\/script/gi, '<\\/script').replace(/<!--/g, '<\\!--');
 }

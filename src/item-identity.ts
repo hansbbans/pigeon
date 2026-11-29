@@ -1,7 +1,8 @@
+import { sha256Hex } from './shared';
+
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const GOOGLE_ITEM_PREFIX = 'tag:google.com,2005:reader/item/';
 const HEX_ITEM_ID_REGEX = /^[0-9a-fA-F]{16}$/;
-const GOOGLE_ITEM_SUFFIX_REGEX = /^[0-9a-fA-F]{16}$/;
 const NUMERIC_ITEM_ID_REGEX = /^\d+$/;
 
 function parsePositiveSafeInteger(value: string, radix: 10 | 16): number | null {
@@ -10,14 +11,13 @@ function parsePositiveSafeInteger(value: string, radix: 10 | 16): number | null 
 }
 
 export function parseGoogleReaderItemRowid(itemId: string): number | null {
-	if (itemId.startsWith(GOOGLE_ITEM_PREFIX)) {
-		const suffix = itemId.slice(GOOGLE_ITEM_PREFIX.length);
-		return GOOGLE_ITEM_SUFFIX_REGEX.test(suffix) ? parsePositiveSafeInteger(suffix, 16) : null;
+	const hexCandidate = itemId.startsWith(GOOGLE_ITEM_PREFIX)
+		? itemId.slice(GOOGLE_ITEM_PREFIX.length)
+		: itemId;
+	if (HEX_ITEM_ID_REGEX.test(hexCandidate)) {
+		return parsePositiveSafeInteger(hexCandidate, 16);
 	}
-	if (HEX_ITEM_ID_REGEX.test(itemId)) {
-		return parsePositiveSafeInteger(itemId, 16);
-	}
-	if (NUMERIC_ITEM_ID_REGEX.test(itemId)) {
+	if (!itemId.startsWith(GOOGLE_ITEM_PREFIX) && NUMERIC_ITEM_ID_REGEX.test(itemId)) {
 		return parsePositiveSafeInteger(itemId, 10);
 	}
 	return null;
@@ -32,9 +32,6 @@ export async function createCanonicalItemUuid(params: {
 	id: string | null;
 	messageId?: string | null;
 	subject: string;
-	htmlContent: string;
-	textContent?: string | null;
-	fromName: string | null;
 	fromEmail: string | null;
 	receivedAt: string;
 }): Promise<string> {
@@ -42,7 +39,7 @@ export async function createCanonicalItemUuid(params: {
 		return params.id!;
 	}
 
-	// Derive a deterministic UUID from available identifiers
+	// Derive a deterministic UUID v8 from available identifiers
 	const source = [
 		params.messageId || '',
 		params.feedKey,
@@ -51,17 +48,11 @@ export async function createCanonicalItemUuid(params: {
 		params.fromEmail || '',
 	].join('\x00');
 
-	const data = new TextEncoder().encode(source);
-	const hashBuffer = await crypto.subtle.digest('SHA-256', data);
-	const bytes = new Uint8Array(hashBuffer).slice(0, 16);
-
-	// Format as UUID v8 (custom/experimental)
-	bytes[6] = (bytes[6] & 0x0f) | 0x80;
-	bytes[8] = (bytes[8] & 0x3f) | 0x80;
-
-	const hex = Array.from(bytes)
-		.map((b) => b.toString(16).padStart(2, '0'))
-		.join('');
+	const raw = (await sha256Hex(source)).slice(0, 32);
+	const variantByte = ((Number.parseInt(raw.slice(16, 18), 16) & 0x3f) | 0x80)
+		.toString(16)
+		.padStart(2, '0');
+	const hex = `${raw.slice(0, 12)}8${raw.slice(13, 16)}${variantByte}${raw.slice(18)}`;
 	return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20, 32)}`;
 }
 
