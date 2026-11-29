@@ -88,6 +88,38 @@ final class PigeonHomeTilesUITests: XCTestCase {
 		XCTAssertFalse(library.exists)
 	}
 
+	/// This library: Dense Discovery and Marginal Revolution in Design,
+	/// Stratechery alone in Technology.
+	func testDraggingAFeedTileMovesItBetweenFoldersAndOutToFeeds() throws {
+		try skipUnlessTileHome()
+		showAllFeeds()
+		let technology = tile("user/-/label/Technology")
+		XCTAssertTrue(technology.waitForExistence(timeout: 10))
+		let stratechery = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "reader-sidebar-item-feed/3")).firstMatch
+		XCTAssertTrue(stratechery.exists)
+
+		// Onto Design: Technology empties and goes; Stratechery joins Design.
+		drag(stratechery, onto: tile("user/-/label/Design"))
+		XCTAssertTrue(technology.waitForNonExistence(timeout: 10), "Technology has no feeds left")
+		let inDesign = tile("feed/3::user/-/label/Design")
+		XCTAssertTrue(inDesign.waitForExistence(timeout: 10), "Stratechery shows under Design")
+		attachScreenshot(named: "library-tiles-drag-into-folder")
+
+		// Onto Feeds, which shows under the last folder once a drag starts
+		// (always on iOS 26, which cannot observe drags): in no folder.
+		let lowestTile = ["feed/1", "feed/2", "feed/3"]
+			.map { tile("\($0)::user/-/label/Design") }
+			.max { $0.frame.maxY < $1.frame.maxY }!
+		let belowLastFolder = app.coordinate(withNormalizedOffset: .zero)
+			.withOffset(CGVector(dx: lowestTile.frame.midX, dy: lowestTile.frame.maxY + 44))
+		inDesign.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+			.press(forDuration: 0.6, thenDragTo: belowLastFolder, withVelocity: .slow, thenHoldForDuration: 0.8)
+		let unfiled = tile("feed/3")
+		XCTAssertTrue(unfiled.waitForExistence(timeout: 10), "Stratechery shows under Feeds")
+		XCTAssertFalse(inDesign.exists)
+		attachScreenshot(named: "library-tiles-drag-out-of-folder")
+	}
+
 	func testAFeedTileOpensTheFeed() throws {
 		try skipUnlessTileHome()
 		showAllFeeds()
@@ -121,6 +153,14 @@ final class PigeonHomeTilesUITests: XCTestCase {
 			app.swipeUp()
 		}
 		allFeeds.tap()
+	}
+
+	/// Long-press to lift the tile, then move slowly and hold over the target
+	/// so the drop registers.
+	private func drag(_ source: XCUIElement, onto target: XCUIElement) {
+		XCTAssertTrue(source.isHittable, "\(source) can be dragged")
+		XCTAssertTrue(target.isHittable, "\(target) can take a drop")
+		source.press(forDuration: 1.0, thenDragTo: target, withVelocity: .slow, thenHoldForDuration: 0.6)
 	}
 
 	private func tile(_ id: String) -> XCUIElement {

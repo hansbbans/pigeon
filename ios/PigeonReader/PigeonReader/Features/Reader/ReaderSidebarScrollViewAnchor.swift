@@ -5,10 +5,18 @@ import UIKit
 final class ReaderSidebarNativeScrollViewProxy {
 	private weak var scrollView: UIScrollView?
 	private var owners: Set<ObjectIdentifier> = []
+	/// Called with the list's scroll view each time a row attaches to it, and
+	/// at once when set if one already has.
+	var onAttach: ((UIScrollView) -> Void)? {
+		didSet {
+			if let scrollView { onAttach?(scrollView) }
+		}
+	}
 
 	func attach(_ scrollView: UIScrollView, owner: ObjectIdentifier) {
 		self.scrollView = scrollView
 		owners.insert(owner)
+		onAttach?(scrollView)
 	}
 
 	func detach(owner: ObjectIdentifier) {
