@@ -15,7 +15,6 @@ import {
 	createFeedOrderComparator,
 	createLoggedOutSession,
 	createSessionFromToken,
-	extractAuthToken,
 	filterItemIdsForLocalDay,
 	formatArticleListTime,
 	frontPageDeck,
@@ -34,22 +33,11 @@ import {
 } from '../src/browser-app-client';
 import { renderBrowserAppStyles } from '../src/browser-app-styles';
 
-test('extractAuthToken parses the Auth token from a ClientLogin response', () => {
-	assert.equal(
-		extractAuthToken('SID=pigeon/abc123\nLSID=null\nAuth=pigeon/abc123'),
-		'abc123',
-	);
-});
-
-test('extractAuthToken rejects malformed ClientLogin responses', () => {
-	assert.equal(extractAuthToken('SID=pigeon/abc123\nLSID=null'), null);
-	assert.equal(extractAuthToken(''), null);
-});
-
 test('createLoggedOutSession clears auth state for logout', () => {
 	assert.deepEqual(createLoggedOutSession(), {
 		status: 'logged_out',
 		token: null,
+		accountHash: null,
 	});
 });
 
@@ -724,7 +712,7 @@ test('renderBrowserAppClientScript exposes the shared auth helpers for the shell
 	const script = renderBrowserAppClientScript();
 
 	assert.match(script, /window\.__PIGEON_BROWSER_CLIENT__/);
-	assert.match(script, /extractAuthToken/);
+	assert.match(script, /createSessionFromToken/);
 	assert.match(script, new RegExp(AUTH_STORAGE_KEY.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
 	assert.match(script, new RegExp(THEME_STORAGE_KEY.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
 	assert.match(script, /normalizeBrowserTheme/);

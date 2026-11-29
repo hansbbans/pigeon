@@ -99,7 +99,7 @@ export function renderBrowserNotificationsScript(): string {
    guard(); if (busy) return; busy = true; ready = false; capabilities = null;
    try {
     supported = !!window.isSecureContext && typeof Notification !== 'undefined' && !!navigator.serviceWorker && typeof PushManager !== 'undefined';
-    key = 'pigeon.browser.push.v1.' + await checked(hash(identity.token));
+    key = 'pigeon.browser.push.v1.' + (identity.accountHash || await checked(hash(identity.token)));
     record = getRecord(); selected = new Set(record && record.feedKeys || []);
     capabilities = await api('/api/v1/browser/push/capabilities');
     if (!capabilities || typeof capabilities.enabled !== 'boolean' || capabilities.enabled && typeof capabilities.publicKey !== 'string') throw new Error('The server returned invalid notification capabilities.');

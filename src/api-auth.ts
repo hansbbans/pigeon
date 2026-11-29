@@ -1,21 +1,10 @@
-import { sha256Hex } from './shared';
+import { constantTimeEqual, sha256Hex } from './shared';
+import { isWebSessionToken, verifyWebSessionToken } from './web-session';
 
 const AUTH_PREFIX = 'GoogleLogin auth=pigeon/';
 
 export function generateApiToken(password: string): Promise<string> {
 	return sha256Hex(password);
-}
-
-/** Compares every byte regardless of where the first difference is. */
-export function constantTimeEqual(a: string, b: string): boolean {
-	const left = new TextEncoder().encode(a);
-	const right = new TextEncoder().encode(b);
-	const length = Math.max(left.length, right.length);
-	let diff = left.length ^ right.length;
-	for (let i = 0; i < length; i++) {
-		diff |= (left[i] ?? 0) ^ (right[i] ?? 0);
-	}
-	return diff === 0;
 }
 
 export async function requireApiAuth(
@@ -33,10 +22,13 @@ export async function requireApiAuth(
 	}
 
 	const token = auth.slice(AUTH_PREFIX.length);
-	const expected = await generateApiToken(password);
-	if (!constantTimeEqual(token, expected)) {
-		return new Response('Unauthorized', { status: 401 });
-	}
+	const valid = isWebSessionToken(token)
+		? await verifyWebSessionToken(token, password)
+		: constantTimeEqual(token, await generateApiToken(password));
+	return valid ? null : new Response('Unauthorized', { status: 401 });
+}
 
-	return null;
+/** The token a request authenticated with. Call only after requireApiAuth accepted it. */
+export function presentedApiToken(request: Request): string {
+	return (request.headers.get('Authorization') ?? '').slice(AUTH_PREFIX.length);
 }

@@ -15,6 +15,8 @@ export type BrowserTheme = 'light' | 'dark';
 export interface BrowserAppSession {
 	status: 'logged_out' | 'authenticated';
 	token: string | null;
+	/** Stable account identity for local data. Null for the permanent token: hash the token instead. */
+	accountHash: string | null;
 }
 
 export interface BrowserSubscription {
@@ -364,22 +366,19 @@ export function sanitizeArticleHtml(articleHtml: string | undefined): string {
 		});
 }
 
-export function extractAuthToken(responseText: string): string | null {
-	const match = responseText.match(/^Auth=pigeon\/(.+)$/m);
-	return match?.[1] ?? null;
-}
-
 export function createLoggedOutSession(): BrowserAppSession {
 	return {
 		status: 'logged_out',
 		token: null,
+		accountHash: null,
 	};
 }
 
-export function createSessionFromToken(token: string): BrowserAppSession {
+export function createSessionFromToken(token: string, accountHash: string | null = null): BrowserAppSession {
 	return {
 		status: 'authenticated',
 		token,
+		accountHash,
 	};
 }
 
@@ -1483,7 +1482,6 @@ export function createReadingMeter(idleLimitMs = 120000, maximumStepMs = 2000) {
 export function renderBrowserAppClientScript(): string {
 	return `
 function __name(target) { return target; }
-${extractAuthToken.toString()}
 ${createLoggedOutSession.toString()}
 ${createSessionFromToken.toString()}
 ${normalizeBrowserTheme.toString()}
@@ -1544,7 +1542,6 @@ window.__PIGEON_BROWSER_CLIENT__ = {
   INITIAL_ITEM_ID_LIMIT: ${INITIAL_ITEM_ID_LIMIT},
   CONTENT_CHUNK_SIZE: ${CONTENT_CHUNK_SIZE},
   PIGEON_CLIENT_ID: ${JSON.stringify(PIGEON_CLIENT_ID)},
-  extractAuthToken,
   rootAppAddress,
   ensureRootServiceWorker,
   createScriptLoader,
