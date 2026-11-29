@@ -238,6 +238,20 @@ export function createFixedDateConstructor(timestamp: number | (() => number)) {
 
 export type HarnessFetch = (input: string, init?: { method?: string; body?: FormData; headers?: Record<string, string>; signal?: AbortSignal }) => Promise<Response>;
 
+// The web app signs in through `/app/session/login`, which answers JSON. Fixtures written
+// against the GReader `ClientLogin` text answer still describe the same sign-in, so translate
+// unless a test opts into the session routes themselves (`sessionRoutes: 'native'`).
+export function withLegacyLoginFixtures(fetchImpl: HarnessFetch): HarnessFetch {
+	const translate = async (init?: Parameters<HarnessFetch>[1]) => {
+		const response = await fetchImpl('/accounts/ClientLogin', init);
+		if (!response.ok) return response;
+		const token = (await response.text()).match(/^Auth=pigeon\/(.+)$/m)?.[1];
+		return token ? Response.json({ token }) : new Response('Unexpected login answer', { status: 500 });
+	};
+	// Not async: other requests must reach the fixture in the same tick as before.
+	return (input, init) => input === '/app/session/login' ? translate(init) : fetchImpl(input, init);
+}
+
 // First visits now ask for one `stream/contents` page. Fixtures written against
 // the older ids + contents pair still describe the same server state, so when a
 // fixture does not answer `stream/contents` itself, compose the page it would
@@ -290,6 +304,7 @@ export async function createBrowserHarness(options?: {
 	narrowViewport?: boolean;
 	online?: boolean;
 	now?: number | (() => number);
+	sessionRoutes?: 'legacy' | 'native';
 	fetchImpl?: (input: string, init?: { method?: string; body?: FormData; headers?: Record<string, string>; signal?: AbortSignal }) => Promise<Response>;
 }) {
 	const documentHandlers = new Map<string, (event: Record<string, unknown>) => unknown>();
@@ -311,6 +326,7 @@ export async function createBrowserHarness(options?: {
 		['login-form', createElement('', [], 'form', registerFocus)],
 		['login-error', createElement('', [], 'div', registerFocus)],
 		['password-input', createElement('secret-password', [], 'input', registerFocus)],
+		['remember-input', Object.assign(createElement('', [], 'input', registerFocus), { checked: true })],
 		['clear-session-button', createElement('', [], 'button', registerFocus)],
 		['logout-button', createElement('', [], 'button', registerFocus)],
 		['theme-toggle-button', createElement('', [], 'button', registerFocus)],
@@ -652,7 +668,8 @@ export async function createBrowserHarness(options?: {
 		clearTimeout,
 		setInterval,
 		clearInterval,
-		fetch: withLegacyMembershipFixtures(options?.fetchImpl ?? (async () => new Response('Error=BadAuthentication', { status: 401 }))),
+		fetch: ((fetchImpl: HarnessFetch) => withLegacyMembershipFixtures(options?.sessionRoutes === 'native' ? fetchImpl : withLegacyLoginFixtures(fetchImpl)))(
+			options?.fetchImpl ?? (async () => new Response('Error=BadAuthentication', { status: 401 }))),
 	};
 
 	for(const key of ['theme','font','fontSize','lineHeight','width','margins','density','imagePolicy'])elements.set('reading-'+key,createElement('',[],key.includes('Size')?'input':'select',registerFocus));

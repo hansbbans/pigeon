@@ -4,7 +4,13 @@ All notable changes to Pigeon are documented in this file.
 
 ## Unreleased
 
+### Added
+
+- Web: a "Keep me signed in" choice on the sign-in screen, on by default. The browser stays signed in across restarts for 30 days from the last visit, through an HttpOnly cookie that page scripts cannot read. Signing out or "Clear saved session" forgets it.
+
 ### Changed
+
+- Web: the web app now signs in with a signed token that expires after 30 days, not the permanent API token. `/reader/api/0/token` returns the caller's own token, so a web token cannot be swapped for the permanent one. Reeder and the iOS app are unaffected.
 
 - Web: a browser that has never chosen a Mark read setting now marks stories read when opened, as the iOS app does. An explicit choice of Manually is kept.
 

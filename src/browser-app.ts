@@ -100,6 +100,10 @@ ${inlineScripts}
               <span class="login-field-label">Password</span>
               <input id="password-input" name="Passwd" type="password" autocomplete="current-password" />
             </label>
+            <label class="login-remember" for="remember-input">
+              <input id="remember-input" name="remember" type="checkbox" value="1" checked />
+              <span>Keep me signed in</span>
+            </label>
             <button id="login-button" type="submit">Sign in</button>
             <div id="login-error" aria-live="polite"></div>
             <p class="login-help">In Reeder Classic, use the username <strong>pigeon</strong> and this same password.</p>
@@ -446,6 +450,7 @@ export function renderBrowserAppRuntimeScript(): string {
   const loginError = document.getElementById('login-error');
   const passwordInput = document.getElementById('password-input');
   const clearSessionButton = document.getElementById('clear-session-button');
+  const rememberInput = document.getElementById('remember-input');
   const logoutButton = document.getElementById('logout-button');
   const themeToggleButton = document.getElementById('theme-toggle-button');
   const articleListModeButton = document.getElementById('article-list-mode-button');
@@ -736,16 +741,25 @@ export function renderBrowserAppRuntimeScript(): string {
   let readerFrameScrollTop = 0;
   let pendingReaderFrameScrollTop = null;
 
+  const accountStorageKey = storageKey + '.account';
+
   function getStoredToken() {
     return window.sessionStorage.getItem(storageKey);
   }
 
-  function setStoredToken(token) {
+  function getStoredAccountHash() {
+    return window.sessionStorage.getItem(accountStorageKey);
+  }
+
+  function setStoredToken(token, accountHash) {
     window.sessionStorage.setItem(storageKey, token);
+    if (accountHash) window.sessionStorage.setItem(accountStorageKey, accountHash);
+    else window.sessionStorage.removeItem(accountStorageKey);
   }
 
   function clearStoredToken() {
     window.sessionStorage.removeItem(storageKey);
+    window.sessionStorage.removeItem(accountStorageKey);
   }
 
   function getSystemTheme() {
@@ -1868,11 +1882,11 @@ export function renderBrowserAppRuntimeScript(): string {
     inFlightContentRequests.clear();
   }
 
-  function beginAuthenticatedSession(token) {
+  function beginAuthenticatedSession(token, accountHash) {
     if (session.token !== token) {
       clearAccountCache();
     }
-    session = client.createSessionFromToken(token);
+    session = client.createSessionFromToken(token, accountHash || null);
   }
 
   function startStatusRequest() {
@@ -2159,11 +2173,11 @@ export function renderBrowserAppRuntimeScript(): string {
   }
   async function openOfflineLibrary(existingOnly) {
     if(offlineLibrary)return offlineLibrary;if(offlineOpening)return offlineOpening;
-    const generation=accountGeneration,token=session.token;if(!token||!window.PigeonOffline)throw new Error('Offline storage is unavailable in this browser.');
-    const promise=(async()=>{const hash=await window.PigeonOffline.accountHash(token);if(!requestBelongsToCurrentSession(generation,token))return null;
+    const generation=accountGeneration,token=session.token,knownHash=session.accountHash;if(!token||!window.PigeonOffline)throw new Error('Offline storage is unavailable in this browser.');
+    const promise=(async()=>{const hash=knownHash||await window.PigeonOffline.accountHash(token);if(!requestBelongsToCurrentSession(generation,token))return null;
       if(existingOnly&&!await window.PigeonOffline.hasAccount(hash))return null;
       if(!requestBelongsToCurrentSession(generation,token))return null;
-      const library=await window.PigeonOffline.create({token,getSessionKey:()=>accountGeneration+':'+session.token,authenticatedJson:onlineAuthenticatedJson,
+      const library=await window.PigeonOffline.create({token,accountHash:hash,getSessionKey:()=>accountGeneration+':'+session.token,authenticatedJson:onlineAuthenticatedJson,
         onProgress:progress=>{if(requestBelongsToCurrentSession(generation,token))offlineStatus.textContent='Saving offline metadata… '+progress.changes+' changes.';},
         onError:error=>{if(requestBelongsToCurrentSession(generation,token))offlineStatus.textContent=error.message;}});
       if(!requestBelongsToCurrentSession(generation,token)){library.close();return null;}offlineLibrary=library;return library;})();
@@ -2203,7 +2217,7 @@ export function renderBrowserAppRuntimeScript(): string {
   document.getElementById('offline-free-button').addEventListener('click',async()=>{if(!offlineLibrary)return;try {await offlineLibrary.freeOlderReadUnstarred(new Date(Date.now()-30*86400000).toISOString());await updateOfflineStatus();}catch(error){offlineStatus.textContent=error.message;}});
   document.getElementById('offline-clear-button').addEventListener('click',async()=>{if(!offlineLibrary||!document.getElementById('offline-clear-confirm').checked)return;try {await offlineLibrary.clearCache();await updateOfflineStatus();}catch(error){offlineStatus.textContent=error.message;}});
   function renderOfflineBanner(){const banner=document.getElementById('offline-mode-banner');banner.classList.toggle('hidden',!isOfflineReading()&&!offlineQueuedCount);banner.textContent=(isOfflineReading()?'Offline · saved articles only. ':'')+(offlineQueuedCount?offlineQueuedCount+' changes pending sync.':'');}
-  function mountNotifications(){if(notificationPanel){void notificationPanel.refresh();return;}if(window.PigeonNotifications)notificationPanel=window.PigeonNotifications.mount({container:document.getElementById('notifications-content'),authenticatedJson:onlineAuthenticatedJson,authenticatedFetch,getSubscriptions:getFeedSubscriptions,getSessionIdentity:()=>({token:session.token,generation:accountGeneration})});}
+  function mountNotifications(){if(notificationPanel){void notificationPanel.refresh();return;}if(window.PigeonNotifications)notificationPanel=window.PigeonNotifications.mount({container:document.getElementById('notifications-content'),authenticatedJson:onlineAuthenticatedJson,authenticatedFetch,getSubscriptions:getFeedSubscriptions,getSessionIdentity:()=>({token:session.token,accountHash:session.accountHash,generation:accountGeneration})});}
   function prepareNotificationAction() {
     if(!window.location?.href||pendingNotificationAction)return;
     const params=new URL(window.location.href).searchParams;const id=params.get('article'),action=params.get('notificationAction');
@@ -4647,9 +4661,9 @@ export function renderBrowserAppRuntimeScript(): string {
   async function loadReadingIdentity() {
     if (readingAccountHash || !session.token) return;
     if (readingIdentityPromise) return readingIdentityPromise;
-    const generation=accountGeneration, token=session.token;
+    const generation=accountGeneration, token=session.token, knownHash=session.accountHash;
     const promise=(async()=>{
-      const hash=await sha256Hex(token);
+      const hash=knownHash||await sha256Hex(token);
       if (!requestBelongsToCurrentSession(generation,token)) return;
       readingAccountHash=hash;
       try { const data=JSON.parse(window.localStorage.getItem('pigeon.browser.reading-account.'+readingAccountHash)||'null');
@@ -6451,11 +6465,13 @@ export function renderBrowserAppRuntimeScript(): string {
     const attemptId = ++activeLoginAttemptId;
     const form = new FormData();
     form.set('Passwd', password);
+    form.set('remember', rememberInput.checked ? '1' : '0');
 
     let response;
     try {
-      response = await fetch('/accounts/ClientLogin', {
+      response = await fetch('/app/session/login', {
         method: 'POST',
+        headers: { 'X-Pigeon-Client': client.PIGEON_CLIENT_ID },
         body: form,
       });
     } catch (_error) {
@@ -6463,7 +6479,7 @@ export function renderBrowserAppRuntimeScript(): string {
       if(window.PigeonOffline)try {
         const token=await sha256Hex(password);if(attemptId!==activeLoginAttemptId)return false;
         beginAuthenticatedSession(token);const library=await openOfflineLibrary(true);if(attemptId!==activeLoginAttemptId)return false;
-        if(library){offlineSession=true;cancelPendingValidation();setStoredToken(token);setLoggedIn();void restoreOrBootstrapReader();return true;}
+        if(library){offlineSession=true;cancelPendingValidation();setStoredToken(token,null);setLoggedIn();void restoreOrBootstrapReader();return true;}
       }catch(_){}
       if(attemptId!==activeLoginAttemptId)return false;
       setLoggedOut('Could not reach the server.');
@@ -6476,27 +6492,61 @@ export function renderBrowserAppRuntimeScript(): string {
       return false;
     }
 
-    let text;
+    let started;
     try {
-      text = await response.text();
+      started = await readStartedSession(response);
     } catch (_error) {
       if (attemptId !== activeLoginAttemptId) return false;
       setLoggedOut('Could not reach the server.');
       return false;
     }
     if (attemptId !== activeLoginAttemptId) return false;
-    const token = client.extractAuthToken(text);
-    if (!token) {
+    if (!started) {
       setLoggedOut('Could not start a session.');
       return false;
     }
 
-    beginAuthenticatedSession(token);
+    startSession(started);
+    return true;
+  }
+
+  // /app/session/login and /app/session/restore answer { token, accountHash, expiresAt }.
+  async function readStartedSession(response) {
+    const body = await response.json().catch(() => null);
+    if (!body || typeof body.token !== 'string' || !body.token) return null;
+    return { token: body.token, accountHash: typeof body.accountHash === 'string' && body.accountHash ? body.accountHash : null };
+  }
+
+  function startSession(started) {
+    beginAuthenticatedSession(started.token, started.accountHash);
     cancelPendingValidation();
-    setStoredToken(token);
+    setStoredToken(started.token, started.accountHash);
     setLoggedIn();
     void restoreOrBootstrapReader();
-    return true;
+  }
+
+  // "Keep me signed in" left an HttpOnly cookie that only the session routes can read. Trade it
+  // for a token; with no cookie, an expired one or no network, the login screen simply stays.
+  // A sign-in attempt (or any sign-out) moves activeLoginAttemptId on, so a late answer is dropped.
+  async function restoreRememberedSession() {
+    const attemptId = activeLoginAttemptId;
+    let started = null;
+    try {
+      const response = await fetch('/app/session/restore', { method: 'POST', headers: { 'X-Pigeon-Client': client.PIGEON_CLIENT_ID } });
+      if (response.ok) started = await readStartedSession(response);
+    } catch (_error) {
+      started = null;
+    }
+    if (attemptId !== activeLoginAttemptId || !started) return;
+    startSession(started);
+  }
+
+  function forgetRememberedSession() {
+    try {
+      void fetch('/app/session/logout', { method: 'POST', keepalive: true, headers: { 'X-Pigeon-Client': client.PIGEON_CLIENT_ID } }).catch(() => {});
+    } catch (_error) {
+      // The cookie expires on its own; signing out here must not depend on the network.
+    }
   }
 
   loginForm.addEventListener('submit', async (event) => {
@@ -6508,10 +6558,12 @@ export function renderBrowserAppRuntimeScript(): string {
   });
 
   logoutButton.addEventListener('click', () => {
+    forgetRememberedSession();
     setLoggedOut('');
   });
 
   clearSessionButton.addEventListener('click', () => {
+    forgetRememberedSession();
     setLoggedOut('Saved session cleared. Sign in again.');
     passwordInput.focus();
   });
@@ -7062,7 +7114,7 @@ export function renderBrowserAppRuntimeScript(): string {
 
   const existingToken = getStoredToken();
   if (existingToken) {
-    beginAuthenticatedSession(existingToken);
+    beginAuthenticatedSession(existingToken, getStoredAccountHash());
     const validationId = startValidation();
     validateToken(existingToken).then((isValid) => {
       if (!isActiveValidation(validationId)) {
@@ -7074,6 +7126,7 @@ export function renderBrowserAppRuntimeScript(): string {
         void restoreOrBootstrapReader();
       } else if (loginError.textContent === '') {
         setLoggedOut('');
+        void restoreRememberedSession();
       }
     }).catch(async () => {
       if (!isActiveValidation(validationId)) {
@@ -7087,6 +7140,7 @@ export function renderBrowserAppRuntimeScript(): string {
     });
   } else {
     setLoggedOut('');
+    void restoreRememberedSession();
   }
 })();
 `.trim();

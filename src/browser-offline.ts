@@ -2,7 +2,7 @@ import { createFeedOrderComparator } from './browser-app-client';
 
 /**
  * Browser-owned IndexedDB library, emitted separately so the UI can opt in.
- * Adapter: create({ token, getSessionKey, authenticatedJson(path, init), onProgress?, onError?, storageFactory? }).
+ * Adapter: create({ token, accountHash?, getSessionKey, authenticatedJson(path, init), onProgress?, onError?, storageFactory? }).
  * getSessionKey MUST change on logout/account switch, including switch-away-and-back.
  * JSON adapter uses the current auth header. Token is hashed, never persisted.
  * confirmState(readerId,kind,value) records ONLY a confirmed server acknowledgement;
@@ -115,7 +115,7 @@ export function renderBrowserOfflineScript(): string {
    var result = queue.then(async function () { guard(); var value = await work(); guard(); return value; }).catch(function (error) { throw report(error); });
    queue = result.catch(function () {}); return result;
   }
-  guard(); var hash = await accountHash(adapter.token); guard();
+  guard(); var hash = adapter.accountHash || await accountHash(adapter.token); guard();
   try {
    storage = await (adapter.storageFactory || openDatabase)(hash, guard); guard();
    await write([put('meta', 'enabled', true)]);
