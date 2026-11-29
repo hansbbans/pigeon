@@ -769,3 +769,18 @@ test('the empty Read It Later list says why it is empty', async (t) => {
 	await waitForBrowserCondition(() => status(noArchive.harness) === 'Nothing archived yet.', 200);
 	noArchive.harness.elements.get('logout-button')!.dispatch('click');
 });
+
+test('saving a link from an article credits that article like following the link does', async (t) => {
+	const { database, harness } = await createStatefulArticleBrowser({ now: NOW, seed: seedSaved });
+	t.after(() => database.close());
+	const outboundLinks = () => (database.prepare(
+		`SELECT i.subject, e.destination_host FROM engagement_events e JOIN items i ON i.id = e.item_id
+		  WHERE e.event_type = 'outbound_link'`,
+	).all() as any[]).map((row) => ({ ...row }));
+
+	assert.equal(rightClickLink(harness, 'https://Essays.Example.com/great-work'), true);
+	harness.elements.get('link-save-button')!.dispatch('click');
+	await waitForBrowserCondition(() => harness.elements.get('app-toast')!.textContent === 'Saved to Read It Later', 200);
+	await waitForBrowserCondition(() => outboundLinks().length > 0, 200);
+	assert.deepEqual(outboundLinks(), [{ subject: 'Story 3', destination_host: 'essays.example.com' }]);
+});

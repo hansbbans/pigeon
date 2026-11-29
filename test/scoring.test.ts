@@ -90,3 +90,10 @@ test('active-reading score uses duration rather than heartbeat count', () => {
 
 	assert.deepEqual(repeated, single);
 });
+
+test('a read is not a positive signal for its source or itself: skipping a sender must not favour it', () => {
+	// Received now: 15 + 35 freshness = exactly 50, so even +0.5 would round up to 51.
+	const input = { receivedAt: NOW, now: NOW, isStarred: false, sampleCount: 0, feedSignals: {}, itemSignals: {} };
+	assert.equal(scoreRecommendation(input).score, 50);
+	assert.equal(scoreRecommendation({ ...input, feedSignals: { read: 1 }, itemSignals: { read: 1 } }).score, 50);
+});

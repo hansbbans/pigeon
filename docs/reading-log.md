@@ -46,6 +46,13 @@ minutes away. A card seen in two sessions is two impressions.
   keeps the two Pigeon apps apart as `pigeon_web` and `pigeon_ios`;
   `engagement_events` can only say `pigeon` for both.
 
+The ranker infers a skip from these rules: a read from a Pigeon app from
+2026-11-17 on, alone at its moment (bulk actions stamp one time), with no
+open, star, link, "more like this", "not interested" or unread, and under ten
+seconds of reading. Skips lower the headline's topics (`skip` in
+`src/topic-matching.ts`); saving a link from inside an article on the web also
+logs an `outbound_link` for that article.
+
 The web app sent no open, reading-time, scroll or link events before this. The
 live ranker reads `engagement_events`, so reading on the web now counts toward
 recommendations the same way reading on iOS does.

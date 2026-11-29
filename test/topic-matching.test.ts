@@ -172,3 +172,45 @@ test('extractTopicFeatures drops stop words that end in s and keeps series intac
 	assert.ok(features.includes('series'), features.join(', '));
 	assert.ok(!features.some((feature) => feature.includes('sery')), features.join(', '));
 });
+
+function skip(index: number, title: string, text: string | null = null) {
+	return { itemId: `skipped-${index}`, eventType: 'skip', occurredAt: NOW, title, text };
+}
+
+test('a skipped headline lowers its topics, from the headline only', () => {
+	const profile = buildTopicProfile([skip(0, 'Crypto exchange fees rise', 'Gardening tips for the weekend.')], NOW);
+	const crypto = scoreTopics({ title: 'Crypto markets wobble', text: null }, [], profile);
+	assert.ok(crypto.learnedNegativeMatches.includes('crypto'), crypto.learnedNegativeMatches.join(', '));
+	assert.ok(crypto.learnedBoost < 0);
+	const gardening = scoreTopics({ title: 'Gardening in small spaces', text: null }, [], profile);
+	assert.equal(gardening.learnedBoost, 0, 'the body of a skipped article was never seen, so it teaches nothing');
+});
+
+test('a run of skips is bounded and never outweighs a star on the same topic', () => {
+	const skips = Array.from({ length: 200 }, (_, index) => skip(index, `Crypto update ${index}`));
+	const skipsOnly = scoreTopics({ title: 'Crypto', text: null }, [], buildTopicProfile(skips, NOW));
+	assert.ok(skipsOnly.learnedBoost < 0);
+	assert.ok(skipsOnly.learnedBoost >= -3, `skips alone cap at -3 per topic, got ${skipsOnly.learnedBoost}`);
+
+	const star = { itemId: 'starred-crypto', eventType: 'star', occurredAt: NOW,
+		title: 'Crypto regulation explained in depth for newcomers', text: 'A long explainer about rules, exchanges and custody.' };
+	const withStar = scoreTopics({ title: 'Crypto', text: null }, [], buildTopicProfile([...skips, star], NOW));
+	assert.ok(withStar.learnedBoost > 0, `one star beats 200 skips, got ${withStar.learnedBoost}`);
+	assert.ok(withStar.learnedMatches.includes('crypto'));
+});
+
+test('a saved link raises the topics of what was saved, as strongly as a star', () => {
+	const saved = { itemId: 'saved-1', eventType: 'save', occurredAt: NOW,
+		title: 'How sourdough fermentation works', text: 'Wild yeast and bacteria in a starter.' };
+	const starred = { ...saved, itemId: 'starred-1', eventType: 'star' };
+	const savedScore = scoreTopics({ title: 'Sourdough for beginners', text: null }, [], buildTopicProfile([saved], NOW));
+	const starredScore = scoreTopics({ title: 'Sourdough for beginners', text: null }, [], buildTopicProfile([starred], NOW));
+	assert.ok(savedScore.learnedMatches.includes('sourdough'));
+	assert.equal(savedScore.learnedBoost, starredScore.learnedBoost);
+});
+
+test('a plain read is not a topic signal', () => {
+	const profile = buildTopicProfile([{ itemId: 'read-1', eventType: 'read', occurredAt: NOW,
+		title: 'Sourdough for beginners', text: null }], NOW);
+	assert.equal(profile.entries.size, 0);
+});

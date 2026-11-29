@@ -45,7 +45,7 @@ const SIGNAL_WEIGHTS: Record<ScoringEventType, number> = {
 	unstar: -2,
 	more_like_this: 14,
 	not_interested: -36,
-	read: 0.5,
+	read: 0,
 	unread: 0,
 	bulk_mark_all_read: 0,
 };

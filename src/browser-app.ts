@@ -4105,7 +4105,9 @@ export function renderBrowserAppRuntimeScript(): string {
     const target = linkContextTarget;
     closeLinkContextMenu(true);
     if (!target || target.generation !== accountGeneration) return;
-    if (action === 'save') void saveLink(target.url, target.title);
+    // The link menu only opens on links inside the article: saving one credits
+    // the article the same way following the link does.
+    if (action === 'save') { noteOutboundLink(target.url); void saveLink(target.url, target.title); }
     else if (action === 'open') { noteOutboundLink(target.url); openInNewTab(target.url); }
     else void copyLinkWithToast(target.url);
   }

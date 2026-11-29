@@ -11,6 +11,8 @@ All notable changes to Pigeon are documented in this file.
 
 ### Changed
 
+- For You: a story you pass over on its headline (marked read in a Pigeon app with no open, star, link or ten seconds of reading) now lowers its headline's topics a little, instead of giving its source a small boost. Bulk actions, Reeder and Read It Later archiving never count. A star on a topic always outweighs any number of skips.
+- For You: every saved link teaches its topics as strongly as a star, and saving a link from inside a story on the web credits that story like following the link does.
 - Web: the web app now signs in with a signed token that expires after 30 days, not the permanent API token. `/reader/api/0/token` returns the caller's own token, so a web token cannot be swapped for the permanent one. Reeder and the iOS app are unaffected.
 
 - Web: a browser that has never chosen a Mark read setting now marks stories read when opened, as the iOS app does. An explicit choice of Manually is kept.
