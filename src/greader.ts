@@ -5,7 +5,7 @@ import type { Env } from './types';
 import { subscribeToFeed } from './subscribe';
 import { createRenderedContent } from './rendered-content';
 import { isPaywalledHtml } from './paywall';
-import { constantTimeEqual, generateApiToken, presentedApiToken, requireApiAuth } from './api-auth';
+import { generateApiToken, presentedApiToken, requireApiAuth } from './api-auth';
 import {
 	buildStateTransitionEventStatements,
 	classifyClientFamily,
@@ -13,7 +13,7 @@ import {
 } from './engagement';
 import { ensureDatabaseSchema } from './migrations';
 import { googleReaderItemId, parseGoogleReaderItemRowid } from './item-identity';
-import { batchJsonArrayByBytes, chunkValues, errorMessage } from './shared';
+import { batchJsonArrayByBytes, chunkValues, constantTimeEqual, errorMessage } from './shared';
 
 // --- ID conversion utilities ---
 

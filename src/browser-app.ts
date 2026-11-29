@@ -1920,7 +1920,7 @@ export function renderBrowserAppRuntimeScript(): string {
     });
 
     if (response.status === 401 && requestBelongsToCurrentSession(requestGeneration, requestToken)) {
-      setLoggedOut('Session expired.');
+      expireSession();
       throw new Error('Unauthorized');
     }
 
@@ -6537,8 +6537,19 @@ export function renderBrowserAppRuntimeScript(): string {
     } catch (_error) {
       started = null;
     }
-    if (attemptId !== activeLoginAttemptId || !started) return;
+    if (attemptId !== activeLoginAttemptId || !started) return false;
     startSession(started);
+    return true;
+  }
+
+  // A token can expire while the page stays open (another tab may have rolled the cookie since).
+  // Try the cookie once a minute at most, so a server that keeps refusing cannot loop.
+  let lastSessionRenewalAt = -Infinity;
+  function expireSession() {
+    setLoggedOut('Session expired.');
+    if (Date.now() - lastSessionRenewalAt < 60000) return;
+    lastSessionRenewalAt = Date.now();
+    void restoreRememberedSession();
   }
 
   function forgetRememberedSession() {
@@ -7113,7 +7124,12 @@ export function renderBrowserAppRuntimeScript(): string {
   updateColumnResizerState();
 
   const existingToken = getStoredToken();
-  if (existingToken) {
+  if (!existingToken) setLoggedOut('');
+  void (async () => {
+    // A remembered browser trades its cookie for a fresh token on every load, even with a token
+    // stored in the tab: that is what rolls the 30 days forward for a device in daily use.
+    const attemptId = activeLoginAttemptId;
+    if (await restoreRememberedSession() || attemptId !== activeLoginAttemptId || !existingToken) return;
     beginAuthenticatedSession(existingToken, getStoredAccountHash());
     const validationId = startValidation();
     validateToken(existingToken).then((isValid) => {
@@ -7126,7 +7142,6 @@ export function renderBrowserAppRuntimeScript(): string {
         void restoreOrBootstrapReader();
       } else if (loginError.textContent === '') {
         setLoggedOut('');
-        void restoreRememberedSession();
       }
     }).catch(async () => {
       if (!isActiveValidation(validationId)) {
@@ -7138,10 +7153,7 @@ export function renderBrowserAppRuntimeScript(): string {
       }catch(_){}
       if(isActiveValidation(validationId))setLoggedOut('Could not restore session.', true);
     });
-  } else {
-    setLoggedOut('');
-    void restoreRememberedSession();
-  }
+  })();
 })();
 `.trim();
 }

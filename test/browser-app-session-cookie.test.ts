@@ -58,16 +58,40 @@ test('without a remembered cookie the login screen stays, with no error', async 
 	}
 });
 
-test('an expired tab token falls back to the remembered cookie', async () => {
+test('a reload trades the stored token for a fresh one from the cookie, rolling the 30 days', async () => {
+	const { calls, fetchImpl } = recorder(({ input }) => input === '/app/session/restore' ? sessionBody('ws1.rolled') : null);
+	const { elements, storage } = await createBrowserHarness({ sessionRoutes: 'native', storedToken: 'ws1.older', fetchImpl });
+	await waitForBrowserCondition(() => isSignedIn(elements));
+	await flushBrowserTasks();
+	assert.equal(calls[0].input, '/app/session/restore');
+	assert.equal(calls.some((call) => call.input === '/app/session'), false);
+	assert.equal(storage.get(AUTH_STORAGE_KEY), 'ws1.rolled');
+	assert.ok(calls.filter((call) => call.input.startsWith('/reader/')).every((call) => call.auth === 'GoogleLogin auth=pigeon/ws1.rolled'));
+});
+
+test('without a cookie a reload checks and keeps the stored token', async () => {
 	const { calls, fetchImpl } = recorder(({ input }) => {
-		if (input === '/app/session') return new Response('Unauthorized', { status: 401 });
-		if (input === '/app/session/restore') return sessionBody('ws1.fresh');
+		if (input === '/app/session/restore') return new Response('Unauthorized', { status: 401 });
+		if (input === '/app/session') return new Response(null, { status: 204 });
 		return null;
 	});
-	const { elements, storage } = await createBrowserHarness({ sessionRoutes: 'native', storedToken: 'ws1.expired', fetchImpl });
+	const { elements, storage } = await createBrowserHarness({ sessionRoutes: 'native', storedToken: 'ws1.tab', fetchImpl });
 	await waitForBrowserCondition(() => isSignedIn(elements));
-	assert.deepEqual(calls.slice(0, 2).map((call) => `${call.method} ${call.input}`), ['GET /app/session', 'POST /app/session/restore']);
-	assert.equal(storage.get(AUTH_STORAGE_KEY), 'ws1.fresh');
+	assert.deepEqual(calls.slice(0, 2).map((call) => `${call.method} ${call.input}`), ['POST /app/session/restore', 'GET /app/session']);
+	assert.equal(storage.get(AUTH_STORAGE_KEY), 'ws1.tab');
+});
+
+test('a token that expires mid-session is renewed from the cookie', async () => {
+	let restores = 0;
+	const { fetchImpl } = recorder(({ input, auth }) => {
+		if (input === '/app/session/restore') return sessionBody(++restores === 1 ? 'ws1.first' : 'ws1.second');
+		if (input === '/reader/api/0/subscription/list' && auth?.endsWith('ws1.first')) return new Response('Unauthorized', { status: 401 });
+		return null;
+	});
+	const { elements, storage } = await createBrowserHarness({ sessionRoutes: 'native', fetchImpl });
+	await waitForBrowserCondition(() => storage.get(AUTH_STORAGE_KEY) === 'ws1.second' && isSignedIn(elements));
+	assert.equal(restores, 2);
+	assert.equal(elements.get('login-error')!.textContent, '');
 });
 
 test('sign-in sends the "keep me signed in" choice and keeps the account hash', async () => {
@@ -145,15 +169,21 @@ test('sign-out and "Clear saved session" forget the remembered cookie', async ()
 	}
 });
 
-test('a "session expired" sign-out keeps the cookie so the next visit can restore', async () => {
+test('a "session expired" sign-out keeps the cookie and tries it only once', async () => {
 	const { calls, fetchImpl } = recorder(({ input }) => {
 		if (input === '/app/session/restore') return sessionBody('ws1.restored');
 		if (input === '/reader/api/0/subscription/list') return new Response('Unauthorized', { status: 401 });
 		return null;
 	});
 	const { elements } = await createBrowserHarness({ sessionRoutes: 'native', fetchImpl });
+	await waitForBrowserCondition(() => elements.get('login-error')!.textContent === 'Session expired.' && calls.filter((call) => call.input === '/app/session/restore').length === 2);
+	await flushBrowserTasks();
 	await waitForBrowserCondition(() => elements.get('login-error')!.textContent === 'Session expired.');
+	await flushBrowserTasks();
+	// Startup, then one renewal after the first 401; a server that keeps refusing must not loop.
+	assert.equal(calls.filter((call) => call.input === '/app/session/restore').length, 2);
 	assert.equal(calls.some((call) => call.input === '/app/session/logout'), false);
+	assert.equal(isSignedIn(elements), false);
 });
 
 test('local data is keyed by the server account hash, not the rotating session token', async () => {

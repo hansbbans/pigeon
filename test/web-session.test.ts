@@ -21,8 +21,10 @@ function cookieFrom(response: Response): string | null {
 	return header?.match(new RegExp(`^${WEB_SESSION_COOKIE}=([^;]*)`))?.[1] ?? null;
 }
 
+const CLIENT = { 'X-Pigeon-Client': 'pigeon-web/1' };
+
 function withCookie(path: string, value: string, method = 'POST'): Request {
-	return new Request(`${BASE_URL}${path}`, { method, headers: { Cookie: `other=1; ${WEB_SESSION_COOKIE}=${value}` } });
+	return new Request(`${BASE_URL}${path}`, { method, headers: { ...CLIENT, Cookie: `other=1; ${WEB_SESSION_COOKIE}=${value}` } });
 }
 
 function apiRequest(token: string): Request {
@@ -74,7 +76,8 @@ test('web sign-in returns an expiring token and the stable account hash', async 
 	// reading positions and notification settings carry over.
 	assert.equal(body.accountHash, await generateApiToken(await generateApiToken(PASSWORD)));
 	assert.equal(new Date(body.expiresAt).toISOString(), body.expiresAt);
-	assert.equal(response.headers.get('Set-Cookie'), null, 'no cookie without "keep me signed in"');
+	// Without "keep me signed in", a cookie left by an earlier remembered sign-in is cleared.
+	assert.match(response.headers.get('Set-Cookie') ?? '', new RegExp(`^${WEB_SESSION_COOKIE}=;.*Max-Age=0`));
 });
 
 test('"keep me signed in" sets an HttpOnly cookie scoped to the session routes', async () => {
@@ -122,10 +125,20 @@ test('restore refuses expired, forged, missing or permanent-token cookies and cl
 		assert.equal(response.status, 401, value);
 		assert.match(response.headers.get('Set-Cookie') ?? '', new RegExp(`^${WEB_SESSION_COOKIE}=;.*Max-Age=0`));
 	}
-	const none = await app.fetch(new Request(`${BASE_URL}/app/session/restore`, { method: 'POST' }), env);
+	const none = await app.fetch(new Request(`${BASE_URL}/app/session/restore`, { method: 'POST', headers: CLIENT }), env);
 	assert.equal(none.status, 401);
-	const other = await app.fetch(new Request(`${BASE_URL}/app/session/restore`, { method: 'POST', headers: { Cookie: 'other=1' } }), env);
+	const other = await app.fetch(new Request(`${BASE_URL}/app/session/restore`, { method: 'POST', headers: { ...CLIENT, Cookie: 'other=1' } }), env);
 	assert.equal(other.status, 401);
+});
+
+test('restore and sign-out refuse requests without the web client header', async () => {
+	// A cross-site form can send neither a custom header nor (SameSite=Strict) the cookie.
+	const token = await issueWebSessionToken(PASSWORD);
+	for (const path of ['/app/session/restore', '/app/session/logout']) {
+		const response = await app.fetch(new Request(`${BASE_URL}${path}`, { method: 'POST', headers: { Cookie: `${WEB_SESSION_COOKIE}=${token}` } }), env);
+		assert.equal(response.status, 403, path);
+		assert.equal(response.headers.get('Set-Cookie'), null, path);
+	}
 });
 
 test('sign-out clears the cookie', async () => {

@@ -35,7 +35,7 @@ test('runtime script shows a user-facing error when login request fails', async 
 	assert.equal(elements.get('login-error')?.textContent, 'Could not reach the server.');
 });
 
-test('runtime script validates a stored token, then tries the remembered cookie, before restoring the logged-in shell', async () => {
+test('runtime script tries the remembered cookie, then validates a stored token, before restoring the logged-in shell', async () => {
 	const fetchCalls: string[] = [];
 	const { elements, storage } = await createBrowserHarness({
 		storedToken: 'stale-token',
@@ -45,7 +45,7 @@ test('runtime script validates a stored token, then tries the remembered cookie,
 		},
 	});
 
-	assert.deepEqual(fetchCalls, ['GET /app/session', 'POST /app/session/restore']);
+	assert.deepEqual(fetchCalls, ['POST /app/session/restore', 'GET /app/session']);
 	assert.equal(storage.has(AUTH_STORAGE_KEY), false);
 	assert.equal(elements.get('login-screen')?.classList.contains('hidden'), false);
 	assert.equal(elements.get('reader-shell')?.classList.contains('hidden'), true);

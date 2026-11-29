@@ -1,8 +1,6 @@
 import { constantTimeEqual, sha256Hex } from './shared';
 import { isWebSessionToken, verifyWebSessionToken } from './web-session';
 
-export { constantTimeEqual };
-
 const AUTH_PREFIX = 'GoogleLogin auth=pigeon/';
 
 export function generateApiToken(password: string): Promise<string> {

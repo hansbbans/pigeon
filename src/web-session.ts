@@ -22,10 +22,14 @@ export function isWebSessionToken(token: string): boolean {
 }
 
 export async function issueWebSessionToken(password: string, now = Date.now()): Promise<string> {
+	return (await createWebSession(password, now)).token;
+}
+
+async function createWebSession(password: string, now: number): Promise<{ token: string; expiresAt: string }> {
 	const expiry = Math.floor(now / 1000) + WEB_SESSION_TTL_SECONDS;
 	const nonce = base64Url(crypto.getRandomValues(new Uint8Array(16)));
 	const payload = `${TOKEN_VERSION}.${expiry}.${nonce}`;
-	return `${payload}.${await sign(password, payload)}`;
+	return { token: `${payload}.${await sign(password, payload)}`, expiresAt: new Date(expiry * 1000).toISOString() };
 }
 
 export async function verifyWebSessionToken(token: string, password: string, now = Date.now()): Promise<boolean> {
@@ -45,6 +49,9 @@ async function webAccountHash(password: string): Promise<string> {
 export async function handleWebSessionRequest(request: Request, env: { API_PASSWORD: string }, path: string): Promise<Response> {
 	if (request.method !== 'POST') return methodError('POST');
 	if (path === '/app/session/login') return login(request, env.API_PASSWORD);
+	// Only the web app's own scripts may restore or forget a session: a cross-site form cannot set
+	// a custom header, so it can neither sign the browser out nor probe the cookie.
+	if (!request.headers.get('X-Pigeon-Client')) return new Response('Forbidden', { status: 403, headers: noStore() });
 	if (path === '/app/session/restore') return restore(request, env.API_PASSWORD);
 	if (path === '/app/session/logout') return new Response(null, { status: 204, headers: noStore(clearCookie()) });
 	return new Response('Not found', { status: 404 });
@@ -75,11 +82,10 @@ async function restore(request: Request, password: string): Promise<Response> {
 }
 
 async function sessionResponse(password: string, remember: boolean): Promise<Response> {
-	const now = Date.now();
-	const token = await issueWebSessionToken(password, now);
-	const expiresAt = new Date(Number(token.split('.')[1]) * 1000).toISOString();
+	const { token, expiresAt } = await createWebSession(password, Date.now());
 	const body = { token, accountHash: await webAccountHash(password), expiresAt };
-	return Response.json(body, { headers: noStore(remember ? sessionCookie(token) : undefined) });
+	// Signing in without "keep me signed in" also drops a cookie an earlier sign-in left.
+	return Response.json(body, { headers: noStore(remember ? sessionCookie(token) : clearCookie()) });
 }
 
 function noStore(cookie?: string): Headers {
@@ -105,8 +111,14 @@ function readCookie(header: string | null, name: string): string | null {
 	return null;
 }
 
+// Every web API request verifies a token: import the key once per isolate and password.
+let signingKey: { password: string; key: Promise<CryptoKey> } | null = null;
+
 async function sign(password: string, payload: string): Promise<string> {
-	const key = await crypto.subtle.importKey('raw', textEncoder.encode(password), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+	if (signingKey?.password !== password) {
+		signingKey = { password, key: crypto.subtle.importKey('raw', textEncoder.encode(password), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']) };
+	}
+	const key = await signingKey.key;
 	const signature = await crypto.subtle.sign('HMAC', key, textEncoder.encode(`${SIGNING_CONTEXT}:${payload}`));
 	return base64Url(new Uint8Array(signature));
 }
