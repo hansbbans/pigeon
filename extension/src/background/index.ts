@@ -10,6 +10,7 @@ import type { PageExtraction } from '../core/payload';
 import { ensureRetryScheduled, RETRY_ALARM, runRetry, type AlarmsApi } from '../core/retry';
 import { loadSettings } from '../core/session';
 import { flushQueue, guardSave, isSending, saveLink, savePage, type SaveDeps, type SaveOutcome } from '../core/save';
+import { SAVING_TOAST, toastFor, type ToastMessage } from '../core/toast';
 
 const MENU_SAVE_PAGE = 'pigeon-save-page';
 const MENU_SAVE_LINK = 'pigeon-save-link';
@@ -98,8 +99,37 @@ function saveTab(tab: Tabs.Tab): Promise<void> {
 
 /** Shows progress, runs the save, and always ends in a visible state, even if something throws. */
 async function runSave(tabId: number | undefined, save: () => Promise<SaveOutcome>): Promise<void> {
+	showToast(tabId, SAVING_TOAST);
 	await badge.showOnTab(tabId, '…', DEFAULT_COLOR, 'Saving to Pigeon…').catch(() => undefined);
-	report(tabId, await keepAlive(guardSave(save)));
+	const outcome = await keepAlive(guardSave(save));
+	showToast(tabId, toastFor(outcome));
+	report(tabId, outcome);
+}
+
+/** Per tab, the last card sent: each waits for the one before, so "Saving…" can't land after the result. */
+const toastQueues = new Map<number, Promise<void>>();
+
+/**
+ * Shows the card in the tab, under the activeTab grant the click, shortcut or
+ * menu gave. Pages that refuse scripts (the Web Store, chrome:// pages, the
+ * PDF viewer) keep only the badge.
+ */
+function showToast(tabId: number | undefined, message: ToastMessage): void {
+	if (tabId === undefined) return;
+	const shown = (toastQueues.get(tabId) ?? Promise.resolve()).then(async () => {
+		await browser.scripting.executeScript({ target: { tabId }, files: ['toast.js'] });
+		await browser.scripting.executeScript({
+			target: { tabId },
+			func: (shownMessage: ToastMessage) => (globalThis as { __pigeonShowToast?: (message: ToastMessage) => void }).__pigeonShowToast?.(shownMessage),
+			args: [message],
+		});
+	}).catch((error: unknown) => {
+		console.info('[Pigeon] Could not show the card in the page:', error instanceof Error ? error.message : String(error));
+	});
+	toastQueues.set(tabId, shown);
+	void shown.then(() => {
+		if (toastQueues.get(tabId) === shown) toastQueues.delete(tabId);
+	});
 }
 
 /** Injects the bundled Defuddle script into the tab (activeTab grant) and runs it. */

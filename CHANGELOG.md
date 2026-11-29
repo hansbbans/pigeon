@@ -4,6 +4,10 @@ All notable changes to Pigeon are documented in this file.
 
 ## Unreleased
 
+### Added
+
+- Browser extension: a card in the top-right corner of the page says how each save went (Saving to Pigeon…, then Saved, Link saved, Not sent yet, Sign in, or Couldn't save with the reason), so a save is confirmed even where the toolbar icon is hidden, as in Ardia.
+
 ### Changed
 
 - Web: a browser that has never chosen a Mark read setting now marks stories read when opened, as the iOS app does. An explicit choice of Manually is kept.

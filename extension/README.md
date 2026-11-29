@@ -5,6 +5,7 @@ Saves pages and links to Pigeon's **Read It Later** from Chrome, Dia and Vivaldi
 - **Toolbar button** or **Alt+Shift+S**: saves the current page. Defuddle runs on a copy of the page as the tab shows it, so logged-in and paywalled pages you can see are saved as clean text with their images. The badge shows ✓ when it's saved.
 - **Right-click a page > Save page to Pigeon**: the same.
 - **Right-click a link > Save link to Pigeon**: saves the link only. Pigeon marks it pending, and the iOS or web app extracts it later.
+- **A card in the page** says how each save went: *Saving to Pigeon…*, then *Saved to Pigeon*, *Link saved. Pigeon will fetch the article.*, *Not sent yet. Pigeon will retry*, *Sign in to Pigeon*, or *Couldn't save* with the reason. It sits top right, fades after 3 seconds (6 for problems), and goes away on a click. It lives in a shadow root styled through CSSOM, so the page's CSS and Content Security Policy can't change or block it. Browser pages that refuse extension scripts (`chrome://`, the Web Store, the PDF viewer) show only the badge. Useful where the toolbar icon is hidden, as in Ardia or Arc.
 - **YouTube watch pages** are saved as videos: title, channel, thumbnail and duration, without article text and without fetching the transcript.
 
 If the extraction fails (a restricted page, a page with no article, a timeout), the bare link is saved instead. Every save is written to the extension's storage before it is sent and removed once Pigeon answers. So if Pigeon can't be reached, the sign-in has expired, or the browser stops the extension mid-request, the save waits and is sent later. It goes out after the next successful save, after signing in, on browser start, or on a timer (`chrome.alarms`) that backs off from 1 to 30 minutes while Pigeon stays unreachable. A save that keeps timing out or getting a server error with its full article is cut to its bare link after two tries, and a stuck save never holds back the ones behind it. A later bare-link save of the same URL keeps a queued extraction. The badge shows how many saves are waiting.
@@ -49,7 +50,7 @@ Defuddle gets a copy of the page (`document.cloneNode`), so the page you are rea
 
 - `src/core/`: browser-free logic (address handling, ClientLogin, the save request and its size rules, the retry queue and its alarm, the save flow, sign-in, the badge). Tested with `node --test` against a mocked API.
 - Shared with the Worker and bundled straight from `../src`: YouTube video ids and durations (`src/youtube.ts`) and UTF-8 truncation (`src/content-size.ts`).
-- `src/page/`: the extraction that runs in the tab (`extract.ts`, tested under jsdom with the real Defuddle) and its bundle entry (`inject.ts`, built to `extract.js`).
+- `src/page/`: the extraction that runs in the tab (`extract.ts`, tested under jsdom with the real Defuddle) and its bundle entry (`inject.ts`, built to `extract.js`); the save card (`toast.ts`, entry `toast-inject.ts`, built to `toast.js`). What the card says for each outcome is `src/core/toast.ts`.
 - `src/background/`: the service worker that connects browser events to `src/core`.
 - `src/options/` and `static/`: the settings page and icons.
 - `src/browser-api.ts`: the only import of the WebExtension API, through `webextension-polyfill`.
