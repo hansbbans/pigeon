@@ -89,13 +89,10 @@ export async function boundedBytes(
 		cancelBody(source);
 		throw new Error('Request deadline exceeded');
 	}
-	const contentLength = source.headers.get('Content-Length');
-	if (contentLength !== null) {
-		const declared = Number(contentLength);
-		if (!Number.isFinite(declared) || declared < 0 || declared > limit) {
-			cancelBody(source);
-			throw new PayloadTooLarge();
-		}
+	const declared = Number(source.headers.get('Content-Length'));
+	if (Number.isFinite(declared) && declared > limit) {
+		cancelBody(source);
+		throw new PayloadTooLarge();
 	}
 	if (!source.body) return new Uint8Array(0);
 	const reader = source.body.getReader();
