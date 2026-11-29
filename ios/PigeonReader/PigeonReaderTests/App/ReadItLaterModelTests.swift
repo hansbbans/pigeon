@@ -31,6 +31,62 @@ struct ReadItLaterModelTests {
 		#expect(harness.model.article(withId: SavedRoutingHTTPClient.itemID)?.title == "Slow software, and why it lasts")
 	}
 
+	// MARK: - Crediting the article a link was saved from
+
+	@Test func savingALinkFromAnArticleCreditsThatArticleLikeFollowingIt() async throws {
+		let http = SavedRoutingHTTPClient()
+		let harness = try Harness(http: http)
+		let url = try #require(URL(string: "https://Essays.Example.com/great-work"))
+
+		#expect(try await harness.model.saveForLater(url, sourceArticleID: "article-1") == .saved)
+
+		try await waitUntil { await http.requests().contains { $0.path == "/api/v1/engagement" } }
+		let request = try #require(await http.requests().first { $0.path == "/api/v1/engagement" })
+		let events = try #require(request.json?["events"] as? [[String: Any]])
+		#expect(events.count == 1)
+		#expect(events.first?["itemId"] as? String == "article-1")
+		#expect(events.first?["type"] as? String == "outbound_link")
+		#expect(events.first?["destinationHost"] as? String == "essays.example.com")
+	}
+
+	@Test func aLinkThatIsQueuedOrRejectedGivesItsArticleNoCredit() async throws {
+		let http = SavedRoutingHTTPClient()
+		let harness = try Harness(http: http)
+		let rejected = try #require(URL(string: "https://example.com/rejected"))
+		await http.setSaveStatus(422, for: rejected.absoluteString)
+		await #expect(throws: SaveForLaterError.self) {
+			try await harness.model.saveForLater(rejected, sourceArticleID: "article-1")
+		}
+		await http.setOffline(true)
+		let queued = try #require(URL(string: "https://example.com/later"))
+		#expect(try await harness.model.saveForLater(queued, sourceArticleID: "article-1") == .queued)
+
+		await http.setOffline(false)
+		try await expectOnlySentinelCredit(http: http, harness: harness)
+	}
+
+	@Test func savingWithoutASourceArticleCreditsNothing() async throws {
+		let http = SavedRoutingHTTPClient()
+		let harness = try Harness(http: http)
+		let url = try #require(URL(string: "https://example.com/from-the-list"))
+
+		#expect(try await harness.model.saveForLater(url, title: "From the list") == .saved)
+
+		try await expectOnlySentinelCredit(http: http, harness: harness)
+	}
+
+	/// Credits go out in order, so once a later sentinel save's credit has
+	/// arrived, any credit the earlier saves wrongly sent would have too.
+	private func expectOnlySentinelCredit(http: SavedRoutingHTTPClient, harness: Harness) async throws {
+		let sentinel = try #require(URL(string: "https://example.com/sentinel"))
+		#expect(try await harness.model.saveForLater(sentinel, sourceArticleID: "sentinel") == .saved)
+		try await waitUntil { await http.requests().contains { $0.path == "/api/v1/engagement" } }
+		let credited = await http.requests().filter { $0.path == "/api/v1/engagement" }
+			.flatMap { ($0.json?["events"] as? [[String: Any]]) ?? [] }
+			.compactMap { $0["itemId"] as? String }
+		#expect(credited == ["sentinel"])
+	}
+
 	@Test func rapidRepeatsOfOneLinkSendOneRequest() async throws {
 		let http = SavedRoutingHTTPClient(saveDelay: .milliseconds(150))
 		let harness = try Harness(http: http)

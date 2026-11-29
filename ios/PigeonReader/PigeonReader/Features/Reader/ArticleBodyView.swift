@@ -296,11 +296,10 @@ struct ArticleBodyView: View {
 		)
 	}
 
+	/// A tap only asks what to do with the link; the article is credited for
+	/// the choice: opening it here, or a save once it lands.
 	private func handleLink(_ url: URL) {
-		guard let destination = linkChoiceState.accept(url) else {
-			return
-		}
-		openedDestination(destination)
+		_ = linkChoiceState.accept(url)
 	}
 
 	private func handleImage(_ imageURL: URL, _ linkURL: URL?) {
@@ -325,6 +324,7 @@ struct ArticleBodyView: View {
 
 		switch route {
 		case .openInBrowser(let destination):
+			openedDestination(destination)
 			openURL(destination.url)
 		case .readItLater(let destination):
 			saveRequest = SaveForLaterRequest(destination: destination)
