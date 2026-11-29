@@ -33,9 +33,14 @@ its automatic When opened read of a story the reader moved to, edit-tag
 stores that tag on the read event (`metadata_json`), and only tagged reads
 can be skips. This needs a small web change but still no schema change. The
 date cutoff and bulk heuristic are gone (old reads carry no tag); the scan is
-bounded to 180 days. Skips are capped at -3 per topic and -6 per headline,
-take back at most half of a headline's deliberate weight, and are not counted
-as learned evidence. On iOS, paging sends opens, so iOS reads are never
+bounded to 180 days. Skips are capped at -3 per topic and -6 per headline;
+a headline's deliberate positive weight shields it in proportion (half the
+penalty gone at +1, all of it at +2), skip-only topics have their own profile
+budget so they never evict starred ones, skips are not counted as learned
+evidence and are never described as topics "marked down". A save counts once
+its extraction is done (link text and URL titles are not topics), from its
+title and first 400 characters; 200 skips and 30 saves at most, about 2 ms of
+extra CPU at full caps. On iOS, paging sends opens, so iOS reads are never
 skips; tagging iOS "mark read on scroll" is left for later.
 
 ## Approaches

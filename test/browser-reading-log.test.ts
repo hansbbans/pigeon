@@ -494,3 +494,19 @@ test('reads of stories the reader moved to are tagged for skip detection; the li
 	assert.equal(tagged.length, 2);
 	assert.ok(tagged.every((row) => row.metadata_json === '{"autoRead":"reader_opened"}'), JSON.stringify(reads()));
 });
+
+test('switching Mark read to When opened does not tag stories moved to under the old setting', async () => {
+	const { harness, database, settle } = await openBrowser({ policy: 'manual' });
+	const ready = () => harness.window.__readyReaderItemId();
+	await waitForBrowserCondition(() => ready() !== null, 100);
+	const before = ready();
+	assert.equal(harness.dispatchKeydown('j'), true);
+	await waitForBrowserCondition(() => ready() !== before && ready() !== null, 100);
+	await settle();
+	harness.elements.get('auto-read-select')!.value = 'opened';
+	harness.elements.get('auto-read-select')!.dispatch('change');
+	const reads = () => database.prepare("SELECT metadata_json FROM engagement_events WHERE event_type = 'read'").all()
+		.map((row) => ({ ...row })) as Array<{ metadata_json: string | null }>;
+	await waitForBrowserCondition(() => reads().length === 1, 100);
+	assert.deepEqual(reads(), [{ metadata_json: null }]);
+});

@@ -1847,6 +1847,7 @@ export function renderBrowserAppRuntimeScript(): string {
     readyReaderItemId = null;
     manuallyUnreadItemIds.clear();
     passedOverStories.clear();
+    readerOpenedItemIds.clear();
     shownReaderItemId = null;
     autoReadAttempt = '';
     queuedAutoRead = null;
@@ -4073,7 +4074,7 @@ export function renderBrowserAppRuntimeScript(): string {
     const url = resolved.href;
     if (typeof event.preventDefault === 'function') event.preventDefault();
     const frameRect = typeof readerFrame.getBoundingClientRect === 'function' ? readerFrame.getBoundingClientRect() : { left: 0, top: 0 };
-    openLinkContextMenu({ url, title: link.textContent || '' }, (Number(frameRect.left) || 0) + (Number(event.clientX) || 0),
+    openLinkContextMenu({ url, title: link.textContent || '', itemId: selectedItemId }, (Number(frameRect.left) || 0) + (Number(event.clientX) || 0),
       (Number(frameRect.top) || 0) + (Number(event.clientY) || 0));
   }
 
@@ -4113,8 +4114,8 @@ export function renderBrowserAppRuntimeScript(): string {
     if (!target || target.generation !== accountGeneration) return;
     // The link menu only opens on links inside the article: saving one credits
     // the article the same way following the link does, once the save lands.
-    if (action === 'save') void saveLink(target.url, target.title, selectedItemId);
-    else if (action === 'open') { noteOutboundLink(target.url); openInNewTab(target.url); }
+    if (action === 'save') void saveLink(target.url, target.title, target.itemId);
+    else if (action === 'open') { noteOutboundLink(target.url, target.itemId); openInNewTab(target.url); }
     else void copyLinkWithToast(target.url);
   }
 
@@ -6787,6 +6788,7 @@ export function renderBrowserAppRuntimeScript(): string {
     autoReadSelect.value = autoReadPolicy;
     autoReadAttempt = '';
     passedOverStories.clear();
+    readerOpenedItemIds.clear();
     try {
       window.localStorage.setItem(autoReadStorageKey, autoReadPolicy);
       readingPreferenceStatus.textContent = 'Reading preference saved.';

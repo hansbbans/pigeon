@@ -69,11 +69,14 @@ const MAX_IN_QUERY_BIND_PARAMS = 100;
 const TOPIC_LEARNING_EVENT_TYPES = ['more_like_this', 'star', 'not_interested', 'unstar', 'outbound_link'] as const;
 // Skips and saves have their own windows so a run of J presses cannot push
 // stars and "more like this" out of the topic history.
-const MAX_TOPIC_SKIP_ROWS = 300;
-const MAX_TOPIC_SAVE_ROWS = 150;
+const MAX_TOPIC_SKIP_ROWS = 200;
+const MAX_TOPIC_SAVE_ROWS = 30;
+// A save's headline carries most of its topic weight; a short excerpt of its
+// body is enough and keeps the profile inside the Free plan's CPU budget.
+const MAX_TOPIC_SAVE_TEXT_CHARS = 400;
 // Skips decay with a 45-day time constant, so older ones barely count; the
 // window keeps the skip query's cost flat as reads pile up.
-const SKIP_WINDOW_DAYS = 180;
+const SKIP_WINDOW_MS = 180 * 86_400_000;
 // Any of these on an article means it was not passed over on its headline.
 const NOT_A_SKIP_EVENT_TYPES = ['explicit_open', 'star', 'outbound_link', 'more_like_this', 'not_interested', 'unread'] as const;
 const SKIP_MAX_READING_SECONDS = 10;
@@ -474,11 +477,14 @@ function isFallbackSavedTitle(title: string | null, url: string | null): boolean
  * unread, and under 10 seconds of reading: passed over on its headline. It
  * carries only the headline.
  *
- * A save is every Read It Later item, dated when it was saved. A title that is
- * still the URL fallback is not a topic, whichever event brings the item in;
- * a save with nothing else waits for its extraction.
+ * A save is a Read It Later item whose extraction is done, dated when it was
+ * saved: until then its title is link text ("here") or the URL. Only its
+ * extracted plain text is read, never HTML, to keep CPU low. A title that is
+ * still the URL fallback is not a topic, whichever event brings the item in.
  */
-export async function loadTopicLearningEvents(env: Env): Promise<TopicLearningEvent[]> {
+export async function loadTopicLearningEvents(env: Env, now: string): Promise<TopicLearningEvent[]> {
+	// An ISO timestamp the Worker made itself, so it is safe to inline.
+	const skipWindowStart = new Date(Date.parse(now) - SKIP_WINDOW_MS).toISOString();
 	const eventTypes = TOPIC_LEARNING_EVENT_TYPES.map((eventType) => `'${eventType}'`).join(', ');
 	const notSkipTypes = NOT_A_SKIP_EVENT_TYPES.map((eventType) => `'${eventType}'`).join(', ');
 	// One statement for all three sources: For You runs close to D1's
@@ -494,7 +500,7 @@ export async function loadTopicLearningEvents(env: Env): Promise<TopicLearningEv
 			SELECT r.item_id, MAX(r.occurred_at) AS occurred_at
 			  FROM engagement_events r
 			  JOIN items si ON si.id = r.item_id
-			 WHERE r.occurred_at >= strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-${SKIP_WINDOW_DAYS} days')
+			 WHERE r.occurred_at >= '${skipWindowStart}'
 			   AND r.event_type = 'read'
 			   AND r.metadata_json = '${READER_OPENED_READ_METADATA}'
 			   AND si.feed_key <> '${SAVED_FEED_KEY}'
@@ -510,7 +516,7 @@ export async function loadTopicLearningEvents(env: Env): Promise<TopicLearningEv
 		), recent_saves AS (
 			SELECT id, received_at
 			  FROM items
-			 WHERE feed_key = '${SAVED_FEED_KEY}'
+			 WHERE feed_key = '${SAVED_FEED_KEY}' AND extraction_state = 'done'
 			 ORDER BY received_at DESC, id
 			 LIMIT ${MAX_TOPIC_SAVE_ROWS}
 		)
@@ -525,7 +531,7 @@ export async function loadTopicLearningEvents(env: Env): Promise<TopicLearningEv
 			  JOIN items i ON i.id = s.item_id
 		UNION ALL
 			SELECT v.id, 'save', v.received_at, i.subject, i.original_url,
-			       ${TOPIC_TEXT_SOURCE_SQL('i')}
+			       substr(i.text_content, 1, ${MAX_TOPIC_SAVE_TEXT_CHARS}), 0
 			  FROM recent_saves v
 			  JOIN items i ON i.id = v.id`,
 	).all<TopicLearningRow & { original_url: string | null }>();
@@ -544,7 +550,7 @@ export async function loadTopicLearningEvents(env: Env): Promise<TopicLearningEv
 }
 
 async function loadTopicProfile(env: Env, now: string) {
-	return buildTopicProfile(await loadTopicLearningEvents(env), now);
+	return buildTopicProfile(await loadTopicLearningEvents(env, now), now);
 }
 
 interface CandidateExcerptRow {

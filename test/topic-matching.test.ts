@@ -180,8 +180,7 @@ function skip(index: number, title: string, text: string | null = null) {
 test('a skipped headline lowers its topics, from the headline only', () => {
 	const profile = buildTopicProfile([skip(0, 'Crypto exchange fees rise', 'Gardening tips for the weekend.')], NOW);
 	const crypto = scoreTopics({ title: 'Crypto markets wobble', text: null }, [], profile);
-	assert.ok(crypto.learnedNegativeMatches.includes('crypto'), crypto.learnedNegativeMatches.join(', '));
-	assert.ok(crypto.learnedBoost < 0);
+	assert.ok(crypto.learnedBoost < 0, 'the skipped headline topic is marked down');
 	const gardening = scoreTopics({ title: 'Gardening in small spaces', text: null }, [], profile);
 	assert.equal(gardening.learnedBoost, 0, 'the body of a skipped article was never seen, so it teaches nothing');
 });
@@ -228,4 +227,30 @@ test('skips alone are not counted as learned evidence', () => {
 	const withStar = buildTopicProfile([...Array.from({ length: 30 }, (_, index) => skip(index, `Crypto update ${index}`)),
 		{ itemId: 'starred', eventType: 'star', occurredAt: NOW, title: 'Sourdough', text: null }], NOW);
 	assert.equal(withStar.evidenceCount, 1);
+});
+
+test('a faint leftover positive on a headline does not switch off its skip penalty', () => {
+	const skips = Array.from({ length: 50 }, (_, index) => skip(index, 'Apple'));
+	const fadedStar = { itemId: 'old-star', eventType: 'star', occurredAt: '2026-03-01T12:00:00.000Z',
+		title: 'Weather notes', text: 'A long piece about weather patterns, rain, clouds, wind, fronts and forecasts over the year.' };
+	const profile = buildTopicProfile([...skips, fadedStar], NOW);
+	const plain = scoreTopics({ title: 'Apple', text: null }, [], profile);
+	const withFaintMatch = scoreTopics({ title: 'Apple weather', text: null }, [], profile);
+	assert.ok(plain.learnedBoost <= -2.5, `plain ${plain.learnedBoost}`);
+	assert.ok(withFaintMatch.learnedBoost < -2, `a faint positive keeps most of the penalty, got ${withFaintMatch.learnedBoost}`);
+});
+
+test('many skipped headlines do not push starred topics out of the profile', () => {
+	const skips = Array.from({ length: 300 }, (_, index) => skip(index, `Skipped zz${index}a zz${index}b zz${index}c zz${index}d`));
+	const star = { itemId: 'starred', eventType: 'star', occurredAt: NOW, title: 'Notes',
+		text: 'Sourdough fermentation explained with wild yeast. ' + Array.from({ length: 60 }, (_, index) => `detail${index}`).join(' ') };
+	const profile = buildTopicProfile([...skips, star], NOW);
+	assert.ok((profile.entries.get('sourdough')?.weight ?? 0) > 0, 'a starred body topic survives a flood of skipped headlines');
+});
+
+test('skips never read as topics the reader marked down', () => {
+	const profile = buildTopicProfile(Array.from({ length: 20 }, (_, index) => skip(index, `Crypto ${index}`)), NOW);
+	const score = scoreTopics({ title: 'Crypto', text: null }, [], profile);
+	assert.ok(score.learnedBoost < 0);
+	assert.deepEqual(score.learnedNegativeMatches, []);
 });

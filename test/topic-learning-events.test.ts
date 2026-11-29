@@ -8,7 +8,8 @@ import { loadTopicLearningEvents } from '../src/recommendations';
 import { fallbackSavedTitle, SAVED_FEED_KEY } from '../src/saved-items';
 import { createSchemaDatabase } from './helpers/sqlite-d1';
 
-const RECENT = new Date(Date.now() - 86_400_000).toISOString();
+const NOW = '2026-12-01T12:00:00.000Z';
+const RECENT = '2026-11-30T12:00:00.000Z';
 
 function setup() {
 	const state = createSchemaDatabase();
@@ -51,7 +52,7 @@ test('a tagged read with no sign of reading is a skip, carrying only its headlin
 	state.insertEvent('short-look', 'active_reading', { duration: 4 });
 	state.insertEvent('short-look', 'active_reading', { duration: 5 });
 
-	const events = await loadTopicLearningEvents(state.env);
+	const events = await loadTopicLearningEvents(state.env, NOW);
 	assert.deepEqual(byType(events, 'skip'), ['short-look', 'skipped']);
 	const skipped = events.find((event) => event.itemId === 'skipped');
 	assert.equal(skipped?.title, 'Crypto exchange fees rise');
@@ -63,7 +64,7 @@ test('reads that are not skips: untagged (manual, bulk, offline, Reeder), old, o
 	const notSkips: Array<[string, () => void]> = [
 		['untagged', () => state.insertEvent('untagged', 'read', { tagged: false })],
 		['reeder', () => state.insertEvent('reeder', 'read', { client: 'reeder_classic', tagged: false })],
-		['too-old', () => state.insertEvent('too-old', 'read', { at: new Date(Date.now() - 200 * 86_400_000).toISOString() })],
+		['too-old', () => state.insertEvent('too-old', 'read', { at: '2026-05-01T12:00:00.000Z' })],
 		['opened', () => { state.insertEvent('opened', 'read'); state.insertEvent('opened', 'explicit_open'); }],
 		['read-ten-seconds', () => {
 			state.insertEvent('read-ten-seconds', 'read');
@@ -83,7 +84,7 @@ test('reads that are not skips: untagged (manual, bulk, offline, Reeder), old, o
 	state.insertItem('archived-save', { feed: SAVED_FEED_KEY, title: 'Archived save', text: 'Saved text.' });
 	state.insertEvent('archived-save', 'read');
 
-	const events = await loadTopicLearningEvents(state.env);
+	const events = await loadTopicLearningEvents(state.env, NOW);
 	assert.deepEqual(byType(events, 'skip'), []);
 	assert.deepEqual(byType(events, 'star'), ['starred']);
 	assert.deepEqual(byType(events, 'outbound_link'), ['linked']);
@@ -95,7 +96,7 @@ test('several stories passed over in one write are each a skip', async () => {
 	state.insertItem('passed-2');
 	state.insertEvent('passed-1', 'read', { at: RECENT });
 	state.insertEvent('passed-2', 'read', { at: RECENT });
-	assert.deepEqual(byType(await loadTopicLearningEvents(state.env), 'skip'), ['passed-1', 'passed-2']);
+	assert.deepEqual(byType(await loadTopicLearningEvents(state.env, NOW), 'skip'), ['passed-1', 'passed-2']);
 });
 
 test('edit-tag tags only the reads of stories the Pigeon reader opened itself', async () => {
@@ -124,10 +125,10 @@ test('edit-tag tags only the reads of stories the Pigeon reader opened itself', 
 		{ item_id: 'moved-to', client_family: 'pigeon', metadata_json: READER_OPENED_READ_METADATA },
 		{ item_id: 'reeder-read', client_family: 'other', metadata_json: null },
 	]);
-	assert.deepEqual(byType(await loadTopicLearningEvents(state.env), 'skip'), ['moved-to']);
+	assert.deepEqual(byType(await loadTopicLearningEvents(state.env, NOW), 'skip'), ['moved-to']);
 });
 
-test('every saved link is a save, dated when it was saved; a bare URL title without text waits for extraction', async () => {
+test('a saved link is a save once extracted, dated when it was saved; link text and URL titles are not topics', async () => {
 	const state = setup();
 	state.insertItem('extracted', { feed: SAVED_FEED_KEY, title: 'How sourdough fermentation works',
 		text: 'Wild yeast and bacteria.', receivedAt: '2026-10-01T10:00:00.000Z', state: 'done' });
@@ -137,9 +138,12 @@ test('every saved link is a save, dated when it was saved; a bare URL title with
 	state.insertItem('text-only', { feed: SAVED_FEED_KEY, title: fallbackSavedTitle(textOnlyUrl), url: textOnlyUrl,
 		text: 'Notes on rye flour.', state: 'done' });
 	state.insertItem('feed-article', { title: 'Not a save' });
+	// The link text stands in as a title until extraction, and may be "here".
+	state.insertItem('link-text', { feed: SAVED_FEED_KEY, title: 'this thread', url: 'https://example.com/t/1', state: 'pending' });
+	state.insertItem('failed', { feed: SAVED_FEED_KEY, title: 'here', url: 'https://example.com/paywalled', state: 'failed' });
 	state.insertEvent('pending', 'star');
 
-	const events = await loadTopicLearningEvents(state.env);
+	const events = await loadTopicLearningEvents(state.env, NOW);
 	assert.deepEqual(byType(events, 'save'), ['extracted', 'text-only']);
 	const extracted = events.find((event) => event.itemId === 'extracted');
 	assert.equal(extracted?.occurredAt, '2026-10-01T10:00:00.000Z');

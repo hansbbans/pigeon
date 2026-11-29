@@ -301,12 +301,17 @@ function clamp(value: number, minimum: number, maximum: number): number {
 /** A skip is a headline seen and passed over: a mild negative. */
 const SKIP_WEIGHT = -1;
 /**
- * Skips are many and weak, so they are capped per topic and per headline, and
- * on a headline they take back at most half of what deliberate signals (stars,
- * saves, "more like this") gave it: a star always outweighs any run of skips.
+ * Skips are many and weak, so they are capped per topic and per headline. On
+ * a headline, deliberate positive weight (stars, saves, "more like this")
+ * shields it from skips in proportion: half of the penalty is gone at +1 and
+ * all of it at +2, so a starred topic stays positive while a faint leftover
+ * match barely changes the penalty.
  */
 const MAX_SKIP_FEATURE_PENALTY = 3;
 const MAX_SKIP_HEADLINE_PENALTY = 6;
+const SKIP_SHIELD_WEIGHT = 2;
+/** Skip-only topics get their own budget so they never evict deliberate ones. */
+const MAX_SKIP_PROFILE_ENTRIES = 600;
 
 /**
  * Build a topic profile from item-level events. Events for one item/type are
@@ -367,12 +372,15 @@ export function buildTopicProfile(events: TopicLearningEvent[], now: string): To
 		if (weight !== 0 || skipWeight !== 0) entries.set(feature, { key: feature, label, weight, skipWeight });
 	}
 
-	const strength = (entry: TopicProfileEntry) => Math.abs(entry.weight + entry.skipWeight);
-	const boundedEntries = new Map(
+	const strongest = (budget: number, weightOf: (entry: TopicProfileEntry) => number, keep: (entry: TopicProfileEntry) => boolean) =>
 		[...entries.entries()]
-			.sort((left, right) => strength(right[1]) - strength(left[1]) || left[0].localeCompare(right[0]))
-			.slice(0, MAX_TOPIC_PROFILE_ENTRIES),
-	);
+			.filter(([, entry]) => keep(entry))
+			.sort((left, right) => Math.abs(weightOf(right[1])) - Math.abs(weightOf(left[1])) || left[0].localeCompare(right[0]))
+			.slice(0, budget);
+	const boundedEntries = new Map([
+		...strongest(MAX_TOPIC_PROFILE_ENTRIES, (entry) => entry.weight, (entry) => entry.weight !== 0),
+		...strongest(MAX_SKIP_PROFILE_ENTRIES, (entry) => entry.skipWeight, (entry) => entry.weight === 0),
+	]);
 	return {
 		entries: boundedEntries,
 		// Skips say what to show less of, not what the reader likes.
@@ -407,18 +415,17 @@ export function scoreTopics(
 	for (const feature of features) {
 		const entry = profile.entries.get(feature);
 		if (!entry) continue;
+		// Only deliberate feedback is described back: skips were never a judgement.
 		if (entry.weight >= 0.5) {
 			learnedMatches.push(entry.label);
-		} else if (entry.weight + entry.skipWeight <= -0.5) {
+		} else if (entry.weight <= -0.5) {
 			learnedNegativeMatches.push(entry.label);
 		}
 		deliberateBoost += entry.weight;
 		skipPenalty += entry.skipWeight;
 	}
-	const skipFloor = deliberateBoost > 0
-		? -Math.min(MAX_SKIP_HEADLINE_PENALTY, deliberateBoost / 2)
-		: -MAX_SKIP_HEADLINE_PENALTY;
-	const learnedBoost = deliberateBoost + Math.max(skipPenalty, skipFloor);
+	const shield = clamp(deliberateBoost / SKIP_SHIELD_WEIGHT, 0, 1);
+	const learnedBoost = deliberateBoost + Math.max(skipPenalty, -MAX_SKIP_HEADLINE_PENALTY) * (1 - shield);
 
 	return {
 		monitoredMatches: monitoredMatches.map((match) => match.label),
