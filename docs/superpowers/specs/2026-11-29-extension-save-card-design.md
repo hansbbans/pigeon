@@ -27,8 +27,9 @@ The badge is unchanged. Background retries of queued saves show no card.
 ## Build notes
 
 - `src/core/toast.ts`: outcome → message. `src/page/toast.ts`: the card, bundled as `toast.js` and injected like `extract.js` (a `func` sent as source text breaks once a compiler adds helpers).
-- Shadow root on a custom element; styles via `adoptedStyleSheets` and `style.setProperty`, which page CSP does not block (a `<style>` element or style attribute would be). Falls back to `<style>` where constructable sheets are missing.
-- Per-tab promise chain in the service worker so "Saving…" can never land after the result; a generation counter on the host so an old timer can't remove a newer card.
+- Closed shadow root on a custom element appended to `<html>` (a transformed or hidden `<body>` can't move or hide it, and page scripts can't read it); styles via `adoptedStyleSheets` and `style.setProperty`, which page CSP does not block (a `<style>` element or style attribute would be). Falls back to `<style>` where constructable sheets are missing.
+- Each message carries a rising sequence number and the page drops older ones, so "Saving…" can never land after the result and a stuck injection blocks nothing. A generation counter on the host keeps an old timer from removing a newer card. `toast.js` is injected only when its function is missing.
+- The badge tooltip uses the card's text, so the two can't drift.
 
 ## Not included
 

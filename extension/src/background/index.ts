@@ -5,7 +5,7 @@
  */
 
 import browser, { hostPermission, type Tabs } from '../browser-api';
-import { Badge, DEFAULT_COLOR, WAITING_COLOR, waiting, type ActionApi } from '../core/badge';
+import { Badge, DEFAULT_COLOR, WAITING_COLOR, type ActionApi } from '../core/badge';
 import type { PageExtraction } from '../core/payload';
 import { ensureRetryScheduled, RETRY_ALARM, runRetry, type AlarmsApi } from '../core/retry';
 import { loadSettings } from '../core/session';
@@ -102,33 +102,41 @@ async function runSave(tabId: number | undefined, save: () => Promise<SaveOutcom
 	showToast(tabId, SAVING_TOAST);
 	await badge.showOnTab(tabId, '…', DEFAULT_COLOR, 'Saving to Pigeon…').catch(() => undefined);
 	const outcome = await keepAlive(guardSave(save));
-	showToast(tabId, toastFor(outcome));
 	report(tabId, outcome);
+	showToast(tabId, toastFor(outcome));
 }
 
-/** Per tab, the last card sent: each waits for the one before, so "Saving…" can't land after the result. */
-const toastQueues = new Map<number, Promise<void>>();
+let lastToastSeq = 0;
 
 /**
  * Shows the card in the tab, under the activeTab grant the click, shortcut or
- * menu gave. Pages that refuse scripts (the Web Store, chrome:// pages, the
- * PDF viewer) keep only the badge.
+ * menu gave. Each message carries a rising number, so the page drops one that
+ * lands late ("Saving…" after the result). Pages that refuse scripts (the Web
+ * Store, chrome:// pages, the PDF viewer) keep only the badge.
  */
 function showToast(tabId: number | undefined, message: ToastMessage): void {
 	if (tabId === undefined) return;
-	const shown = (toastQueues.get(tabId) ?? Promise.resolve()).then(async () => {
-		await browser.scripting.executeScript({ target: { tabId }, files: ['toast.js'] });
-		await browser.scripting.executeScript({
+	// Rising across worker restarts too: the page keeps the newest number it saw.
+	const seq = (lastToastSeq = Math.max(Date.now(), lastToastSeq + 1));
+	const call = async () => {
+		const [frame] = await browser.scripting.executeScript({
 			target: { tabId },
-			func: (shownMessage: ToastMessage) => (globalThis as { __pigeonShowToast?: (message: ToastMessage) => void }).__pigeonShowToast?.(shownMessage),
-			args: [message],
+			func: (shownMessage: ToastMessage, shownSeq: number) => {
+				const show = (globalThis as { __pigeonShowToast?: (message: ToastMessage, seq: number) => void }).__pigeonShowToast;
+				if (!show) return false;
+				show(shownMessage, shownSeq);
+				return true;
+			},
+			args: [message, seq],
 		});
-	}).catch((error: unknown) => {
+		return frame?.result === true;
+	};
+	void (async () => {
+		if (await call()) return;
+		await browser.scripting.executeScript({ target: { tabId }, files: ['toast.js'] });
+		await call();
+	})().catch((error: unknown) => {
 		console.info('[Pigeon] Could not show the card in the page:', error instanceof Error ? error.message : String(error));
-	});
-	toastQueues.set(tabId, shown);
-	void shown.then(() => {
-		if (toastQueues.get(tabId) === shown) toastQueues.delete(tabId);
 	});
 }
 
@@ -194,36 +202,37 @@ async function keepAlive<T>(work: Promise<T>): Promise<T> {
 	}
 }
 
+/** The badge for a save's outcome; its tooltip is the card's text (src/core/toast.ts). */
 function report(tabId: number | undefined, outcome: SaveOutcome): void {
 	void (async () => {
+		const title = toastFor(outcome).text;
 		switch (outcome.status) {
 			case 'saved': {
-				const title = outcome.withContent ? 'Saved to Pigeon' : 'Saved to Pigeon (link only; Pigeon will fetch the article)';
 				await badge.showOnTab(tabId, '✓', '#15803d', title, BADGE_CLEAR_MS);
 				void retryQueued({ force: true });
 				break;
 			}
 			case 'needsSignIn':
 				await badge.setQueued(outcome.queued, 'Sign in to Pigeon');
-				await badge.showOnTab(tabId, '!', '#b91c1c', `Sign in to Pigeon. ${waiting(outcome.queued)}`, BADGE_PROBLEM_CLEAR_MS);
+				await badge.showOnTab(tabId, '!', '#b91c1c', title, BADGE_PROBLEM_CLEAR_MS);
 				await browser.runtime.openOptionsPage();
 				break;
 			case 'needsAccess':
 				await badge.setQueued(outcome.queued, NEEDS_ACCESS_TITLE);
 				await ensureRetryScheduled({ store: deps.store, alarms });
-				await badge.showOnTab(tabId, '!', '#b91c1c', `Allow Save to Pigeon to reach ${new URL(outcome.origin).host}. ${waiting(outcome.queued)}`, BADGE_PROBLEM_CLEAR_MS);
+				await badge.showOnTab(tabId, '!', '#b91c1c', title, BADGE_PROBLEM_CLEAR_MS);
 				await browser.runtime.openOptionsPage();
 				break;
 			case 'queued':
 				await badge.setQueued(outcome.queued);
 				await ensureRetryScheduled({ store: deps.store, alarms });
-				await badge.showOnTab(tabId, '!', WAITING_COLOR, `${outcome.message} ${waiting(outcome.queued)} Pigeon will retry.`, BADGE_PROBLEM_CLEAR_MS);
+				await badge.showOnTab(tabId, '!', WAITING_COLOR, title, BADGE_PROBLEM_CLEAR_MS);
 				break;
 			case 'unsupported':
-				await badge.showOnTab(tabId, '×', DEFAULT_COLOR, 'Only web pages can be saved to Pigeon.', BADGE_CLEAR_MS);
+				await badge.showOnTab(tabId, '×', DEFAULT_COLOR, title, BADGE_CLEAR_MS);
 				break;
 			case 'failed':
-				await badge.showOnTab(tabId, '!', '#b91c1c', `Pigeon could not save this: ${outcome.message}`, BADGE_PROBLEM_CLEAR_MS);
+				await badge.showOnTab(tabId, '!', '#b91c1c', title, BADGE_PROBLEM_CLEAR_MS);
 				break;
 		}
 	})().catch((error) => console.warn('[Pigeon] Badge update failed:', error));

@@ -13,12 +13,38 @@ import type { ToastMessage } from '../core/toast';
 export const TOAST_HOST_ID = 'pigeon-save-toast';
 const FADE_MS = 180;
 
-export function showSaveToast(message: ToastMessage, doc: Document): void {
+/**
+ * The shadow root is closed, so the page's scripts can't read what the card
+ * says; the extension keeps its own reference here. toast.js is injected once
+ * per page, so this map lives as long as the extension's isolated world. After
+ * an extension reload the old host has no entry and is replaced.
+ */
+const roots = new WeakMap<Element, ShadowRoot>();
+
+/** The newest message shown in this page. Injections can land out of order; an older one is dropped. */
+let newestSeq = -Infinity;
+
+/** The card currently shown in `doc`, if any (for the tests). */
+export function currentCard(doc: Document): HTMLElement | null {
+	const host = doc.getElementById(TOAST_HOST_ID);
+	return (host && roots.get(host)?.querySelector<HTMLElement>('[data-pigeon-card]')) || null;
+}
+
+/**
+ * Shows `message`, replacing whatever card is up. `seq` orders messages: one
+ * older than the newest shown (a "Saving…" injection that lands after the
+ * result) is ignored.
+ */
+export function showSaveToast(message: ToastMessage, doc: Document, seq?: number): void {
 	const view = doc.defaultView;
 	if (!view) return;
+	if (seq !== undefined) {
+		if (seq <= newestSeq) return;
+		newestSeq = seq;
+	}
 
 	let host = doc.getElementById(TOAST_HOST_ID);
-	let card = host?.shadowRoot?.querySelector<HTMLElement>('[data-pigeon-card]') ?? null;
+	let card = currentCard(doc);
 	if (!host || !card) {
 		host?.remove();
 		host = doc.createElement('pigeon-save-toast');
@@ -33,7 +59,8 @@ export function showSaveToast(message: ToastMessage, doc: Document): void {
 		];
 		for (const [property, value] of pin) host.style.setProperty(property, value, 'important');
 
-		const root = host.attachShadow({ mode: 'open' });
+		const root = host.attachShadow({ mode: 'closed' });
+		roots.set(host, root);
 		const css = `
 			[data-pigeon-card] {
 				--surface: #ffffff; --text: #1c1c1e; --border: #e4e4e7;
@@ -51,7 +78,7 @@ export function showSaveToast(message: ToastMessage, doc: Document): void {
 			}
 			@media (prefers-color-scheme: dark) {
 				[data-pigeon-card] {
-					--surface: #2a2a2d; --text: #e8e8ea; --border: #3a3a3e;
+					--surface: #2a2a2d; --text: #e8e8ea; --border: #2e2e31;
 					--success: #4ade80; --waiting: #f0b429; --error: #ff8a7a; --progress: #8e8e94;
 					box-shadow: 0 6px 24px rgba(0, 0, 0, 0.5);
 				}
@@ -106,7 +133,9 @@ export function showSaveToast(message: ToastMessage, doc: Document): void {
 		text.setAttribute('data-pigeon-text', '');
 		card.append(icon, text);
 		root.append(card);
-		(doc.body ?? doc.documentElement).append(host);
+		// On <html>, not <body>: a transformed or filtered body would become the
+		// containing block for a fixed element, and a hidden body would hide it.
+		doc.documentElement.append(host);
 	}
 
 	// Each call bumps the generation, so a timer from an earlier card can't remove this one.

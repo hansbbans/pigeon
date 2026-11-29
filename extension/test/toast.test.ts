@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import { JSDOM } from 'jsdom';
 import type { SaveOutcome } from '../src/core/save';
 import { SAVING_TOAST, toastFor, type ToastMessage } from '../src/core/toast';
-import { showSaveToast, TOAST_HOST_ID } from '../src/page/toast';
+import { currentCard, showSaveToast, TOAST_HOST_ID } from '../src/page/toast';
 
 const response = { id: 'item-1', state: 'done' } as unknown as Extract<SaveOutcome, { status: 'saved' }>['response'];
 
@@ -20,13 +20,19 @@ test('toastFor: a bare link says Pigeon will fetch the article', () => {
 
 test('toastFor: problems stay longer and name what is waiting', () => {
 	const queued = toastFor({ status: 'queued', queued: 2, message: 'Pigeon could not be reached.' });
-	assert.deepEqual(queued, { tone: 'waiting', text: 'Not sent yet. Pigeon will retry (2 waiting).', durationMs: 6_000 });
+	assert.deepEqual(queued, { tone: 'waiting', text: 'Not sent yet. Pigeon could not be reached. Pigeon will retry (2 waiting).', durationMs: 6_000 });
+	assert.equal(toastFor({ status: 'queued', queued: 1, message: 'Pigeon took too long to answer' }).text, 'Not sent yet. Pigeon took too long to answer. Pigeon will retry (1 waiting).');
+	assert.equal(toastFor({ status: 'queued', queued: 1, message: ' ' }).text, 'Not sent yet. Pigeon will retry (1 waiting).');
 
 	assert.deepEqual(toastFor({ status: 'needsSignIn', queued: 1 }), { tone: 'waiting', text: 'Sign in to Pigeon. Your save is waiting.', durationMs: 6_000 });
 	assert.equal(
 		toastFor({ status: 'needsAccess', queued: 3, origin: 'https://pigeon.hanscho.com' }).text,
 		'Allow Save to Pigeon to reach pigeon.hanscho.com. 3 saves are waiting.',
 	);
+});
+
+test('toastFor: a stored origin that is not a URL is shown as it is instead of throwing', () => {
+	assert.equal(toastFor({ status: 'needsAccess', queued: 1, origin: 'not a url' }).text, 'Allow Save to Pigeon to reach not a url. Your save is waiting.');
 });
 
 test('toastFor: failures give the reason', () => {
@@ -50,15 +56,18 @@ function inject(window: ReturnType<typeof page>, message: ToastMessage) {
 }
 
 const hosts = (window: ReturnType<typeof page>) => window.document.querySelectorAll(`#${TOAST_HOST_ID}`);
-const cardText = (window: ReturnType<typeof page>) => hosts(window)[0]?.shadowRoot?.querySelector('[data-pigeon-text]')?.textContent;
+const cardText = (window: ReturnType<typeof page>) => currentCard(window.document)?.querySelector('[data-pigeon-text]')?.textContent;
 const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
-test('showSaveToast: shows the message in a shadow root, announced to screen readers', () => {
+test('showSaveToast: shows the message in a closed shadow root on <html>, announced to screen readers', () => {
 	const window = page();
 	inject(window, { tone: 'success', text: 'Saved to Pigeon', durationMs: 3_000 });
 	assert.equal(hosts(window).length, 1);
 	assert.equal(cardText(window), 'Saved to Pigeon');
-	const card = hosts(window)[0].shadowRoot!.querySelector('[data-pigeon-card]')!;
+	// The page's scripts can't read the card, and the body's styles can't hide or move it.
+	assert.equal(hosts(window)[0].shadowRoot, null);
+	assert.equal(hosts(window)[0].parentElement, window.document.documentElement);
+	const card = currentCard(window.document)!;
 	assert.equal(card.getAttribute('role'), 'status');
 	assert.equal(card.getAttribute('data-tone'), 'success');
 	// The page's own text is untouched.
@@ -68,7 +77,7 @@ test('showSaveToast: shows the message in a shadow root, announced to screen rea
 test('showSaveToast: errors are alerts', () => {
 	const window = page();
 	inject(window, { tone: 'error', text: "Couldn't save.", durationMs: 6_000 });
-	assert.equal(hosts(window)[0].shadowRoot!.querySelector('[data-pigeon-card]')!.getAttribute('role'), 'alert');
+	assert.equal(currentCard(window.document)!.getAttribute('role'), 'alert');
 });
 
 test('showSaveToast: the result replaces "Saving…" instead of stacking a second card', () => {
@@ -83,8 +92,7 @@ test('showSaveToast: the result replaces "Saving…" instead of stacking a secon
 test('showSaveToast: text from the server is shown as text, never as markup', () => {
 	const window = page();
 	inject(window, { tone: 'error', text: "Couldn't save: <img src=x onerror=alert(1)>", durationMs: 6_000 });
-	const root = hosts(window)[0].shadowRoot!;
-	assert.equal(root.querySelector('img'), null);
+	assert.equal(currentCard(window.document)!.querySelector('img'), null);
 	assert.equal(cardText(window), "Couldn't save: <img src=x onerror=alert(1)>");
 });
 
@@ -108,8 +116,7 @@ test('showSaveToast: an earlier card\'s timer does not remove the newer card', a
 test('showSaveToast: clicking the card dismisses it', async () => {
 	const window = page();
 	inject(window, { tone: 'waiting', text: 'Not sent yet.', durationMs: 6_000 });
-	const card = hosts(window)[0].shadowRoot!.querySelector('[data-pigeon-card]') as HTMLElement;
-	card.click();
+	currentCard(window.document)!.click();
 	await wait(400);
 	assert.equal(hosts(window).length, 0);
 });
@@ -119,4 +126,36 @@ test('showSaveToast: works on a page without a body (an XHTML or framed document
 	window.document.body?.remove();
 	showSaveToast({ tone: 'success', text: 'Saved to Pigeon', durationMs: 3_000 }, window.document);
 	assert.equal(window.document.querySelectorAll(`#${TOAST_HOST_ID}`).length, 1);
+});
+
+test('showSaveToast: a message that lands late ("Saving…" after the result) is dropped', () => {
+	const window = page();
+	const base = Date.now() + 1_000_000;
+	showSaveToast({ tone: 'success', text: 'Saved to Pigeon', durationMs: 3_000 }, window.document, base + 2);
+	showSaveToast(SAVING_TOAST, window.document, base + 1);
+	assert.equal(cardText(window), 'Saved to Pigeon');
+	showSaveToast(SAVING_TOAST, window.document, base + 3);
+	assert.equal(cardText(window), 'Saving to Pigeon…');
+});
+
+test('showSaveToast: styles go through a constructed sheet where the browser has one (CSP can\'t block it)', () => {
+	const window = page();
+	// jsdom has no constructable stylesheets; stand in for the browser's.
+	const adopted: unknown[] = [];
+	class FakeSheet {
+		css = '';
+		replaceSync(css: string) {
+			this.css = css;
+		}
+	}
+	(window as unknown as { CSSStyleSheet: unknown }).CSSStyleSheet = FakeSheet;
+	Object.defineProperty(window.ShadowRoot.prototype, 'adoptedStyleSheets', {
+		configurable: true,
+		get: () => adopted,
+		set: (sheets: unknown[]) => adopted.splice(0, adopted.length, ...sheets),
+	});
+	inject(window, { tone: 'success', text: 'Saved to Pigeon', durationMs: 3_000 });
+	assert.equal(adopted.length, 1);
+	assert.match((adopted[0] as FakeSheet).css, /data-pigeon-card/);
+	assert.equal((currentCard(window.document)!.getRootNode() as ShadowRoot).querySelector('style'), null);
 });
