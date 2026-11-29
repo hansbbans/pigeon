@@ -4281,6 +4281,36 @@ final class ReaderAppModel {
 		return true
 	}
 
+	/// Whether dropping `item` on `folder` (`nil` for Feeds) would change
+	/// anything, so a drop that changes nothing can be refused up front.
+	func canDropFeed(_ item: ReaderFeedDragItem, onFolder folder: String?) -> Bool {
+		plannedDrop(item, onFolder: folder) != nil
+	}
+
+	/// A feed dragged onto a folder (or onto Feeds, `folder == nil`) in the library.
+	@discardableResult
+	func dropFeed(_ item: ReaderFeedDragItem, onFolder folder: String?) async -> Bool {
+		guard let (subscription, folders) = plannedDrop(item, onFolder: folder) else { return false }
+		return await moveFeed(subscription, toFolderNames: folders)
+	}
+
+	/// The dropped feed and its folders afterwards, or `nil` for a no-op drop.
+	/// Folders are compared by the titles the library shows them under, which
+	/// is what the drag and the drop targets carry.
+	private func plannedDrop(
+		_ item: ReaderFeedDragItem,
+		onFolder folder: String?,
+	) -> (FeedSubscription, [String])? {
+		guard let subscription = subscription(id: item.streamID) else { return nil }
+		let current = subscription.categories.map {
+			ReaderNavigationCatalog.categoryTitle(ReaderSubscriptionCategory(id: $0.id, label: $0.label))
+		}
+		guard let folders = ReaderFeedFolderDrop.folders(after: current, from: item.sourceFolder, to: folder) else {
+			return nil
+		}
+		return (subscription, folders)
+	}
+
 	@discardableResult
 	func unsubscribe(_ subscription: FeedSubscription) async -> Bool {
 		guard let context = accountContext() else { return false }

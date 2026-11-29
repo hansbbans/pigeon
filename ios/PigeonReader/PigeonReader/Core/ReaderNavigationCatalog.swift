@@ -113,7 +113,8 @@ nonisolated enum ReaderNavigationCatalog {
 			}
 	}
 
-	private static func categoryTitle(_ category: ReaderSubscriptionCategory) -> String {
+	/// The title a folder is shown (and dropped on) by.
+	static func categoryTitle(_ category: ReaderSubscriptionCategory) -> String {
 		if let label = category.label?.trimmingCharacters(in: .whitespacesAndNewlines), label.isEmpty == false {
 			return label
 		}

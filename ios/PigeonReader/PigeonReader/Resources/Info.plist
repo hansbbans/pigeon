@@ -73,5 +73,18 @@
 		<string>UIInterfaceOrientationLandscapeLeft</string>
 		<string>UIInterfaceOrientationLandscapeRight</string>
 	</array>
+	<key>UTExportedTypeDeclarations</key>
+	<array>
+		<dict>
+			<key>UTTypeConformsTo</key>
+			<array>
+				<string>public.data</string>
+			</array>
+			<key>UTTypeDescription</key>
+			<string>Pigeon Feed</string>
+			<key>UTTypeIdentifier</key>
+			<string>com.hans.pigeon.reader.feed</string>
+		</dict>
+	</array>
 </dict>
 </plist>
