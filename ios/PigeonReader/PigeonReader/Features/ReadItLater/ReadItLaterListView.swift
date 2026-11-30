@@ -1,7 +1,8 @@
 import SwiftUI
 
 /// The Read It Later queue. Editorial rows (thumbnail, serif title, quiet
-/// source line); actions live in each row's context menu, not in swipes.
+/// source line); a leading swipe archives (the read flag), and every other
+/// action lives in each row's context menu.
 struct ReadItLaterListView: View {
 	let collection: ReaderNavigationItem
 	@Environment(ReaderAppModel.self) private var model
@@ -33,6 +34,10 @@ struct ReadItLaterListView: View {
 							},
 						)
 						.listRowBackground(model.selectedArticleID == article.id ? Color.accentColor.opacity(0.1) : .clear)
+						.swipeActions(edge: .leading, allowsFullSwipe: true) {
+							archiveButton(for: article)
+								.tint(PigeonPalette.SwipeFill.tint)
+						}
 						.contextMenu { actions(for: article) }
 						.onScrollVisibilityChange(threshold: 0.5) { isVisible in
 							impressions.setRowVisible(article.id, isVisible)
@@ -129,12 +134,16 @@ struct ReadItLaterListView: View {
 		}
 	}
 
-	@ViewBuilder
-	private func actions(for article: Recommendation) -> some View {
+	private func archiveButton(for article: Recommendation) -> some View {
 		Button(article.isRead ? "Unarchive" : "Archive", systemImage: article.isRead ? "tray.and.arrow.up" : "archivebox") {
 			actionFeedbackCount &+= 1
 			Task { await model.setArchived(article, archived: !article.isRead) }
 		}
+	}
+
+	@ViewBuilder
+	private func actions(for article: Recommendation) -> some View {
+		archiveButton(for: article)
 		if let url = article.safeOriginalURL {
 			Link(destination: url) {
 				Label("Open Original", systemImage: "safari")
