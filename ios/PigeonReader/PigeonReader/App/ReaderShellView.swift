@@ -5,6 +5,9 @@ struct ReaderShellView: View {
 	@Environment(\.horizontalSizeClass) private var windowHorizontalSizeClass
 	@Environment(\.scenePhase) private var scenePhase
 	@State private var columnVisibility = NavigationSplitViewVisibility.all
+	/// Whether the window has room for library, list and story side by side;
+	/// nil until the shell is first laid out.
+	@State private var fitsThreeColumns: Bool?
 
 	var body: some View {
 		@Bindable var model = model
@@ -47,8 +50,8 @@ struct ReaderShellView: View {
 			} else {
 				NavigationSplitView(columnVisibility: $columnVisibility, preferredCompactColumn: splitViewColumn) {
 					ReaderHomeView()
-						// The system's widths (320 and 375) leave an iPad mini in
-						// portrait a narrower reading column than an iPhone has.
+						// Narrower than the system's 320 and 375, so an iPad mini
+						// in landscape keeps a story column of about 510pt.
 						.navigationSplitViewColumnWidth(min: 240, ideal: 280, max: 320)
 				} content: {
 					ReaderCollectionPane()
@@ -79,6 +82,22 @@ struct ReaderShellView: View {
 				.frame(maxWidth: .infinity, maxHeight: .infinity)
 				.background(.background)
 			}
+		}
+		.onGeometryChange(for: Bool.self) { proxy in
+			ReaderSplitLayout.fitsThreeColumns(windowWidth: proxy.size.width)
+		} action: { fits in
+			fitsThreeColumns = fits
+		}
+		.onChange(of: splitColumnsKey, initial: true) { old, key in
+			// Held by the shell rather than the split view, so the columns
+			// stay right while Cards or the startup screen covers it.
+			guard let fits = key.fitsThreeColumns else { return }
+			columnVisibility = ReaderSplitLayout.columnVisibility(
+				current: columnVisibility,
+				fitsThreeColumns: fits,
+				previouslyFit: old.fitsThreeColumns,
+				isReadingStory: key.isReadingStory,
+			)
 		}
 		// Everything below the shell navigates with this size class, so a
 		// regular window in Cards gets the phone's stack navigation and
@@ -179,6 +198,15 @@ struct ReaderShellView: View {
 		)
 	}
 
+	/// What decides Reeder's split view columns (see `ReaderSplitLayout`).
+	private var splitColumnsKey: ReaderSplitColumnsKey {
+		ReaderSplitColumnsKey(
+			fitsThreeColumns: fitsThreeColumns,
+			isReadingStory: model.preferredCompactColumn == .detail && model.selectedArticle != nil,
+			selectionRequestCount: model.selectionRequestCount,
+		)
+	}
+
 	private var splitViewColumn: Binding<NavigationSplitViewColumn> {
 		Binding(
 			get: {
@@ -198,6 +226,12 @@ struct ReaderShellView: View {
 		.environment(PreviewData.makeModel())
 }
 #endif
+
+private struct ReaderSplitColumnsKey: Equatable {
+	let fitsThreeColumns: Bool?
+	let isReadingStory: Bool
+	let selectionRequestCount: Int
+}
 
 private struct ReaderRegularColumnKey: Equatable {
 	let sizeClass: UserInterfaceSizeClass?
