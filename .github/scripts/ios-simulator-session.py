@@ -45,7 +45,7 @@ def ios_version(runtime):
     so CI never reserves or creates simulators on them."""
     _, separator, version = runtime.rpartition(".iOS-")
     parts = version.split("-")
-    if not separator or not all(part.isdigit() for part in parts):
+    if not separator or not all(part.isdecimal() for part in parts):
         return None
     return tuple(map(int, parts))
 
@@ -74,7 +74,7 @@ def ensure(wanted):
     every one is in use (booted in Simulator or by another session), create a
     separate "(Pigeon CI)" device rather than take one over. Created devices
     are on the newest installed iOS runtime and are kept for later runs."""
-    family = [device for runtime, group in devices().items() if ios_version(runtime)
+    family = [device for runtime, group in devices().items() if ios_version(runtime) is not None
               for device in group if device["name"].startswith(wanted)]
     if any(device["state"] == "Shutdown" for device in family):
         return
@@ -82,9 +82,9 @@ def ensure(wanted):
     runtimes = json.loads(run("xcrun", "simctl", "list", "runtimes", "--json"))["runtimes"]
     matching = [device_type for device_type in device_types if device_type["name"].startswith(wanted)]
     available = [runtime for runtime in runtimes
-                 if runtime.get("isAvailable") and ios_version(runtime["identifier"])]
+                 if runtime.get("isAvailable") and ios_version(runtime["identifier"]) is not None]
     if not matching or not available:
-        raise RuntimeError("No simulator device type or iOS runtime is installed for " + wanted)
+        raise RuntimeError("No simulator device type or general iOS runtime (device-specific runtimes are skipped) is installed for " + wanted)
     newest = max(available, key=lambda runtime: ios_version(runtime["identifier"]))
     # The device type list includes retired hardware ("iPad mini 4") that a
     # current runtime refuses, so choose among the types the runtime supports.

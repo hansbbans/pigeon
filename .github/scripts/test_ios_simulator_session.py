@@ -14,6 +14,13 @@ spec.loader.exec_module(session)
 
 
 class SimulatorOwnershipTests(unittest.TestCase):
+    def test_ios_version_reads_only_general_ios_runtimes(self):
+        prefix = "com.apple.CoreSimulator.SimRuntime."
+        self.assertEqual(session.ios_version(prefix + "iOS-26-5"), (26, 5))
+        self.assertEqual(session.ios_version(prefix + "iOS-27-2-1"), (27, 2, 1))
+        for other in ("iOS-27-2-iPhone19-4", "watchOS-26-5", "visionOS-26-0", "iOS-", "iOS-27-", "iOS-27--2"):
+            self.assertIsNone(session.ios_version(prefix + other), other)
+
     def test_detects_targeted_build_and_native_test_descendants(self):
         self.assertTrue(session.active_use("owned", [(1, 0, "xcodebuild -destination id=owned")]))
         self.assertTrue(session.active_use("owned", [(1, 0, "launchd_sim /Devices/owned/data"), (2, 1, "PigeonReaderUITests-Runner")]))
