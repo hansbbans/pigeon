@@ -149,6 +149,10 @@ final class ReaderAppModel {
 	var password = ""
 	private(set) var selectedNavigationID = ReaderSection.forYou.rawValue
 	var selectedArticleID: String?
+	/// Counts lists and stories chosen, including the ones already open, so a
+	/// narrow split view closes the column covering a choice (`ReaderShellView`).
+	/// Background changes to the selection do not count.
+	private(set) var selectionRequestCount = 0
 	var preferredCompactColumn: NavigationSplitViewColumn = .sidebar {
 		didSet {
 			if preferredCompactColumn != oldValue { scheduleRestorationSave() }
@@ -3096,6 +3100,7 @@ final class ReaderAppModel {
 			preferredCompactColumn = .content
 		}
 		reconcileSelection(for: collectionID)
+		selectionRequestCount += 1
 		scheduleRestorationSave()
 	}
 
@@ -3147,6 +3152,7 @@ final class ReaderAppModel {
 		selectedArticleID = article.id
 		selectedArticleIDs[selectedNavigationID] = article.id
 		preferredCompactColumn = .detail
+		selectionRequestCount += 1
 		scheduleRestorationSave()
 	}
 

@@ -5,7 +5,9 @@ struct ReaderShellView: View {
 	@Environment(\.horizontalSizeClass) private var windowHorizontalSizeClass
 	@Environment(\.scenePhase) private var scenePhase
 	@State private var columnVisibility = NavigationSplitViewVisibility.all
-	@State private var fitsThreeColumns = true
+	/// Whether the window has room for library, list and story side by side;
+	/// nil until the shell is first laid out.
+	@State private var fitsThreeColumns: Bool?
 
 	var body: some View {
 		@Bindable var model = model
@@ -67,22 +69,6 @@ struct ReaderShellView: View {
 				.environment(\.readerWindowHorizontalSizeClass, horizontalSizeClass)
 				.allowsHitTesting(showsCompactArticle == false)
 				.accessibilityHidden(showsCompactArticle)
-				.onChange(of: model.selectedNavigationID) {
-					columnVisibility = ReaderSplitLayout.columnVisibilityAfterChoosingList(
-						columnVisibility,
-						fitsThreeColumns: fitsThreeColumns,
-					)
-				}
-				.onChange(of: model.selectedArticleID) { _, articleID in
-					// Opening a story moves the compact column to `.detail`; a
-					// list change restoring its remembered story leaves it on
-					// `.content`, so the list it opened stays up.
-					guard articleID != nil, model.preferredCompactColumn == .detail else { return }
-					columnVisibility = ReaderSplitLayout.columnVisibilityAfterOpeningStory(
-						columnVisibility,
-						fitsThreeColumns: fitsThreeColumns,
-					)
-				}
 			}
 
 			if model.isInitialLibraryLoading == false, showsCompactArticle, let article = model.selectedArticle {
@@ -100,14 +86,17 @@ struct ReaderShellView: View {
 		.onGeometryChange(for: Bool.self) { proxy in
 			ReaderSplitLayout.fitsThreeColumns(windowWidth: proxy.size.width)
 		} action: { fits in
-			// An iPad in portrait has no room for three columns: it shows the
-			// list, or the story across the window (see `ReaderSplitLayout`).
-			// Crossing the threshold (a rotation, a resized window) resets the
-			// columns to the ones that fit.
 			fitsThreeColumns = fits
+		}
+		.onChange(of: splitColumnsKey, initial: true) { old, key in
+			// Held by the shell rather than the split view, so the columns
+			// stay right while Cards or the startup screen covers it.
+			guard let fits = key.fitsThreeColumns else { return }
 			columnVisibility = ReaderSplitLayout.columnVisibility(
+				current: columnVisibility,
 				fitsThreeColumns: fits,
-				isReadingStory: model.preferredCompactColumn == .detail && model.selectedArticle != nil,
+				previouslyFit: old.fitsThreeColumns,
+				isReadingStory: key.isReadingStory,
 			)
 		}
 		// Everything below the shell navigates with this size class, so a
@@ -209,6 +198,15 @@ struct ReaderShellView: View {
 		)
 	}
 
+	/// What decides Reeder's split view columns (see `ReaderSplitLayout`).
+	private var splitColumnsKey: ReaderSplitColumnsKey {
+		ReaderSplitColumnsKey(
+			fitsThreeColumns: fitsThreeColumns,
+			isReadingStory: model.preferredCompactColumn == .detail && model.selectedArticle != nil,
+			selectionRequestCount: model.selectionRequestCount,
+		)
+	}
+
 	private var splitViewColumn: Binding<NavigationSplitViewColumn> {
 		Binding(
 			get: {
@@ -228,6 +226,12 @@ struct ReaderShellView: View {
 		.environment(PreviewData.makeModel())
 }
 #endif
+
+private struct ReaderSplitColumnsKey: Equatable {
+	let fitsThreeColumns: Bool?
+	let isReadingStory: Bool
+	let selectionRequestCount: Int
+}
 
 private struct ReaderRegularColumnKey: Equatable {
 	let sizeClass: UserInterfaceSizeClass?

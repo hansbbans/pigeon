@@ -57,7 +57,7 @@ final class PigeonDeviceLayoutUITests: XCTestCase {
 		let isLandscape = orientation.isLandscape
 		let isNarrowPad = isPad && isLandscape == false
 		if isNarrowPad {
-			showSidebarButton().tap()
+			tapShowSidebar(recorder, "The list offers the sidebar button")
 		}
 		let sidebar = element("reader-sidebar")
 		recorder.expect(sidebar.waitForExistence(timeout: 20), "Reeder opens on the library list")
@@ -68,11 +68,11 @@ final class PigeonDeviceLayoutUITests: XCTestCase {
 		let forYou = hittableButton("reader-sidebar-item-forYou")
 		recorder.expect(forYou.exists && forYou.isHittable, "The library offers For You")
 		if isNarrowPad {
-			// For You is already open under the slid-over library. Choosing
-			// another list closes the library over it; then back to For You.
-			for (index, identifier) in ["reader-sidebar-item-unread", "reader-sidebar-item-forYou"].enumerated() {
+			// For You is already open under the slid-over library. Choosing a
+			// list closes the library over it, the open one included.
+			for (index, identifier) in ["reader-sidebar-item-forYou", "reader-sidebar-item-unread", "reader-sidebar-item-forYou"].enumerated() {
 				if index > 0 {
-					showSidebarButton().tap()
+					tapShowSidebar(recorder, "The list offers the sidebar button")
 				}
 				let row = hittableButton(identifier)
 				recorder.expect(row.exists && row.isHittable, "The slid-over library offers \(identifier)")
@@ -96,13 +96,21 @@ final class PigeonDeviceLayoutUITests: XCTestCase {
 			let classicReader = app.scrollViews["article-reader-scroll-view"]
 			recorder.expect(spansWindow(classicReader), "A story opened in portrait spans the window")
 			recorder.capture("reader-classic")
-			showSidebarButton().tap()
+			tapShowSidebar(recorder, "The story offers the sidebar button")
 			let listMenu = app.buttons["article-list-more"]
 			recorder.expect(
 				listMenu.waitForExistence(timeout: 5) && listMenu.isHittable,
 				"The sidebar button brings the list back over the story",
 			)
 			recorder.capture("list-over-story")
+			// Choosing the open story again returns to it.
+			let openRow = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Designing calmer tools"))
+				.allElementsBoundByIndex.first { $0.exists && $0.isHittable }
+			recorder.expect(openRow != nil, "The list over the story offers the open story")
+			openRow?.tap()
+			recorder.expect(spansWindow(classicReader), "Choosing the open story closes the list over it")
+			tapShowSidebar(recorder, "The story offers the sidebar button")
+			recorder.expect(listMenu.waitForExistence(timeout: 5) && listMenu.isHittable, "The list comes back for its menu")
 		}
 
 		// Settings, from the list's menu.
@@ -231,12 +239,20 @@ final class PigeonDeviceLayoutUITests: XCTestCase {
 		cards.tap()
 	}
 
-	/// The split view's sidebar button. iOS 27 also keeps a hidden copy in the
-	/// covered column, so take the one that can be tapped.
-	private func showSidebarButton() -> XCUIElement {
+	/// Taps the split view's sidebar button. iOS 27 also keeps a hidden copy
+	/// in the covered column, so it waits for the one that can be tapped.
+	private func tapShowSidebar(_ recorder: PigeonLayoutRecorder, _ expectation: String) {
 		let query = app.buttons.matching(NSPredicate(format: "label == %@", "Show Sidebar"))
-		_ = query.firstMatch.waitForExistence(timeout: 10)
-		return query.allElementsBoundByIndex.first { $0.exists && $0.isHittable } ?? query.firstMatch
+		let deadline = Date().addingTimeInterval(10)
+		var button: XCUIElement?
+		while button == nil, Date() < deadline {
+			button = query.allElementsBoundByIndex.first { $0.exists && $0.isHittable }
+			if button == nil {
+				RunLoop.current.run(until: Date().addingTimeInterval(0.25))
+			}
+		}
+		recorder.expect(button != nil, expectation)
+		button?.tap()
 	}
 
 	private func element(_ identifier: String) -> XCUIElement {
