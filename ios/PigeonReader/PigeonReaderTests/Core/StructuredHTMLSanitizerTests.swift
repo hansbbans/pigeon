@@ -287,7 +287,9 @@ struct StructuredHTMLSanitizerTests {
 		let allo = try #require(values["allo"] as? [String: Any])
 		let alloWidth = try #require(allo["width"] as? Double)
 
-		#expect((initial["family"] as? String)?.hasPrefix("\"Geist Serif\"") == true)
+		// iOS 26 quotes the multi-word family name in computed styles; iOS 27 does not.
+		let initialFamily = (initial["family"] as? String)?.replacing("\"", with: "")
+		#expect(initialFamily?.hasPrefix("Geist Serif,") == true, "initial family: \(String(describing: initial["family"]))")
 		#expect(initial["width"] as? Double == geistWidth)
 		#expect((bookerly["family"] as? String)?.hasPrefix("Bookerly") == true)
 		#expect(abs(geistWidth - fallback) > 1, "Geist Serif must load, not fall back: \(json)")

@@ -1088,6 +1088,27 @@ final class PigeonReaderUITests: XCTestCase {
 		XCTAssertFalse(short.exists)
 	}
 
+	func testReadItLaterLeadingSwipeArchivesAndUnarchives() throws {
+		app.launchArguments = ["-reader-sample-data", "-reader-show-saved", "-reader-reset-reader-state"]
+		app.launchWithoutAnimations()
+
+		let short = app.staticTexts["Notes on short reads"]
+		XCTAssertTrue(short.waitForExistence(timeout: 10))
+		short.swipeRight()
+		let archive = app.buttons["Archive"]
+		XCTAssertTrue(archive.waitForExistence(timeout: 5), "The leading swipe marks a saved item read")
+		archive.tap()
+		XCTAssertTrue(short.waitForNonExistence(timeout: 5))
+
+		chooseSavedOption(menu: "saved-filter", option: "Archive")
+		XCTAssertTrue(short.waitForExistence(timeout: 5))
+		short.swipeRight()
+		let unarchive = app.buttons["Unarchive"]
+		XCTAssertTrue(unarchive.waitForExistence(timeout: 5))
+		unarchive.tap()
+		XCTAssertTrue(short.waitForNonExistence(timeout: 5))
+	}
+
 	func testPendingSavedItemPreparesThenShowsTheArticle() throws {
 		app.launchArguments = ["-reader-sample-data", "-reader-show-saved", "-reader-reset-reader-state"]
 		app.launchWithoutAnimations()
