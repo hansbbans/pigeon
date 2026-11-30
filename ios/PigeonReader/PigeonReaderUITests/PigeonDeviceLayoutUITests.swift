@@ -51,13 +51,13 @@ final class PigeonDeviceLayoutUITests: XCTestCase {
 		let isPad = UIDevice.current.userInterfaceIdiom == .pad
 
 		// Reeder (the UI-test reset's look) has no Home: it opens on the
-		// library list. An iPad in landscape shows it beside the open list; in
-		// portrait the list and the story fill the window and the library is
-		// behind the sidebar button.
+		// library list. An iPad in landscape shows it beside the open list. In
+		// portrait three columns do not fit: the window shows the list, or the
+		// story across it, and the library is behind the sidebar button.
 		let isLandscape = orientation.isLandscape
-		let showSidebar = app.buttons["Show Sidebar"]
-		if isPad, isLandscape == false, showSidebar.waitForExistence(timeout: 10), showSidebar.isHittable {
-			showSidebar.tap()
+		let isNarrowPad = isPad && isLandscape == false
+		if isNarrowPad {
+			showSidebarButton().tap()
 		}
 		let sidebar = element("reader-sidebar")
 		recorder.expect(sidebar.waitForExistence(timeout: 20), "Reeder opens on the library list")
@@ -67,11 +67,18 @@ final class PigeonDeviceLayoutUITests: XCTestCase {
 		// A story list in Reeder rows.
 		let forYou = hittableButton("reader-sidebar-item-forYou")
 		recorder.expect(forYou.exists && forYou.isHittable, "The library offers For You")
-		if isPad, isLandscape == false {
-			// For You is already open under the library's overlay; tapping the
-			// open list leaves the overlay up, as with the stock sidebar. A tap
-			// on the story column closes it.
-			app.coordinate(withNormalizedOffset: CGVector(dx: 0.85, dy: 0.5)).tap()
+		if isNarrowPad {
+			// For You is already open under the slid-over library. Choosing
+			// another list closes the library over it; then back to For You.
+			for (index, identifier) in ["reader-sidebar-item-unread", "reader-sidebar-item-forYou"].enumerated() {
+				if index > 0 {
+					showSidebarButton().tap()
+				}
+				let row = hittableButton(identifier)
+				recorder.expect(row.exists && row.isHittable, "The slid-over library offers \(identifier)")
+				row.tap()
+				recorder.expect(sidebar.waitForNonExistence(timeout: 5), "Choosing \(identifier) closes the library")
+			}
 		} else {
 			forYou.tap()
 		}
@@ -81,6 +88,22 @@ final class PigeonDeviceLayoutUITests: XCTestCase {
 			recorder.expect(forYou.exists && forYou.isHittable, "An iPad in landscape keeps the library beside the list")
 		}
 		recorder.capture("list-classic")
+
+		if isNarrowPad {
+			// A story opened in portrait takes the window; the sidebar button
+			// brings the list back over it.
+			firstStory.tap()
+			let classicReader = app.scrollViews["article-reader-scroll-view"]
+			recorder.expect(spansWindow(classicReader), "A story opened in portrait spans the window")
+			recorder.capture("reader-classic")
+			showSidebarButton().tap()
+			let listMenu = app.buttons["article-list-more"]
+			recorder.expect(
+				listMenu.waitForExistence(timeout: 5) && listMenu.isHittable,
+				"The sidebar button brings the list back over the story",
+			)
+			recorder.capture("list-over-story")
+		}
 
 		// Settings, from the list's menu.
 		let more = app.buttons["article-list-more"]
@@ -206,6 +229,14 @@ final class PigeonDeviceLayoutUITests: XCTestCase {
 			return
 		}
 		cards.tap()
+	}
+
+	/// The split view's sidebar button. iOS 27 also keeps a hidden copy in the
+	/// covered column, so take the one that can be tapped.
+	private func showSidebarButton() -> XCUIElement {
+		let query = app.buttons.matching(NSPredicate(format: "label == %@", "Show Sidebar"))
+		_ = query.firstMatch.waitForExistence(timeout: 10)
+		return query.allElementsBoundByIndex.first { $0.exists && $0.isHittable } ?? query.firstMatch
 	}
 
 	private func element(_ identifier: String) -> XCUIElement {

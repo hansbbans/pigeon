@@ -5,6 +5,7 @@ struct ReaderShellView: View {
 	@Environment(\.horizontalSizeClass) private var windowHorizontalSizeClass
 	@Environment(\.scenePhase) private var scenePhase
 	@State private var columnVisibility = NavigationSplitViewVisibility.all
+	@State private var fitsThreeColumns = true
 
 	var body: some View {
 		@Bindable var model = model
@@ -47,8 +48,8 @@ struct ReaderShellView: View {
 			} else {
 				NavigationSplitView(columnVisibility: $columnVisibility, preferredCompactColumn: splitViewColumn) {
 					ReaderHomeView()
-						// The system's widths (320 and 375) leave an iPad mini in
-						// portrait a narrower reading column than an iPhone has.
+						// Narrower than the system's 320 and 375, so an iPad mini
+						// in landscape keeps a story column of about 510pt.
 						.navigationSplitViewColumnWidth(min: 240, ideal: 280, max: 320)
 				} content: {
 					ReaderCollectionPane()
@@ -66,6 +67,22 @@ struct ReaderShellView: View {
 				.environment(\.readerWindowHorizontalSizeClass, horizontalSizeClass)
 				.allowsHitTesting(showsCompactArticle == false)
 				.accessibilityHidden(showsCompactArticle)
+				.onChange(of: model.selectedNavigationID) {
+					columnVisibility = ReaderSplitLayout.columnVisibilityAfterChoosingList(
+						columnVisibility,
+						fitsThreeColumns: fitsThreeColumns,
+					)
+				}
+				.onChange(of: model.selectedArticleID) { _, articleID in
+					// Opening a story moves the compact column to `.detail`; a
+					// list change restoring its remembered story leaves it on
+					// `.content`, so the list it opened stays up.
+					guard articleID != nil, model.preferredCompactColumn == .detail else { return }
+					columnVisibility = ReaderSplitLayout.columnVisibilityAfterOpeningStory(
+						columnVisibility,
+						fitsThreeColumns: fitsThreeColumns,
+					)
+				}
 			}
 
 			if model.isInitialLibraryLoading == false, showsCompactArticle, let article = model.selectedArticle {
@@ -79,6 +96,19 @@ struct ReaderShellView: View {
 				.frame(maxWidth: .infinity, maxHeight: .infinity)
 				.background(.background)
 			}
+		}
+		.onGeometryChange(for: Bool.self) { proxy in
+			ReaderSplitLayout.fitsThreeColumns(windowWidth: proxy.size.width)
+		} action: { fits in
+			// An iPad in portrait has no room for three columns: it shows the
+			// list, or the story across the window (see `ReaderSplitLayout`).
+			// Crossing the threshold (a rotation, a resized window) resets the
+			// columns to the ones that fit.
+			fitsThreeColumns = fits
+			columnVisibility = ReaderSplitLayout.columnVisibility(
+				fitsThreeColumns: fits,
+				isReadingStory: model.preferredCompactColumn == .detail && model.selectedArticle != nil,
+			)
 		}
 		// Everything below the shell navigates with this size class, so a
 		// regular window in Cards gets the phone's stack navigation and
