@@ -38,6 +38,18 @@ def active_use(udid, rows):
     return False
 
 
+def ios_version(runtime):
+    """The version of a general iOS runtime, like (26, 5) for "...iOS-26-5", or
+    None for anything else. Xcode also installs runtimes built for one new
+    device ("...iOS-27-2-iPhone19-4"), which cannot hold other device types,
+    so CI never reserves or creates simulators on them."""
+    _, separator, version = runtime.rpartition(".iOS-")
+    parts = version.split("-")
+    if not separator or not all(part.isdigit() for part in parts):
+        return None
+    return tuple(map(int, parts))
+
+
 # How long to wait for a booted device to finish starting up.
 BOOT_TIMEOUT_SECONDS = 300
 
@@ -62,7 +74,7 @@ def ensure(wanted):
     every one is in use (booted in Simulator or by another session), create a
     separate "(Pigeon CI)" device rather than take one over. Created devices
     are on the newest installed iOS runtime and are kept for later runs."""
-    family = [device for runtime, group in devices().items() if ".iOS-" in runtime
+    family = [device for runtime, group in devices().items() if ios_version(runtime)
               for device in group if device["name"].startswith(wanted)]
     if any(device["state"] == "Shutdown" for device in family):
         return
@@ -70,10 +82,10 @@ def ensure(wanted):
     runtimes = json.loads(run("xcrun", "simctl", "list", "runtimes", "--json"))["runtimes"]
     matching = [device_type for device_type in device_types if device_type["name"].startswith(wanted)]
     available = [runtime for runtime in runtimes
-                 if runtime.get("isAvailable") and ".iOS-" in runtime["identifier"]]
+                 if runtime.get("isAvailable") and ios_version(runtime["identifier"])]
     if not matching or not available:
         raise RuntimeError("No simulator device type or iOS runtime is installed for " + wanted)
-    newest = max(available, key=lambda runtime: tuple(map(int, runtime["identifier"].rsplit(".iOS-", 1)[1].split("-"))))
+    newest = max(available, key=lambda runtime: ios_version(runtime["identifier"]))
     # The device type list includes retired hardware ("iPad mini 4") that a
     # current runtime refuses, so choose among the types the runtime supports.
     supported = [device_type for device_type in newest.get("supportedDeviceTypes", [])
@@ -99,9 +111,9 @@ def start():
     booted = [d["udid"] for group in snapshot.values() for d in group if d["state"] != "Shutdown"]
     candidates = []
     for runtime, group in snapshot.items():
-        if ".iOS-" not in runtime:
+        version = ios_version(runtime)
+        if version is None:
             continue
-        version = tuple(map(int, runtime.rsplit(".iOS-", 1)[1].split("-")))
         for device in group:
             rank = preference(device["name"], wanted)
             if device["state"] == "Shutdown" and rank is not None:

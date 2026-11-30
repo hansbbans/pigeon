@@ -64,6 +64,17 @@ class SimulatorOwnershipTests(unittest.TestCase):
         self.assertEqual(record["preexisting_booted"], ["preexisting"])
         self.assertEqual(lock_target, ownership)
 
+    def test_start_skips_a_runtime_built_for_one_device(self):
+        # Xcode can install a runtime for a single new device, such as
+        # "iOS-27-2-iPhone19-4"; its identifier is not a plain version.
+        snapshot = {
+            "com.apple.CoreSimulator.SimRuntime.iOS-27-2-iPhone19-4": [{"name": "iPhone 19", "udid": "device-only", "state": "Shutdown"}],
+            "com.apple.CoreSimulator.SimRuntime.iOS-26-5": [{"name": "iPhone 17", "udid": "owned", "state": "Shutdown"}],
+        }
+        record, calls, _, _ = self.run_start(snapshot)
+        self.assertEqual(record["udid"], "owned")
+        self.assertEqual(calls[0], call(["xcrun", "simctl", "boot", "owned"], check=True))
+
     def test_boot_that_never_finishes_still_owns_the_device_and_continues(self):
         snapshot = {"com.apple.CoreSimulator.SimRuntime.iOS-26-5": [{"name": "iPhone 17", "udid": "owned", "state": "Shutdown"}]}
         outcomes = [None, session.subprocess.TimeoutExpired("bootstatus", session.BOOT_TIMEOUT_SECONDS)]
@@ -116,6 +127,16 @@ class SimulatorOwnershipTests(unittest.TestCase):
         with patch.object(session, "devices", return_value=snapshot), patch.object(session, "run", side_effect=[device_types, runtimes]), patch.object(session.subprocess, "run") as command:
             session.ensure("iPad mini")
         command.assert_called_once_with(["xcrun", "simctl", "create", "iPad mini (A17 Pro)", "type.mini-a17", "com.apple.CoreSimulator.SimRuntime.iOS-26-5"], check=True)
+
+    def test_ensure_never_creates_on_a_runtime_built_for_one_device(self):
+        device_types = json.dumps({"devicetypes": [{"name": "iPhone 17", "identifier": "type.iphone-17"}]})
+        runtimes = json.dumps({"runtimes": [
+            {"identifier": "com.apple.CoreSimulator.SimRuntime.iOS-26-5", "isAvailable": True},
+            {"identifier": "com.apple.CoreSimulator.SimRuntime.iOS-27-2-iPhone19-4", "isAvailable": True},
+        ]})
+        with patch.object(session, "devices", return_value={}), patch.object(session, "run", side_effect=[device_types, runtimes]), patch.object(session.subprocess, "run") as command:
+            session.ensure("iPhone 17")
+        command.assert_called_once_with(["xcrun", "simctl", "create", "iPhone 17", "type.iphone-17", "com.apple.CoreSimulator.SimRuntime.iOS-26-5"], check=True)
 
     def test_ensure_prefers_the_exactly_named_device_type(self):
         device_types = json.dumps({"devicetypes": [
