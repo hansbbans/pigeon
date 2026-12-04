@@ -39,8 +39,58 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  ci_evidence:
+    name: Check CI evidence
+    runs-on: ubuntu-latest
+    # Wait up to 20 minutes off the Mac runner if main push CI is already running
+    # for this exact commit, so internal releases reuse it instead of fighting
+    # for the runner lock and re-running the full UI suite.
+    timeout-minutes: 25
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      reuse_ci: ${{ steps.ci_evidence.outputs.reuse_ci }}
+      ci_run_id: ${{ steps.ci_evidence.outputs.ci_run_id }}
+      ci_run_attempt: ${{ steps.ci_evidence.outputs.ci_run_attempt }}
+    steps:
+      - name: Check out main
+        uses: actions/checkout@v5
+        with:
+          ref: main
+          fetch-depth: 1
+
+      - name: Require the dispatched main commit
+        shell: bash
+        env:
+          EXPECTED_RELEASE_SHA: ${{ inputs.expected_sha }}
+        run: bash scripts/require-testflight-commit.sh
+
+      - name: Require a main-branch dispatch
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "$GITHUB_REF_NAME" != "main" ]]; then
+            echo "Trigger this workflow from the main branch." >&2
+            exit 1
+          fi
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+
+      - name: Check exact-commit CI evidence
+        id: ci_evidence
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FORCE_FULL_TESTS: ${{ inputs.force_full_tests }}
+          ALLOW_SMOKE_CI_REUSE: ${{ inputs.internal_only }}
+          CI_WAIT_TIMEOUT_SECONDS: "1200"
+        run: node scripts/testflight-ci-gate.mjs
+
   upload:
     name: Build and upload
+    needs: ci_evidence
     runs-on:
       - self-hosted
       - macOS
@@ -56,9 +106,9 @@ jobs:
     outputs:
       marketing_version: ${{ steps.release_metadata.outputs.marketing_version }}
       build_number: ${{ steps.release_metadata.outputs.build_number }}
-      reused_ci: ${{ steps.ci_evidence.outputs.reuse_ci }}
-      ci_run_id: ${{ steps.ci_evidence.outputs.ci_run_id }}
-      ci_run_attempt: ${{ steps.ci_evidence.outputs.ci_run_attempt }}
+      reused_ci: ${{ needs.ci_evidence.outputs.reuse_ci }}
+      ci_run_id: ${{ needs.ci_evidence.outputs.ci_run_id }}
+      ci_run_attempt: ${{ needs.ci_evidence.outputs.ci_run_attempt }}
     env:
       APP_DIRECTORY: ios/PigeonReader
       BUNDLE_ID: com.hans.pigeon.reader
@@ -116,19 +166,12 @@ jobs:
           xcodebuild -version
           swift --version
 
-      - name: Check exact-commit CI evidence
-        id: ci_evidence
-        env:
-          GH_TOKEN: ${{ github.token }}
-          FORCE_FULL_TESTS: ${{ inputs.force_full_tests }}
-        run: node scripts/testflight-ci-gate.mjs
-
       - name: Install Worker dependencies
-        if: steps.ci_evidence.outputs.reuse_ci != 'true'
+        if: needs.ci_evidence.outputs.reuse_ci != 'true'
         run: npm ci
 
       - name: Run Worker tests and type checking
-        if: steps.ci_evidence.outputs.reuse_ci != 'true'
+        if: needs.ci_evidence.outputs.reuse_ci != 'true'
         run: |
           set -euo pipefail
           npm test
@@ -153,25 +196,33 @@ jobs:
 
       - name: Select an available iPhone simulator
         id: simulator
-        if: steps.ci_evidence.outputs.reuse_ci != 'true'
+        if: needs.ci_evidence.outputs.reuse_ci != 'true'
         run: .github/scripts/select-ios-simulator.sh
 
-      # Without reusable full-suite CI evidence, the release runs the whole
-      # scheme: every unit test and every UI test. Never add -only-testing here;
-      # smoke runs are not release evidence.
+      # Without reusable CI evidence, run all unit tests and UI tests. Motion
+      # hitch benchmarks run in the nightly CI suite and are skipped here unless
+      # force_full_tests is set.
       - name: Run Pigeon tests
         timeout-minutes: 60
-        if: steps.ci_evidence.outputs.reuse_ci != 'true'
+        if: needs.ci_evidence.outputs.reuse_ci != 'true'
+        env:
+          FORCE_FULL_TESTS: ${{ inputs.force_full_tests }}
         run: |
           set -o pipefail
-          xcodebuild test \
-            -jobs 2 \
-            -project "$PROJECT" \
-            -scheme "$SCHEME" \
-            -destination "${{ steps.simulator.outputs.destination }}" \
-            -parallel-testing-enabled NO \
-            -derivedDataPath "$DERIVED_DATA_PATH" \
-            CODE_SIGNING_ALLOWED=NO
+          test_args=(
+            test
+            -jobs 2
+            -project "$PROJECT"
+            -scheme "$SCHEME"
+            -destination "${{ steps.simulator.outputs.destination }}"
+            -parallel-testing-enabled NO
+            -derivedDataPath "$DERIVED_DATA_PATH"
+          )
+          if [[ "$FORCE_FULL_TESTS" != "true" ]]; then
+            test_args+=(-skip-testing:PigeonReaderUITests/PigeonMotionPerformanceUITests)
+          fi
+          test_args+=(CODE_SIGNING_ALLOWED=NO)
+          xcodebuild "${test_args[@]}"
 
       - name: Compute build number
         id: build_number
@@ -536,11 +587,7 @@ jobs:
     name: Verify App Store Connect build
     needs: upload
     if: ${{ needs.upload.result == 'success' }}
-    runs-on:
-      - self-hosted
-      - macOS
-      - ARM64
-      - pigeon-ci
+    runs-on: ubuntu-latest
     timeout-minutes: 30
     environment: testflight
     env:
@@ -563,6 +610,10 @@ jobs:
         with:
           ref: ${{ github.sha }}
           fetch-depth: 1
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
 
       - name: Verify exact build and TestFlight group availability
         shell: bash
