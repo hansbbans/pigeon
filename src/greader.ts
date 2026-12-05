@@ -645,7 +645,11 @@ async function selectStreamRowIds(options: {
 	}
 
 	if (options.excludeTag === 'user/-/state/com.google/read') {
-		sql += ' AND i.is_read = 0';
+		// D1 keeps no table statistics, so for "starred and unread" SQLite picks
+		// the unread index (thousands of rows, each read whole to check its star)
+		// over the starred one (a handful). The unary plus keeps this term off
+		// the indexes; it still filters the same rows.
+		sql += options.streamId === 'user/-/state/com.google/starred' ? ' AND +i.is_read = 0' : ' AND i.is_read = 0';
 	}
 	const olderThanSeconds = options.olderThanUnix ? parseInt(options.olderThanUnix, 10) : NaN;
 	const olderThanDate = Number.isFinite(olderThanSeconds) ? new Date(olderThanSeconds * 1000) : null;
