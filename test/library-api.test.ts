@@ -140,7 +140,9 @@ test('listing article payloads carry no body fields and otherwise match sync', a
 	assert.equal(article.html, undefined);
 	assert.equal(article.text, undefined);
 	assert.equal(article.isPaywalled, undefined);
-	const { html: _html, text: _text, isPaywalled: _isPaywalled, ...syncMetadata } = syncArticle.payload;
+	assert.equal(article.contentVersion, undefined);
+	assert.equal(syncArticle.payload.contentVersion, '0', 'sync reports the version of the body it sends');
+	const { html: _html, text: _text, isPaywalled: _isPaywalled, contentVersion: _contentVersion, ...syncMetadata } = syncArticle.payload;
 	assert.deepEqual(article, syncMetadata);
 	assert.match(article.receivedAt as string, /^\d{4}-\d{2}-\d{2}T.*Z$/);
 	state.database.close();

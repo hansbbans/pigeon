@@ -1324,12 +1324,14 @@ actor OfflineLibraryStore: OfflineLibraryStoring, OfflineLibraryBootstrapProvidi
 						)
 						continue
 					}
-					let filled = sanitized(existing.article.replacingBody(
+					var filled = sanitized(existing.article.replacingBody(
 						html: html,
 						text: payload.text ?? existing.article.text,
 						isBodyPruned: nil,
 						isPaywalled: payload.isPaywalled,
 					))
+					// The version describes the body just filled in, not the empty one.
+					filled.contentVersion = payload.contentVersion
 					stored.append(try upsertArticle(filled, bodyPruned: false, accountID: accountID, database: database))
 				} else {
 					try apply(
@@ -1706,8 +1708,8 @@ actor OfflineLibraryStore: OfflineLibraryStoring, OfflineLibraryBootstrapProvidi
 				explanation: existing?.article.explanation ?? "From \(source)",
 				learningState: existing?.article.learningState ?? "Synced article",
 				// The version and the flag describe the body, so they follow whichever
-				// body is kept. A body from sync has no version.
-				contentVersion: shouldPreserveBody ? existing?.article.contentVersion : nil,
+				// body is kept. An older server sends a body without its version.
+				contentVersion: shouldPreserveBody ? existing?.article.contentVersion : payload.contentVersion,
 				isPaywalled: shouldPreserveBody ? existing?.article.isPaywalled : payload.isPaywalled,
 				length: payload.length ?? existing?.article.length,
 				saved: payload.savedMetadata ?? existing?.article.saved,

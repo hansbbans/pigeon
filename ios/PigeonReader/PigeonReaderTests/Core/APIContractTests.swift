@@ -41,6 +41,7 @@ struct APIContractTests {
 		#expect(article.payload?.receivedAt == Self.date("2026-11-01T09:00:00Z"))
 		#expect(article.payload?.originalURL?.host() == "example.com")
 		#expect(article.payload?.length == ArticleLength(wordCount: 2380, mediaKind: "text", durationSeconds: nil))
+		#expect(article.payload?.contentVersion == "2")
 		let video = try #require(page.changes.first { $0.payload?.length?.isVideo == true }?.payload)
 		#expect(video.length?.durationSeconds == 1100)
 		#expect(page.changes.contains { $0.entityType == .article && $0.payload != nil && $0.payload?.length == nil })
