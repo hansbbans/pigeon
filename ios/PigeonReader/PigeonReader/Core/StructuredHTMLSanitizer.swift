@@ -107,13 +107,13 @@ nonisolated enum StructuredHTMLSanitizer {
 			while cursor < count {
 				guard let tagStart = firstCharacter(Self.lessThan, from: cursor) else {
 					if blockedTag == nil {
-						output.append(base + cursor, count: count - cursor)
+						appendText(from: cursor, to: count, to: output)
 					}
 					break
 				}
 
 				if blockedTag == nil, cursor < tagStart {
-					output.append(base + cursor, count: tagStart - cursor)
+					appendText(from: cursor, to: tagStart, to: output)
 				}
 
 				if startsComment(at: tagStart) {
@@ -392,6 +392,23 @@ nonisolated enum StructuredHTMLSanitizer {
 			guard let base else { return }
 			while lower < upper, UTF8Text.isWhitespace(base[lower]) { lower += 1 }
 			while upper > lower, UTF8Text.isWhitespace(base[upper - 1]) { upper -= 1 }
+		}
+
+		/// Copies text that lies between tags. A "<" byte left in it is part of
+		/// a larger character: a prepended mark such as U+0600 joins the "<"
+		/// after it, and a combining accent the "<" before it. This scan reads
+		/// characters, so it took that "<" for text, but a browser reads markup
+		/// one Unicode scalar at a time and would start a tag there. Escaping
+		/// the "<" keeps it the text this scan took it for.
+		private func appendText(from lower: Int, to upper: Int, to output: UTF8Buffer) {
+			guard let base else { return }
+			var runStart = lower
+			while let lessThan = UTF8Text.firstIndex(of: Self.lessThan, in: base, from: runStart, to: upper) {
+				output.append(base + runStart, count: lessThan - runStart)
+				output.append("&lt;")
+				runStart = lessThan + 1
+			}
+			output.append(base + runStart, count: upper - runStart)
 		}
 
 		/// Appends `escapeAttribute(value)`. ASCII values, where each byte is a
@@ -796,27 +813,30 @@ nonisolated enum StructuredHTMLSanitizer {
 
 	private static func decodeHTMLAttributeReferencePass(_ value: String) -> String {
 		if let decoded = decodeASCIIAttributeReferencePass(value) { return decoded }
-		var output = ""
-		var cursor = value.startIndex
-		while cursor < value.endIndex {
-			guard value[cursor] == "&", let semicolon = value[cursor...].firstIndex(of: ";") else {
-				output.append(value[cursor])
-				cursor = value.index(after: cursor)
+		// Steps through Unicode scalars, as a browser decodes references: a
+		// combining accent joined to the ";" must not hide the reference.
+		let scalars = value.unicodeScalars
+		var output = String.UnicodeScalarView()
+		var cursor = scalars.startIndex
+		while cursor < scalars.endIndex {
+			guard scalars[cursor] == "&", let semicolon = scalars[cursor...].firstIndex(of: ";") else {
+				output.append(scalars[cursor])
+				cursor = scalars.index(after: cursor)
 				continue
 			}
 
-			let entityStart = value.index(after: cursor)
-			let entity = String(value[entityStart..<semicolon])
+			let entityStart = scalars.index(after: cursor)
+			let entity = String(scalars[entityStart..<semicolon])
 			guard let replacement = htmlEntityReplacement(entity) else {
-				output.append(value[cursor])
-				cursor = value.index(after: cursor)
+				output.append(scalars[cursor])
+				cursor = scalars.index(after: cursor)
 				continue
 			}
 
-			output.append(replacement)
-			cursor = value.index(after: semicolon)
+			output.append(contentsOf: replacement.unicodeScalars)
+			cursor = scalars.index(after: semicolon)
 		}
-		return output
+		return String(output)
 	}
 
 	/// `decodeHTMLAttributeReferencePass` for ASCII text, where each byte is a
@@ -881,12 +901,22 @@ nonisolated enum StructuredHTMLSanitizer {
 	/// is linear and can only turn part of a tag into text.
 	private static let maxUnclosedScans = 16
 
+	/// Escapes one Unicode scalar at a time, as a browser reads the value.
+	/// Replacing `Character`s would miss a quote that a combining accent
+	/// joins ("\"\u{301}" is one character): that quote would end the
+	/// attribute early and turn the rest of the value into attributes.
 	private static func escapeAttribute(_ value: String) -> String {
-		value
-			.replacing("&", with: "&amp;")
-			.replacing("\"", with: "&quot;")
-			.replacing("<", with: "&lt;")
-			.replacing(">", with: "&gt;")
+		var escaped = ""
+		for scalar in value.unicodeScalars {
+			switch scalar {
+			case "&": escaped += "&amp;"
+			case "\"": escaped += "&quot;"
+			case "<": escaped += "&lt;"
+			case ">": escaped += "&gt;"
+			default: escaped.unicodeScalars.append(scalar)
+			}
+		}
+		return escaped
 	}
 
 	/// Byte-level helpers for UTF-8 text.
