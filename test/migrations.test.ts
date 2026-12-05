@@ -1623,11 +1623,13 @@ test('v17 databases swap the unread date index for the covering unread stream in
 		(database.prepare(UNREAD_STREAM_SQL).all() as Array<Record<string, unknown>>).map((row) => ({ ...row })),
 		[{ rowid: 1, received_at: '2026-08-01T00:00:00.000Z', is_read: 0, is_starred: 1, content_version: 0 }],
 	);
-	// Only the v18 batch builds anything new; rerunning the migration is a no-op.
-	await ensureDatabaseSchema({ DB: new SqliteMigrationDatabase(database, {
+	// A later wrapper finds v18 and returns before any migration work.
+	const later = new SqliteMigrationDatabase(database, {
 		batchTail: Promise.resolve(),
 		versionReadBarrier: createVersionReadBarrier(1),
-	}) } as never);
+	});
+	await ensureDatabaseSchema({ DB: later } as never);
+	assert.equal(later.batches.length, 0);
 	assert.equal(
 		(database.prepare("SELECT value FROM _meta WHERE key = 'schema_version'").get() as { value: string }).value,
 		'18',
