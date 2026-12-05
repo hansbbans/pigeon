@@ -1509,6 +1509,96 @@ struct OfflineLibraryStoreTests {
 		#expect(try await store.articleIDsNeedingFetch(accountID: "account-a", limit: 10).isEmpty)
 	}
 
+	@Test func syncedBodyKeepsTheVersionItArrivedWith() async throws {
+		// For You reuses a stored body only at the version it ranks, so a body
+		// from sync must remember its version, and forget it when a server that
+		// sends none replaces the body.
+		let store = OfflineLibraryStore.inMemory()
+		try await store.apply(
+			try decodePage(Self.libraryPageJSON(cursor: "v1:2", changes: [
+				Self.feedChangeJSON(sequence: 1),
+				Self.articleChangeJSON(sequence: 2, id: "story", html: "<p>First</p>", isRead: false, contentVersion: "3"),
+			])),
+			accountID: "account-a",
+		)
+		var article = try #require(try await store.loadSnapshot(accountID: "account-a").articlesByCollection["feed/1"]?.first)
+		#expect(article.contentVersion == "3")
+
+		try await store.apply(
+			try decodePage(Self.libraryPageJSON(cursor: "v1:3", changes: [
+				Self.articleChangeJSON(sequence: 3, id: "story", html: "<p>Second</p>", isRead: false),
+			])),
+			accountID: "account-a",
+		)
+		article = try #require(try await store.loadSnapshot(accountID: "account-a").articlesByCollection["feed/1"]?.first)
+		#expect(article.html == "<p>Second</p>")
+		#expect(article.contentVersion == nil)
+	}
+
+	@Test func prunedSyncChangeKeepsTheStoredBodyAndItsVersion() async throws {
+		let store = OfflineLibraryStore.inMemory()
+		try await store.apply(
+			try decodePage(Self.libraryPageJSON(cursor: "v1:2", changes: [
+				Self.feedChangeJSON(sequence: 1),
+				Self.articleChangeJSON(sequence: 2, id: "story", html: "<p>Kept</p>", isRead: false, contentVersion: "3"),
+			])),
+			accountID: "account-a",
+		)
+		try await store.apply(
+			try decodePage(Self.libraryPageJSON(cursor: "v1:3", changes: [
+				Self.articleChangeJSON(sequence: 3, id: "story", html: "", isRead: true, isBodyPruned: true, contentVersion: "4"),
+			])),
+			accountID: "account-a",
+		)
+		let article = try #require(try await store.loadSnapshot(accountID: "account-a").articlesByCollection["feed/1"]?.first)
+		#expect(article.html == "<p>Kept</p>")
+		#expect(article.contentVersion == "3")
+	}
+
+	@Test func syncedBodyWithoutTextDropsTheOlderBodysText() async throws {
+		// For You reuses this copy at its version, and the Front Page lead shows
+		// its text: an older body's summary must not ride along with a new body.
+		let store = OfflineLibraryStore.inMemory()
+		try await store.apply(
+			try decodePage(Self.libraryPageJSON(cursor: "v1:2", changes: [
+				Self.feedChangeJSON(sequence: 1),
+				Self.articleChangeJSON(sequence: 2, id: "story", html: "<p>First</p>", isRead: false, text: "First summary", contentVersion: "1"),
+			])),
+			accountID: "account-a",
+		)
+		try await store.apply(
+			try decodePage(Self.libraryPageJSON(cursor: "v1:3", changes: [
+				Self.articleChangeJSON(sequence: 3, id: "story", html: "<p>Second</p>", isRead: false, contentVersion: "2"),
+			])),
+			accountID: "account-a",
+		)
+		let article = try #require(try await store.loadSnapshot(accountID: "account-a").articlesByCollection["feed/1"]?.first)
+		#expect(article.html == "<p>Second</p>")
+		#expect(article.text == nil)
+		#expect(article.contentVersion == "2")
+	}
+
+	@Test func fetchedBodyTakesTheVersionItCameWith() async throws {
+		let store = OfflineLibraryStore.inMemory()
+		try await store.apply(
+			try decodePage(Self.libraryPageJSON(cursor: "v1:listing", changes: [
+				Self.feedChangeJSON(sequence: 1),
+				Self.articleChangeJSON(sequence: 2, id: "story", isRead: false),
+			])),
+			accountID: "account-a",
+		)
+		let fetched = try decodePage(Self.libraryPageJSON(cursor: "unused", changes: [
+			Self.articleChangeJSON(sequence: 0, id: "story", html: "<p>Full story</p>", isRead: false, contentVersion: "5"),
+		])).changes.compactMap(\.payload)
+
+		let stored = try await store.applyFetchedArticles(fetched, accountID: "account-a", dayBounds: nil)
+
+		#expect(stored.map(\.contentVersion) == ["5"])
+		let article = try #require(try await store.loadSnapshot(accountID: "account-a").articlesByCollection["feed/1"]?.first)
+		#expect(article.html == "<p>Full story</p>")
+		#expect(article.contentVersion == "5")
+	}
+
 	@Test func fetchedArticleTheStoreAlreadyHoldsWithABodyIsReturned() async throws {
 		// A copy on screen can lack the body the store already holds; the
 		// caller fills it from what this returns.
@@ -3272,9 +3362,14 @@ struct OfflineLibraryStoreTests {
 		receivedAt: String = "2026-08-15T11:00:00.000Z",
 		isRead: Bool,
 		isStarred: Bool = false,
+		text: String? = nil,
+		isBodyPruned: Bool = false,
+		contentVersion: String? = nil,
 	) -> String {
 		let body = html.map { #","html":"\#($0)""# } ?? ""
-		return #"{"sequence":\#(sequence),"entityType":"article","entityId":"\#(id)","operation":"upsert","changedAt":"2026-08-15T12:00:00.000Z","payload":{"id":"\#(id)","readerId":"reader-\#(id)","feedKey":"daily","source":"Daily","title":"Story \#(id)"\#(body),"receivedAt":"\#(receivedAt)","isRead":\#(isRead),"isStarred":\#(isStarred),"isBodyPruned":false}}"#
+		let bodyText = text.map { #","text":"\#($0)""# } ?? ""
+		let version = contentVersion.map { #","contentVersion":"\#($0)""# } ?? ""
+		return #"{"sequence":\#(sequence),"entityType":"article","entityId":"\#(id)","operation":"upsert","changedAt":"2026-08-15T12:00:00.000Z","payload":{"id":"\#(id)","readerId":"reader-\#(id)","feedKey":"daily","source":"Daily","title":"Story \#(id)"\#(body)\#(bodyText),"receivedAt":"\#(receivedAt)","isRead":\#(isRead),"isStarred":\#(isStarred),"isBodyPruned":\#(isBodyPruned)\#(version)}}"#
 	}
 
 	private static func statusChangeJSON(sequence: Int, itemID: String, isRead: Bool, isStarred: Bool = false) -> String {

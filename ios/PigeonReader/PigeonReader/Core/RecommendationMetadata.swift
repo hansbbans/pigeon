@@ -114,8 +114,9 @@ nonisolated struct RecommendationMetadata: Decodable, Sendable {
 	}
 
 	/// This story's ranking and list fields with the body of a
-	/// `library/articles` payload. The payload carries no version; it is the
-	/// body the server holds now, so it takes the version the ranking reported.
+	/// `library/articles` payload, labelled with the version that payload names
+	/// (an older server sends none: the body is the one the server holds now,
+	/// so it takes the version the ranking reported).
 	func recommendation(withBodyFrom payload: IncrementalSyncPayload) -> Recommendation {
 		Recommendation(
 			id: id,
@@ -136,7 +137,7 @@ nonisolated struct RecommendationMetadata: Decodable, Sendable {
 			explanation: explanation,
 			learningState: learningState,
 			isBodyPruned: payload.isBodyPruned,
-			contentVersion: contentVersion,
+			contentVersion: payload.contentVersion ?? contentVersion,
 			isPaywalled: payload.isPaywalled,
 			length: length ?? payload.length,
 			saved: payload.savedMetadata,

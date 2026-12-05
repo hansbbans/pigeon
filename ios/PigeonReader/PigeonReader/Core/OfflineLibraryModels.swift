@@ -119,6 +119,9 @@ nonisolated struct IncrementalSyncPayload: Codable, Equatable, Sendable {
 	var siteName: String? = nil
 	/// Present (and `true`) only when the server stores a transcript for the item.
 	var hasTranscript: Bool? = nil
+	/// The version of `html`/`text`, sent with every body. Older servers leave it
+	/// out. For You reuses a stored body at the version it ranks.
+	var contentVersion: String? = nil
 
 	var length: ArticleLength? {
 		ArticleLength(wordCount: wordCount, mediaKind: mediaKind, durationSeconds: durationSeconds)

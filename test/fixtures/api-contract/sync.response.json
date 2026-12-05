@@ -121,6 +121,7 @@
 				"isStarred": false,
 				"isBodyPruned": false,
 				"isPaywalled": false,
+				"contentVersion": "2",
 				"wordCount": 2380,
 				"mediaKind": "text"
 			}
@@ -161,6 +162,7 @@
 				"isStarred": true,
 				"isBodyPruned": false,
 				"isPaywalled": false,
+				"contentVersion": "1",
 				"wordCount": 40,
 				"mediaKind": "video",
 				"durationSeconds": 1100
@@ -201,7 +203,8 @@
 				"isRead": false,
 				"isStarred": false,
 				"isBodyPruned": false,
-				"isPaywalled": true
+				"isPaywalled": true,
+				"contentVersion": "0"
 			}
 		},
 		{
@@ -239,7 +242,8 @@
 				"isRead": true,
 				"isStarred": false,
 				"isBodyPruned": true,
-				"isPaywalled": false
+				"isPaywalled": false,
+				"contentVersion": "1"
 			}
 		},
 		{
