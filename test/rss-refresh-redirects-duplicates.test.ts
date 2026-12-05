@@ -152,3 +152,55 @@ test('a permanent redirect writes one feed sync event for the moved source URL',
 	assert.equal(feedChanges() - before, 1);
 	s.database.close();
 });
+
+// FeedBlitz appends its five latest comments to every Marginal Revolution post.
+// Each new comment changed the stored body, so every poll rewrote the article
+// and every client downloaded it again (about 11 times per post in production).
+function feedBlitzItem(comments: string[], more: number): string {
+	const post = 'https://marginalrevolution.com/marginalrevolution/2026/12/high-skilled-immigration-and-wages.html';
+	const digest = `<div style="clear:left;"><a rel="NOFOLLOW" href="${post}#comments"><h3>Comments</h3></a><ul>${comments
+		.map((comment, index) => `<li><a rel="NOFOLLOW" href="${post}#comment-${index}">${comment}</a> <i>by M</i>`)
+		.join('')}<li><a rel="NOFOLLOW" href="${post}#comments">Plus ${more} more...</a></li></ul></div>`;
+	const body = `<p>From Adam Ozimek:</p><blockquote><p>Skilled immigrants raise wages.</p></blockquote>`
+		+ `<Img align="left" border="0" height="1" width="1" alt="" style="border:0;float:left;margin:0;padding:0;width:1px!important;height:1px!important;" hspace="0" src="https://feeds.feedblitz.com/~/i/975972023/0/marginalrevolution">`
+		+ `<div style="clear:both;padding-top:0.2em;"><a title="Post to X.com" href="https://feeds.feedblitz.com/_/24/975972023/marginalrevolution"><img height="20" src="https://assets.feedblitz.com/i/x.png" style="border:0;margin:0;padding:0;"></a>&#160;`
+		+ `<a rel="NOFOLLOW" title="View Comments" href="${post}#comments"><img height="20" style="border:0;margin:0;padding:0;" src="https://assets.feedblitz.com/i/comments20.png"></a>&nbsp;\n${digest}&#160;</div>`;
+	return `<item><guid isPermaLink="false">https://marginalrevolution.com/?p=94322</guid><title>High-skilled immigration and wages</title>`
+		+ `<link>https://feeds.feedblitz.com/~/975972023/0/marginalrevolution~Highskilled-immigration-and-wages.html</link>`
+		+ `<pubDate>Fri, 04 Dec 2026 16:57:24 +0000</pubDate><description><![CDATA[${body}]]></description></item>`;
+}
+
+test('a new comment in FeedBlitz\'s comment digest does not rewrite the article', async () => {
+	const s = setup();
+	let comments = ['In reply to Bluto. Most economists ...', 'In reply to Abby P. That is fine ...'];
+	let more = 10;
+	serve(() => rss(feedBlitzItem(comments, more)));
+	assert.equal((await fetchAndStoreRssFeed(s.env, s.feedRow())).outcome, 'success');
+	const stored = () => s.database.prepare('SELECT html_content, text_content, content_version FROM items').get() as {
+		html_content: string; text_content: string; content_version: number;
+	};
+	const articleChanges = () => s.count("SELECT COUNT(*) AS n FROM sync_changes WHERE entity_type = 'article'");
+	const first = stored();
+	const changesBefore = articleChanges();
+	assert.doesNotMatch(first.html_content, /<h3>Comments<\/h3>|In reply to|more\.\.\./);
+	assert.doesNotMatch(first.text_content, /Comments|In reply to/);
+	assert.match(first.html_content, /Skilled immigrants raise wages\./);
+	assert.match(first.html_content, /title="View Comments"/, 'the link to the comments stays');
+
+	comments = ['In reply to TMC. 100! Lower fertility ...', ...comments];
+	more = 11;
+	assert.equal((await fetchAndStoreRssFeed(s.env, s.feedRow())).outcome, 'success');
+	assert.equal(stored().content_version, first.content_version);
+	assert.equal(stored().html_content, first.html_content);
+	assert.equal(articleChanges() - changesBefore, 0);
+	s.database.close();
+});
+
+test('a comment digest outside a FeedBlitz feed is left alone', async () => {
+	const s = setup();
+	const digest = '<div style="clear:left;"><a rel="NOFOLLOW" href="https://example.com/post#comments"><h3>Comments</h3></a><ul><li>Hi</li></ul></div>';
+	serve(() => rss(`<item><guid>own</guid><title>Own</title><link>https://example.com/own</link><description><![CDATA[<p>Body</p>${digest}]]></description></item>`));
+	await fetchAndStoreRssFeed(s.env, s.feedRow());
+	assert.match((s.database.prepare('SELECT html_content FROM items').get() as { html_content: string }).html_content, /<h3>Comments<\/h3>/);
+	s.database.close();
+});

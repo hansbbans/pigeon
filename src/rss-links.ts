@@ -47,6 +47,19 @@ export function unwrapFeedBlitzUrl(value: string): string {
 	}
 }
 
+// FeedBlitz appends a digest of each post's latest comments ("Plus 10 more...").
+// It changes with every new comment, so keeping it made each poll rewrite the
+// article and every client download it again. The "View Comments" link in the
+// share row above it stays. Comment snippets are entity-escaped text, so a
+// literal "</ul>" can only close the digest's own list.
+const FEEDBLITZ_COMMENT_DIGEST =
+	/<div style="clear:left;">\s*<a rel="NOFOLLOW" href="[^"]*#comments">\s*<h3>Comments<\/h3>\s*<\/a>\s*<ul>[\s\S]*?<\/ul>\s*<\/div>/g;
+
+export function stripFeedBlitzCommentDigest(html: string): string {
+	if (!html.includes('feedblitz.com')) return html;
+	return html.replace(FEEDBLITZ_COMMENT_DIGEST, '');
+}
+
 function resolveUrl(value: string, baseUrl?: string): string | null {
 	const normalized = unwrapFeedBlitzUrl(value);
 	try {
