@@ -16,8 +16,8 @@ const BASE_URL = 'https://pigeon.example';
 function fixture() {
 	const { database, db } = createSchemaDatabase();
 	database.prepare(
-		`INSERT INTO feeds (feed_key, display_name, source_type, source_url, is_active)
-		 VALUES ('design-weekly', 'Design Weekly', 'rss', 'https://feeds.example.com/design.xml', 1)`,
+		`INSERT INTO feeds (feed_key, display_name, source_type, source_url, is_active, category)
+		 VALUES ('design-weekly', 'Design Weekly', 'rss', 'https://feeds.example.com/design.xml', 1, 'Design')`,
 	).run();
 	const insert = database.prepare(
 		`INSERT INTO items (id, feed_key, subject, html_content, message_id, received_at, is_read, is_starred)
@@ -67,15 +67,40 @@ test('starred stream ids with xt=read walk the starred index, not every unread r
 		s: 'user/-/state/com.google/starred', xt: 'user/-/state/com.google/read', n: '50', xs: 'saved',
 	}));
 	assert.ok(plan.some((step) => step.includes('idx_items_starred_date')), plan.join('\n'));
-	assert.ok(!plan.some((step) => step.includes('idx_items_unread_date')), plan.join('\n'));
+	assert.ok(!plan.some((step) => step.includes('idx_items_unread_stream')), plan.join('\n'));
 });
 
-test('reading-list ids with xt=read still use the unread index', async () => {
+test('reading-list ids with xt=read read only the unread index, never the rows that hold bodies', async () => {
 	const { database, db, env } = fixture();
 	const [plan] = await plansOf(database, db, () => greaderIds(env, {
-		s: 'user/-/state/com.google/reading-list', xt: 'user/-/state/com.google/read', n: '50', xs: 'saved',
+		s: 'user/-/state/com.google/reading-list', xt: 'user/-/state/com.google/read', n: '1000', xs: 'saved',
 	}));
-	assert.ok(plan.some((step) => step.includes('idx_items_unread_date')), plan.join('\n'));
+	assert.ok(plan.some((step) => /SCAN i USING COVERING INDEX idx_items_unread_stream\b/.test(step)), plan.join('\n'));
+});
+
+test('folder ids with xt=read read only the unread index too', async () => {
+	const { database, db, env } = fixture();
+	const [plan] = await plansOf(database, db, () => greaderIds(env, {
+		s: 'user/-/label/Design', xt: 'user/-/state/com.google/read', n: '50', xs: 'saved',
+	}));
+	assert.ok(plan.some((step) => step.includes('COVERING INDEX idx_items_unread_stream')), plan.join('\n'));
+});
+
+test('reading-list ids with xt=read return the unread stories newest first, across pages', async () => {
+	const { env } = fixture();
+	const ids: string[] = [];
+	let continuation = '';
+	do {
+		const response = await greaderIds(env, {
+			s: 'user/-/state/com.google/reading-list', xt: 'user/-/state/com.google/read', n: '7', xs: 'saved',
+			...(continuation ? { c: continuation } : {}),
+		});
+		const body = await response.json() as { itemRefs: { id: string }[]; continuation?: string };
+		ids.push(...body.itemRefs.map((ref) => ref.id));
+		continuation = body.continuation ?? '';
+	} while (continuation);
+	// Unread: the even indexes 0-38, which are rowids 1, 3, ..., 39.
+	assert.deepEqual(ids, Array.from({ length: 20 }, (_, index) => String(39 - index * 2)));
 });
 
 test('starred stream ids with xt=read return exactly the unread starred stories', async () => {

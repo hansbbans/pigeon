@@ -1,13 +1,21 @@
 import { errorMessage } from './shared';
 import type { Env } from './types';
 
-const REQUIRED_SCHEMA_VERSION = '17';
+const REQUIRED_SCHEMA_VERSION = '18';
 const REQUIRED_SCHEMA_VERSION_NUMBER = Number(REQUIRED_SCHEMA_VERSION);
 const LEGACY_SYNC_SCHEMA_VERSION = 12;
 const RETENTION_INDEX_SCHEMA_VERSION = 13;
 const STATUS_TRIGGER_SCHEMA_VERSION = 14;
 const CONTENT_VERSION_SCHEMA_VERSION = 15;
 const ITEM_METADATA_SCHEMA_VERSION = 16;
+const READING_LOG_SCHEMA_VERSION = 17;
+
+// v18: the unread reading list reads every column it lists (date, feed, read,
+// star, body version) from this index alone. Those columns sit after the body
+// in each row, so with the old date-only index every listed story walked its
+// body's overflow pages: about 100 ms cold for a 1,000-story page.
+export const UNREAD_STREAM_INDEX_SQL =
+	'CREATE INDEX IF NOT EXISTS idx_items_unread_stream ON items(received_at DESC, feed_key, is_read, is_starred, content_version) WHERE is_read = 0';
 
 // v17: the reading log. One append-only table for what the reader was shown
 // and did, kept apart from engagement_events so new kinds of event need no
@@ -446,7 +454,6 @@ async function runDatabaseMigrations(db: D1Database): Promise<void> {
 			'CREATE INDEX IF NOT EXISTS idx_items_retention_candidates ON items(feed_key, datetime(received_at), id) WHERE content_pruned_at IS NULL AND is_read = 1 AND is_starred = 0',
 		),
 		db.prepare('CREATE INDEX IF NOT EXISTS idx_items_starred_date ON items(received_at DESC) WHERE is_starred = 1'),
-		db.prepare('CREATE INDEX IF NOT EXISTS idx_items_unread_date ON items(received_at DESC) WHERE is_read = 0'),
 		db.prepare('CREATE INDEX IF NOT EXISTS idx_items_read_date ON items(received_at DESC) WHERE is_read = 1'),
 		db.prepare(
 			'CREATE INDEX IF NOT EXISTS idx_refresh_activity_feed ON refresh_activity(feed_key, attempted_at DESC, id DESC)',
@@ -538,7 +545,17 @@ async function runDatabaseMigrations(db: D1Database): Promise<void> {
 			.prepare(
 				"UPDATE _meta SET value = ? WHERE key = 'schema_version' AND value = ?",
 			)
-			.bind(REQUIRED_SCHEMA_VERSION, String(ITEM_METADATA_SCHEMA_VERSION)),
+			.bind(String(READING_LOG_SCHEMA_VERSION), String(ITEM_METADATA_SCHEMA_VERSION)),
+	]);
+
+	await db.batch([
+		db.prepare('DROP INDEX IF EXISTS idx_items_unread_date'),
+		db.prepare(UNREAD_STREAM_INDEX_SQL),
+		db
+			.prepare(
+				"UPDATE _meta SET value = ? WHERE key = 'schema_version' AND value = ?",
+			)
+			.bind(REQUIRED_SCHEMA_VERSION, String(READING_LOG_SCHEMA_VERSION)),
 	]);
 }
 
