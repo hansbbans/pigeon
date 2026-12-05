@@ -97,7 +97,7 @@ nonisolated enum StructuredHTMLSanitizer {
 
 		func sanitized(baseURL: URL?) -> UTF8Buffer {
 			let output = UTF8Buffer(capacity: count)
-			guard let base, count > 0 else { return output }
+			guard base != nil, count > 0 else { return output }
 			var cursor = 0
 			var blockedTag: String?
 			var blockedDepth = 0
