@@ -334,6 +334,12 @@ test('recommendations: for you', async (t) => {
 	await assertMatchesFixture(await state.request('/api/v1/recommendations?view=for-you'), 'recommendations-for-you.response.json');
 });
 
+test('recommendations: for you without bodies (content=none)', async (t) => {
+	const state = await library(t);
+	await assertMatchesFixture(await state.request('/api/v1/recommendations?view=for-you&content=none'),
+		'recommendations-for-you-bodiless.response.json');
+});
+
 test('recommendations: unread', async (t) => {
 	const state = await library(t);
 	await assertMatchesFixture(await state.request('/api/v1/recommendations?view=unread&limit=30'), 'recommendations-unread.response.json');
