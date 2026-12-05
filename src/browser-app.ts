@@ -1670,6 +1670,7 @@ export function renderBrowserAppRuntimeScript(): string {
       siteName: item.siteName,
       author: item.author,
       nativeId: item.nativeId,
+      contentVersion: item.contentVersion,
     };
   }
 
@@ -1780,13 +1781,22 @@ export function renderBrowserAppRuntimeScript(): string {
     const known = articleMetadataCache.get(itemId);
     if (known) {
       const carried = {};
-      for (const field of ['wordCount', 'estimatedWordCount', 'mediaKind', 'durationSeconds', 'nativeId']) {
+      // The preview, picture and site name come from the body: keep them while
+      // the server still reports the version they were read from.
+      const sameBody = known.contentVersion != null && String(known.contentVersion) === String(item.contentVersion);
+      const fields = ['wordCount', 'estimatedWordCount', 'mediaKind', 'durationSeconds', 'nativeId',
+        ...(sameBody ? ['summary', 'imageUrl', 'siteName', 'extractionState'] : [])];
+      for (const field of fields) {
         if (item[field] === undefined && known[field] !== undefined) carried[field] = known[field];
       }
       if (Object.keys(carried).length) item = { ...item, ...carried };
     }
     articleMetadataCache.delete(itemId);
     articleMetadataCache.set(itemId, createArticleMetadata(item));
+    // The body is not cached (or no longer current): every view must load it
+    // again when the row is shown, and an open article stops showing the old one.
+    for (const state of viewStates.values()) state.contentLoadedIds?.delete(itemId);
+    loadedItemsById[itemId] = articleCache.get(itemId) || articleMetadataCache.get(itemId);
     trimArticleMetadataCache();
     return itemId;
   }
@@ -5221,9 +5231,9 @@ export function renderBrowserAppRuntimeScript(): string {
           mergedId = mergeArticleIntoCache({...cached, ...fields}, generation, stateVersion);
           if (mergedId) mergedIds.push(mergedId);
         } else {
-          // Missing or older body: it loads when the row is shown.
+          // Missing or older body: it loads below or when the row is shown.
           if (generation === accountGeneration) articleCache.delete(id);
-          mergedId = mergeArticleMetadataIntoCache(fields, generation, stateVersion);
+          mergedId = mergeArticleMetadataIntoCache({...fields, contentVersion: entry.contentVersion}, generation, stateVersion);
         }
       }
       if (!mergedId) continue;
@@ -5239,6 +5249,14 @@ export function renderBrowserAppRuntimeScript(): string {
     if (query.sort === 'score') selected.sort((a,b)=>b.score-a.score || b.published-a.published || Number(b.id)-Number(a.id));
     else if (['newest','oldest'].includes(query.sort)) selected.sort((a,b)=>(query.sort==='oldest'?-1:1)*(b.published-a.published || Number(b.id)-Number(a.id)));
     markContentLoaded(mergedIds); trimArticleCache(); trimArticleMetadataCache();
+    if (bodiless) {
+      // Rows open with their previews and pictures, as when every page carried
+      // bodies: load the first window's missing bodies now (at most 200, not
+      // the whole pool). Later windows load as they are shown.
+      const missingIds = selected.slice(0, ARTICLE_WINDOW_SIZE).map((item) => item.id).filter((id) => !articleCache.has(id));
+      if (missingIds.length > 0) await ensureArticleContent(missingIds, { generation, token });
+      if (!requestBelongsToCurrentSession(generation, token)) return { itemRefs: [] };
+    }
     return {itemRefs:selected.map(item=>item.contentVersion === undefined ? {id:item.id} : {id:item.id,contentVersion:item.contentVersion}),continuation:''};
   }
 
