@@ -79,6 +79,20 @@ function buildDatabase(): void {
 			html, text, `https://example.com/story/${index}`, `<${index}@example.com>`, receivedAt,
 			html.length + text.length, index >= unreadFrom ? 0 : 1, starred, 1_500);
 	}
+	// Reading history on a third of the feeds, so For You has a realistic
+	// qualifying pool (production: a few hundred stories).
+	const insertEvent = database.prepare(`INSERT INTO engagement_events (id, event_key, item_id, feed_key, event_type, client_family, duration_seconds, occurred_at)
+		VALUES (?, ?, ?, ?, ?, 'pigeon', ?, ?)`);
+	let event = 0;
+	for (let index = 0; index < unreadFrom; index += 1) {
+		const feedKey = (database.prepare('SELECT feed_key FROM items WHERE id = ?').get(`item-${index}`) as { feed_key: string }).feed_key;
+		if (Number(feedKey.slice(5)) % 2 !== 0) continue;
+		for (const type of index % 5 === 0 ? ['explicit_open', 'active_reading', 'star'] : ['explicit_open', 'active_reading']) {
+			event += 1;
+			insertEvent.run(`event-${event}`, `key-${event}`, `item-${index}`, feedKey, type, type === 'active_reading' ? 240 : null,
+				new Date(now - (ITEMS - index) * 30 * 60_000 + 60_000).toISOString());
+		}
+	}
 	database.exec('COMMIT');
 	database.close();
 }
@@ -120,6 +134,26 @@ function native(path: string, init: RequestInit = {}) {
 	};
 }
 
+/** What the iOS app does today: every For You page, bodies included, one after another. */
+async function forYouEveryPage(env: BenchEnv): Promise<Response> {
+	let continuation: string | null = null;
+	let pages = 0;
+	let bytes = 0;
+	let items = 0;
+	do {
+		const params = new URLSearchParams({ view: 'for-you' });
+		if (continuation) params.set('continuation', continuation);
+		const response = await handleRecommendations(new Request(`${BASE_URL}/api/v1/recommendations?${params}`), env as never, sessions);
+		const text = await response.text();
+		bytes += text.length;
+		const page = JSON.parse(text) as { items: unknown[]; continuation: string | null };
+		items += page.items.length;
+		continuation = page.continuation;
+		pages += 1;
+	} while (continuation);
+	return new Response(`${'.'.repeat(bytes)}`, { headers: { 'x-pages': String(pages), 'x-items': String(items) } });
+}
+
 const READ = 'user/-/state/com.google/read';
 const scenarios: Scenario[] = [
 	{ name: 'greader ids: reading list, unread', run: greader('stream/items/ids', { s: 'user/-/state/com.google/reading-list', xt: READ, n: '50', xs: 'saved' }) },
@@ -134,6 +168,8 @@ const scenarios: Scenario[] = [
 	{ name: 'native library: first page', run: native('/api/v1/library?limit=200') },
 	{ name: 'native sync: first page', run: native('/api/v1/sync?limit=200') },
 	{ name: 'native For You: first page', run: (env) => handleRecommendations(new Request(`${BASE_URL}/api/v1/recommendations?view=for-you`), env as never, sessions) },
+	{ name: 'For You refresh: every page', run: forYouEveryPage },
+	{ name: 'For You refresh: content=none', run: (env) => handleRecommendations(new Request(`${BASE_URL}/api/v1/recommendations?view=for-you&content=none`), env as never, sessions) },
 	{ name: 'browser list: all unread', run: native('/api/v1/browser/articles?stream=all&filter=unread&limit=50') },
 	{ name: 'browser list: starred unread', run: native('/api/v1/browser/articles?stream=starred&filter=unread&limit=50') },
 	{ name: 'browser list: folder unread', run: native('/api/v1/browser/articles?stream=user%2F-%2Flabel%2FTech&filter=unread&limit=50') },
