@@ -968,6 +968,46 @@ test('For You returns every qualifying story across bounded full-body pages, inc
 	}
 });
 
+test('For You content=none returns every qualifying story in one body-less response with content versions', async () => {
+	const { env, database, db } = createFixture(Array.from({ length: 73 }, (_, index) => ({
+		id: `strong-${String(index).padStart(3, '0')}`, feedKey: 'saved', title: `Saved story ${index}`,
+		receivedAt: minutesAgo(index), isStarred: 1,
+	})));
+	await ensureDatabaseSchema(env);
+	db.prepare('UPDATE items SET content_version = 3 WHERE id = ?').run('strong-001');
+	const pagedIds: string[] = [];
+	let continuation: string | null = null;
+	do {
+		const params = new URLSearchParams({ view: 'for-you' });
+		if (continuation) params.set('continuation', continuation);
+		const page = await (await nativeRequest(env, `/api/v1/recommendations?${params}`)).json() as { items: { id: string }[]; continuation: string | null };
+		pagedIds.push(...page.items.map((item) => item.id));
+		continuation = page.continuation;
+	} while (continuation);
+
+	database.clearExecutedSql();
+	const response = await nativeRequest(env, '/api/v1/recommendations?view=for-you&content=none');
+	assert.equal(response.status, 200);
+	const body = await response.json() as {
+		content: string; continuation: string | null; totalCount: number;
+		items: Array<Record<string, unknown> & { id: string; readerId: string; contentVersion: string; score: number }>;
+	};
+	assert.equal(body.content, 'none');
+	assert.equal(body.continuation, null, 'one response holds the whole pool, so no snapshot session is needed');
+	assert.equal(body.totalCount, 73);
+	assert.deepEqual(body.items.map((item) => item.id), pagedIds, 'same stories in the same order as the paged bodies');
+	for (const item of body.items) {
+		assert.ok(!('html' in item) && !('text' in item), `${item.id} carries no body`);
+		assert.match(item.readerId, /^tag:google\.com,2005:reader\/item\/[0-9a-f]{16}$/);
+		assert.ok(item.score > 50);
+		assert.ok(typeof item.explanation === 'string' && typeof item.title === 'string' && typeof item.receivedAt === 'string');
+	}
+	assert.equal(body.items.find((item) => item.id === 'strong-001')?.contentVersion, '3');
+	assert.equal(body.items.find((item) => item.id === 'strong-000')?.contentVersion, '0');
+	assert.equal(database.executedSql.some((query) => /SELECT id, html_content, text_content|i\.html_content, i\.text_content/.test(query.sql)), false,
+		'no article body is read');
+});
+
 test('For You qualifies dotted AI headlines and preferences while excluding ordinary initials', async () => {
 	const { env } = createFixture([
 		{ id: 'dotted-ai', feedKey: 'dotted', title: 'A.I. reshapes healthcare', receivedAt: minutesAgo(1) },

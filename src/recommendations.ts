@@ -33,6 +33,7 @@ interface RecommendationCandidate {
 	word_count: number | null;
 	media_kind: string | null;
 	duration_seconds: number | null;
+	content_version: number;
 }
 
 interface RecommendationContentRow {
@@ -613,7 +614,7 @@ const CANDIDATE_COLUMNS = `i.rowid, i.id, i.feed_key,
 	COALESCE(f.custom_title, f.display_name) AS source,
 	${ARTICLE_AUTHOR_SQL} AS author, i.subject AS title, i.original_url,
 	i.received_at, i.is_read, i.is_starred,
-	i.word_count, i.media_kind, i.duration_seconds`;
+	i.word_count, i.media_kind, i.duration_seconds, i.content_version`;
 
 async function loadRecommendationCandidates(
 	env: Env,
@@ -805,6 +806,10 @@ export async function handleRecommendations(request: Request, env: Env, sessions
 	const url = new URL(request.url);
 	const view = parseView(url.searchParams.get('view'));
 	const limit = parseLimit(url.searchParams.get('limit'), view === 'for-you' ? 50 : 30);
+	// content=none: For You's whole qualifying pool in one response, with each
+	// story's contentVersion and no bodies. Clients that cache bodies then fetch
+	// only new or changed ones (stream/items/contents) instead of every page.
+	const bodiless = view === 'for-you' && url.searchParams.get('content') === 'none';
 	let cursor: ReturnType<typeof parseContinuation> = null;
 	try {
 		if (view === 'for-you') cursor = parseContinuation(url.searchParams.get('continuation'));
@@ -817,7 +822,8 @@ export async function handleRecommendations(request: Request, env: Env, sessions
 	const candidates = await loadRecommendationCandidates(env, view, limit);
 
 	if (candidates.length === 0) {
-		return Response.json({ generatedAt: now, view, ...(view === 'for-you' ? { continuation: null, totalCount: 0 } : {}), items: [] });
+		return Response.json({ generatedAt: now, view, ...(bodiless ? { content: 'none' } : {}),
+			...(view === 'for-you' ? { continuation: null, totalCount: 0 } : {}), items: [] });
 	}
 
 	const [signalSummary, topicProfile, monitoredTopics] = await Promise.all([
@@ -889,6 +895,13 @@ export async function handleRecommendations(request: Request, env: Env, sessions
 	// Qualify before paging; never fill a page with weak exploration picks.
 	if (view === 'for-you') {
 		const qualified = ranked.filter((item) => item.score > FOR_YOU_SCORE_THRESHOLD);
+		if (bodiless) {
+			const versions = new Map(candidates.map((candidate) => [candidate.id, String(candidate.content_version ?? 0)]));
+			return Response.json({
+				generatedAt: now, view, content: 'none', continuation: null, totalCount: qualified.length,
+				items: qualified.map((item) => ({ ...item, contentVersion: versions.get(item.id) ?? '0' })),
+			});
+		}
 		const page = await loadForYouPage(env, qualified, 0, limit);
 		let continuation: string | null = null;
 		if (page.hasMore) {
