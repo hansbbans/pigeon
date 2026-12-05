@@ -44,13 +44,13 @@ nonisolated enum StructuredHTMLSanitizer {
 		while cursor < html.endIndex {
 			guard let tagStart = html[cursor...].firstIndex(of: "<") else {
 				if blockedTag == nil {
-					output += String(html[cursor...])
+					appendText(html[cursor...], to: &output)
 				}
 				break
 			}
 
 			if blockedTag == nil, cursor < tagStart {
-				output += String(html[cursor..<tagStart])
+				appendText(html[cursor..<tagStart], to: &output)
 			}
 
 			if html[tagStart...].hasPrefix("<!--") {
@@ -326,28 +326,31 @@ nonisolated enum StructuredHTMLSanitizer {
 		return decoded
 	}
 
+	/// Steps through Unicode scalars, as a browser decodes references: a
+	/// combining accent joined to the ";" must not hide the reference.
 	private static func decodeHTMLAttributeReferencePass(_ value: String) -> String {
-		var output = ""
-		var cursor = value.startIndex
-		while cursor < value.endIndex {
-			guard value[cursor] == "&", let semicolon = value[cursor...].firstIndex(of: ";") else {
-				output.append(value[cursor])
-				cursor = value.index(after: cursor)
+		let scalars = value.unicodeScalars
+		var output = String.UnicodeScalarView()
+		var cursor = scalars.startIndex
+		while cursor < scalars.endIndex {
+			guard scalars[cursor] == "&", let semicolon = scalars[cursor...].firstIndex(of: ";") else {
+				output.append(scalars[cursor])
+				cursor = scalars.index(after: cursor)
 				continue
 			}
 
-			let entityStart = value.index(after: cursor)
-			let entity = String(value[entityStart..<semicolon])
+			let entityStart = scalars.index(after: cursor)
+			let entity = String(scalars[entityStart..<semicolon])
 			guard let replacement = htmlEntityReplacement(entity) else {
-				output.append(value[cursor])
-				cursor = value.index(after: cursor)
+				output.append(scalars[cursor])
+				cursor = scalars.index(after: cursor)
 				continue
 			}
 
-			output.append(replacement)
-			cursor = value.index(after: semicolon)
+			output.append(contentsOf: replacement.unicodeScalars)
+			cursor = scalars.index(after: semicolon)
 		}
-		return output
+		return String(output)
 	}
 
 	private static func htmlEntityReplacement(_ entity: String) -> String? {
@@ -408,11 +411,41 @@ nonisolated enum StructuredHTMLSanitizer {
 		return nil
 	}
 
+	/// Copies text that lies between tags. A "<" left in it is part of a
+	/// larger character: a prepended mark such as U+0600 joins the "<" after
+	/// it, and a combining accent the "<" before it. This scan steps through
+	/// characters, so it took that "<" for text, but a browser reads markup
+	/// one Unicode scalar at a time and would start a tag there. Escaping the
+	/// "<" keeps it the text this scan took it for.
+	private static func appendText(_ text: Substring, to output: inout String) {
+		guard text.utf8.contains(UInt8(ascii: "<")) else {
+			output += text
+			return
+		}
+		for scalar in text.unicodeScalars {
+			if scalar == "<" {
+				output += "&lt;"
+			} else {
+				output.unicodeScalars.append(scalar)
+			}
+		}
+	}
+
+	/// Escapes one Unicode scalar at a time, as a browser reads the value.
+	/// Replacing `Character`s would miss a quote that a combining accent
+	/// joins ("\"\u{301}" is one character): that quote would end the
+	/// attribute early and turn the rest of the value into attributes.
 	private static func escapeAttribute(_ value: String) -> String {
-		value
-			.replacing("&", with: "&amp;")
-			.replacing("\"", with: "&quot;")
-			.replacing("<", with: "&lt;")
-			.replacing(">", with: "&gt;")
+		var escaped = ""
+		for scalar in value.unicodeScalars {
+			switch scalar {
+			case "&": escaped += "&amp;"
+			case "\"": escaped += "&quot;"
+			case "<": escaped += "&lt;"
+			case ">": escaped += "&gt;"
+			default: escaped.unicodeScalars.append(scalar)
+			}
+		}
+		return escaped
 	}
 }
