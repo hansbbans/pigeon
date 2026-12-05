@@ -486,6 +486,15 @@ test('rendered content does not strip a body wrapped in a longer footer-like cla
 	assert.doesNotMatch(rendered, /Unsubscribe here/);
 });
 
+test('rendered content matches footer, preview and pixel names in any letter case', () => {
+	// The renderer skips a pattern when the page never mentions its name; that
+	// check must ignore case as the patterns do.
+	const html = '<!doctype html><html><body><div ID="Preview-Text">Hidden preview</div><div class="EMAIL-CONTENT"><p>Main story text that is long enough.</p></div><div class="Email-Footer"><p>Unsubscribe here.</p></div><img src="https://x.OPEN.ConvertKit-Mail.com/o" alt=""></body></html>';
+	const rendered = createRenderedContent({ htmlContent: html });
+	assert.match(rendered, /Main story text/);
+	assert.doesNotMatch(rendered, /Hidden preview|Unsubscribe here|convertkit/i);
+});
+
 test('createPreviewText does not split a surrogate pair at the truncation boundary', () => {
 	const preview = createPreviewText({ textContent: `${'a'.repeat(279)}😀 trailing words` });
 	assert.doesNotMatch(preview, /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/);
