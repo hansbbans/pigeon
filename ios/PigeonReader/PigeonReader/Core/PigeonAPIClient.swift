@@ -82,24 +82,80 @@ struct PigeonAPIClient: Sendable {
 		return request
 	}
 
-	func recommendations(for section: ReaderSection, limit: Int = 30) async throws -> [Recommendation] {
+	/// `cachedRecommendations` lets For You reuse bodies the app already holds:
+	/// a story whose cached copy has the server's current `contentVersion` is
+	/// not downloaded again.
+	func recommendations(
+		for section: ReaderSection,
+		limit: Int = 30,
+		cachedRecommendations: [Recommendation] = [],
+	) async throws -> [Recommendation] {
 		do {
-			return try await loadRecommendations(for: section, limit: limit)
+			return try await loadRecommendations(for: section, limit: limit, cachedRecommendations: cachedRecommendations)
 		} catch let PigeonError.server(statusCode, message)
 			where section == .forYou && statusCode == 410 && Self.isExpiredRecommendationContinuation(message) {
 			// The server's bounded snapshot can expire while reading its pages.
 			// Restart once with an empty buffer; a second failure reaches the model
 			// so it retains the previous readable cache instead of publishing a subset.
 			try Task.checkCancellation()
-			return try await loadRecommendations(for: section, limit: limit)
+			return try await loadRecommendations(for: section, limit: limit, cachedRecommendations: cachedRecommendations)
 		}
+	}
+
+	/// Joins For You's body-less ranking with bodies: a cached copy at the
+	/// server's current `contentVersion` is reused, everything else is fetched
+	/// through `stream/items/contents` (chunked, a few requests in flight).
+	private func recommendations(
+		from metadata: [RecommendationMetadata],
+		cachedRecommendations: [Recommendation],
+	) async throws -> [Recommendation] {
+		var seenIDs = Set<String>()
+		let ranked = metadata.filter { seenIDs.insert($0.id).inserted }
+
+		// Key cached bodies by alias and version, so a copy held at an older
+		// version in one list cannot shadow a current copy in another.
+		var cachedBodies: [String: Recommendation] = [:]
+		for cached in cachedRecommendations where cached.html.isEmpty == false {
+			guard let version = cached.contentVersion else { continue }
+			for alias in ReaderArticleIdentity.aliases(id: cached.id, readerID: cached.readerId) {
+				cachedBodies[Self.bodyKey(alias: alias, version: version)] = cached
+			}
+		}
+
+		var bodies: [String: Recommendation] = [:]
+		var missingReaderIDs: [String] = []
+		for item in ranked {
+			let key = ReaderArticleIdentity.normalized(item.readerId)
+			if let version = item.contentVersion,
+				let cached = ReaderArticleIdentity.aliases(id: item.id, readerID: item.readerId)
+					.lazy.compactMap({ cachedBodies[Self.bodyKey(alias: $0, version: version)] }).first {
+				bodies[key] = cached
+			} else {
+				missingReaderIDs.append(item.readerId)
+			}
+		}
+		for item in try await streamItems(itemIDs: missingReaderIDs) {
+			bodies[ReaderArticleIdentity.normalized(item.id)] = recommendation(from: item, fallbackStreamID: "")
+		}
+		try Task.checkCancellation()
+		return ranked.compactMap { item in
+			bodies[ReaderArticleIdentity.normalized(item.readerId)].map { item.recommendation(withBodyFrom: $0) }
+		}
+	}
+
+	private static func bodyKey(alias: String, version: String) -> String {
+		"\(alias)\u{1F}\(version)"
 	}
 
 	private static func isExpiredRecommendationContinuation(_ message: String) -> Bool {
 		PigeonError.serverCode(in: Data(message.utf8)) == "recommendation_continuation_expired"
 	}
 
-	private func loadRecommendations(for section: ReaderSection, limit: Int) async throws -> [Recommendation] {
+	private func loadRecommendations(
+		for section: ReaderSection,
+		limit: Int,
+		cachedRecommendations: [Recommendation],
+	) async throws -> [Recommendation] {
 		var articles: [Recommendation] = []
 		var seenIDs = Set<String>()
 		var seenContinuations = Set<String>()
@@ -111,11 +167,22 @@ struct PigeonAPIClient: Sendable {
 			if section != .forYou {
 				components.queryItems?.append(URLQueryItem(name: "limit", value: String(limit)))
 			}
+			let asksForMetadata = section == .forYou && continuation == nil
+			if asksForMetadata {
+				// The whole ranked pool in one response, without bodies. Servers
+				// without the mode ignore this and send the first page of bodies.
+				components.queryItems?.append(URLQueryItem(name: "content", value: "none"))
+			}
 			if let continuation {
 				components.queryItems?.append(URLQueryItem(name: "continuation", value: continuation))
 			}
 			let (data, _) = try await requestJSON(components: components)
 			try Task.checkCancellation()
+			if asksForMetadata,
+				let metadata = try? await Self.decodeOffMain(RecommendationMetadataResponse.self, from: data),
+				metadata.isBodiless {
+				return try await recommendations(from: metadata.items, cachedRecommendations: cachedRecommendations)
+			}
 			let page = try await Self.decodeOffMain(RecommendationsResponse.self, from: data)
 			let newArticles = page.items.filter { seenIDs.insert($0.id).inserted }
 			articles.append(contentsOf: newArticles)

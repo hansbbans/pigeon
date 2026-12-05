@@ -518,6 +518,32 @@ struct APIContractTests {
 		#expect(item.length == ArticleLength(wordCount: 2380, mediaKind: "text", durationSeconds: nil))
 	}
 
+	@Test func forYouBodilessFixtureDecodesAndReusesACachedBodyAtItsVersion() async throws {
+		// The fixture's story is cached at its version, so the client needs no
+		// body request: the mock would answer one with this same fixture.
+		let cached = Recommendation(
+			id: "0b3c7a52-5d1e-4f8e-9a51-1f2d3c4b5a61",
+			readerId: "tag:google.com,2005:reader/item/0000000000000001",
+			feedKey: "design-weekly", source: "Design Weekly", title: "Old title",
+			html: "<p>Cached body</p>", text: nil, originalURL: nil,
+			receivedAt: Self.date("2026-11-01T09:00:00Z"), isRead: true, isStarred: false,
+			score: 0, confidence: 0, sampleCount: 0, explanation: "", learningState: "",
+			contentVersion: "2",
+		)
+		let items = try await Self.client("recommendations-for-you-bodiless.response.json")
+			.recommendations(for: .forYou, cachedRecommendations: [cached])
+		let item = try #require(items.first)
+		#expect(items.count == 1)
+		#expect(item.id == "0b3c7a52-5d1e-4f8e-9a51-1f2d3c4b5a61")
+		#expect(item.title == "Typography for a durable reader")
+		#expect(item.html == "<p>Cached body</p>")
+		#expect(item.contentVersion == "2")
+		#expect(item.score == 89)
+		#expect(item.isRead == false)
+		#expect(item.receivedAt == Self.date("2026-11-01T09:00:00Z"))
+		#expect(item.length == ArticleLength(wordCount: 2380, mediaKind: "text", durationSeconds: nil))
+	}
+
 	@Test func unreadRecommendationsFixtureDecodes() async throws {
 		let items = try await Self.client("recommendations-unread.response.json").recommendations(for: .unread)
 		#expect(items.map(\.feedKey) == ["design-weekly", "morning-brief"])

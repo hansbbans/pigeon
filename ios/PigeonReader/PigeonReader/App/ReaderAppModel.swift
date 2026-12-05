@@ -3531,7 +3531,12 @@ final class ReaderAppModel {
 			let dayBounds: ReaderLocalDayBounds?
 			if let section = collection.smartSection, section.usesRecommendationEndpoint {
 				page = ReaderRecommendationsPage(
-					items: try await apiClient.recommendations(for: section),
+					// Every cached list can supply a body, so a story already read
+					// elsewhere at the same version is not downloaded again.
+					items: try await apiClient.recommendations(
+						for: section,
+						cachedRecommendations: section == .forYou ? articleCache.values.flatMap { $0 } : [],
+					),
 					continuation: nil,
 				)
 				dayBounds = nil
