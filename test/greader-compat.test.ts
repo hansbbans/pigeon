@@ -415,6 +415,17 @@ function createReaderApiEnv(
 				};
 			}
 
+			if (this.sql.includes('LENGTH(html_content) AS html_size')) {
+				const requestedRowIds = new Set((JSON.parse(String(this.values[0])) as number[]));
+				return {
+					results: items.filter((item) => requestedRowIds.has(item.rowid)).map((item) => ({
+						rowid: item.rowid,
+						html_size: item.html_content.length,
+						text_size: item.text_content?.length ?? 0,
+					})) as T[],
+				};
+			}
+
 			if (this.sql.includes('SELECT i.rowid, i.id, i.feed_key')) {
 				const placeholderCount = (this.sql.match(/\?/g) || []).length;
 				assert.ok(
