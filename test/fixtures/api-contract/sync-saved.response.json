@@ -41,6 +41,7 @@
 				"isStarred": false,
 				"isBodyPruned": false,
 				"isPaywalled": false,
+				"contentVersion": "1",
 				"wordCount": 2650,
 				"mediaKind": "text",
 				"extractionState": "done",

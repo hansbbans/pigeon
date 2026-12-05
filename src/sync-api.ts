@@ -53,6 +53,7 @@ export interface ArticleSyncRow {
 	is_read: number;
 	is_starred: number;
 	content_pruned_at: string | null;
+	content_version: number;
 	word_count: number | null;
 	media_kind: string | null;
 	duration_seconds: number | null;
@@ -268,7 +269,7 @@ const ARTICLE_METADATA_COLUMNS = `i.rowid, i.id, i.feed_key,
         COALESCE(f.custom_title, f.display_name) AS source,
         i.subject AS title, ${ARTICLE_AUTHOR_SQL} AS author,
         i.original_url, i.received_at,
-        i.is_read, i.is_starred, i.content_pruned_at,
+        i.is_read, i.is_starred, i.content_pruned_at, i.content_version,
         i.word_count, i.media_kind, i.duration_seconds,
         i.published_at, i.image_url, i.site_name, i.extraction_state,
         EXISTS (SELECT 1 FROM item_transcripts t WHERE t.item_id = i.id) AS has_transcript`;
@@ -287,7 +288,7 @@ export function articleSelectSQL(options: { includeBody: boolean }): string {
 /**
  * Article payloads keyed by item id. Without the body the query never reads
  * `html_content`, so it stays cheap, and the payload leaves out every field
- * derived from the body (`html`, `text`, `isPaywalled`).
+ * derived from the body (`html`, `text`, `isPaywalled`, `contentVersion`).
  */
 export async function loadArticlePayloads(
 	env: Env,
@@ -304,7 +305,7 @@ export async function loadArticlePayloads(
 }
 
 /** Builds one article payload. Field order matches the sync contract. Without
- * `body` the payload leaves out `html`, `text` and `isPaywalled`. */
+ * `body` the payload leaves out `html`, `text`, `isPaywalled` and `contentVersion`. */
 export function articlePayload(
 	article: ArticleSyncRow,
 	body?: Pick<ArticleBodySyncRow, 'html_content' | 'text_content'>,
@@ -323,6 +324,9 @@ export function articlePayload(
 		isStarred: article.is_starred === 1,
 		isBodyPruned: article.content_pruned_at !== null,
 		...(body ? { isPaywalled: isPaywalledHtml(body.html_content) } : {}),
+		// The version of the body above, as For You and the greader routes report
+		// it: a client holding this copy need not download it again for For You.
+		...(body ? { contentVersion: String(article.content_version) } : {}),
 		...readingLengthFields(article),
 		...savedMetadataFields(article, 'imageURL'),
 		// Omitted unless true; fetch the body from GET /api/v1/items/:id/transcript.

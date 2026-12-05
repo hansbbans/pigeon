@@ -72,8 +72,10 @@ function stripNonContentBlocks(html: string): string {
 }
 
 function stripTrackingPixels(html: string): string {
-	return html
-		.replace(/<img\b[^>]*https?:\/\/[^"'>\s]*open\.convertkit-mail\.com[^>]*>/gi, '')
+	const withoutConvertKitPixels = mentionsName(html, 'open.convertkit-mail.com')
+		? html.replace(/<img\b[^>]*https?:\/\/[^"'>\s]*open\.convertkit-mail\.com[^>]*>/gi, '')
+		: html;
+	return withoutConvertKitPixels
 		.replace(/<img\b(?:[^>"']|"[^"]*"|'[^']*')*>/gi, (image) => {
 			const attributes = /\s+([^\s"'<>/=]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))/g;
 			for (const attribute of image.matchAll(attributes)) {
@@ -239,6 +241,19 @@ function removeElementByPattern(html: string, pattern: RegExp): string {
 	return result;
 }
 
+// Each class or id pattern below tries every tag in the document, and most
+// newsletters never use the name it looks for. A plain case-insensitive search
+// for the name is far cheaper and rules the pattern out when the name is absent.
+const namePatterns = new Map<string, RegExp>();
+function mentionsName(html: string, name: string): boolean {
+	let pattern = namePatterns.get(name);
+	if (!pattern) {
+		pattern = new RegExp(escapeRegex(name), 'i');
+		namePatterns.set(name, pattern);
+	}
+	return pattern.test(html);
+}
+
 // Match className as a whole whitespace-separated class token; `\b` would also
 // match inside hyphenated names like `email-content-header`.
 function classTokenOpenTagPattern(className: string): RegExp {
@@ -249,17 +264,20 @@ function classTokenOpenTagPattern(className: string): RegExp {
 }
 
 function extractElementInnerHtmlByClass(html: string, className: string): string | null {
+	if (!mentionsName(html, className)) return null;
 	return extractElementInnerHtmlByPattern(html, classTokenOpenTagPattern(className));
 }
 
 function removeElementsByClass(html: string, classNames: string[]): string {
 	return classNames.reduce(
-		(result, className) => removeElementByPattern(result, classTokenOpenTagPattern(className)),
+		(result, className) =>
+			mentionsName(result, className) ? removeElementByPattern(result, classTokenOpenTagPattern(className)) : result,
 		html,
 	);
 }
 
 function removeElementById(html: string, id: string): string {
+	if (!mentionsName(html, id)) return html;
 	const pattern = new RegExp(
 		`<([a-z][a-z0-9:-]*)\\b[^>]*\\bid=(["'])${escapeRegex(id)}\\2[^>]*>`,
 		'i',

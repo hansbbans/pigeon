@@ -21,7 +21,8 @@
     "vendor:geist-serif": "node scripts/vendor-font.mjs geist-serif",
     "vendor:allo": "node scripts/vendor-font.mjs allo",
     "visual:check": "node scripts/visual-check.mjs",
-    "reading-log:report": "node scripts/reading-log-report.mjs"
+    "reading-log:report": "node scripts/reading-log-report.mjs",
+    "perf:bench": "tsx test/bench/server-perf.ts"
   },
   "devDependencies": {
     "@cloudflare/workers-types": "^5.20260815.1",

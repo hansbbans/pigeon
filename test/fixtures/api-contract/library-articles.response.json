@@ -15,6 +15,7 @@
 			"isStarred": false,
 			"isBodyPruned": false,
 			"isPaywalled": false,
+			"contentVersion": "2",
 			"wordCount": 2380,
 			"mediaKind": "text"
 		},
@@ -32,7 +33,8 @@
 			"isRead": false,
 			"isStarred": false,
 			"isBodyPruned": false,
-			"isPaywalled": true
+			"isPaywalled": true,
+			"contentVersion": "0"
 		}
 	],
 	"missing": [
