@@ -14,6 +14,7 @@ import {
 import { ensureDatabaseSchema } from './migrations';
 import { googleReaderItemId, parseGoogleReaderItemRowid } from './item-identity';
 import { batchJsonArrayByBytes, chunkValues, constantTimeEqual, errorMessage } from './shared';
+import { SYNC_PAGE_BODY_BUDGET } from './sync-api';
 
 // --- ID conversion utilities ---
 
@@ -607,6 +608,24 @@ async function parseRequestParams(request: Request, url: URL): Promise<URLSearch
 	return params;
 }
 
+interface StreamPosition {
+	streamId: string;
+	excludeTag: string;
+	olderThanUnix: string;
+}
+
+/** A continuation that resumes the stream right after `row`. */
+function continuationAfter(row: StreamRow, stream: StreamPosition): string {
+	return encodeContinuation({
+		v: STREAM_CONTINUATION_VERSION,
+		streamId: stream.streamId,
+		xt: stream.excludeTag,
+		ot: stream.olderThanUnix,
+		receivedAt: row.received_at,
+		rowid: row.rowid,
+	});
+}
+
 async function selectStreamRowIds(options: {
 	streamId: string;
 	limit: number;
@@ -699,18 +718,7 @@ async function selectStreamRowIds(options: {
 	const nextCursor = results.length > options.limit ? page[page.length - 1] : null;
 	return {
 		rows: page,
-		...(nextCursor
-			? {
-					continuation: encodeContinuation({
-						v: STREAM_CONTINUATION_VERSION,
-						streamId: options.streamId,
-						xt: options.excludeTag,
-						ot: options.olderThanUnix,
-						receivedAt: nextCursor.received_at,
-						rowid: nextCursor.rowid,
-					}),
-				}
-			: {}),
+		...(nextCursor ? { continuation: continuationAfter(nextCursor, options) } : {}),
 	};
 }
 
@@ -1013,25 +1021,65 @@ async function handleStreamContents(request: Request, url: URL, env: Env): Promi
 	const xt = params.get('xt') || '';
 	const ot = params.get('ot') || '';
 	const c = params.get('c') || '';
+	const stream = { streamId, excludeTag: xt, olderThanUnix: ot };
 	const page = await selectStreamRowIds({
-		streamId,
+		...stream,
 		limit: n,
-		excludeTag: xt,
-		olderThanUnix: ot,
 		continuation: c,
 		excludeSaved: excludesSavedFeed(params),
 		env,
 	});
+	const singleBody = isPigeonClient(request);
+	const rows = await rowsWithinBodyBudget(env, page.rows, singleBody ? 1 : 2);
+	const cutShort = rows.length < page.rows.length;
+	const continuation = cutShort ? continuationAfter(rows[rows.length - 1], stream) : page.continuation;
 	const items = await loadResponseItems(
-		page.rows.map((row) => row.rowid),
+		rows.map((row) => row.rowid),
 		env,
-		{ singleBody: isPigeonClient(request) },
+		{ singleBody },
 	);
 
 	return Response.json({
 		...createItemsEnvelope(items, streamId),
-		...(page.continuation ? { continuation: page.continuation } : {}),
+		...(continuation ? { continuation } : {}),
+		// Tells Pigeon clients the page holds fewer than n stories because of
+		// the budget, not because the stream ends or the client asked for fewer.
+		...(cutShort && singleBody ? { bodyBudgetReached: true } : {}),
 	});
+}
+
+/**
+ * The leading rows whose bodies fit a sync page's budget. Bodies dominate the
+ * Worker's CPU time (D1 hands them over as JSON, then each is rendered and
+ * serialized), and a page may list 1,000 stories. A third-party reader gets
+ * each rendered body twice (summary and content), so it counts twice. The
+ * first row is always kept, so one oversized story still makes progress.
+ *
+ * Sizes are read in slices that double (25, 50, 100...): long stories fill the
+ * budget within the first slice, so the rest of the page's bodies are never
+ * read, while a page of short ones still takes only a few round trips.
+ */
+async function rowsWithinBodyBudget(env: Env, rows: StreamRow[], bodyCopies: number): Promise<StreamRow[]> {
+	if (rows.length <= 1) return rows;
+	let total = 0;
+	let sliceSize = 25;
+	for (let start = 0; start < rows.length; start += sliceSize, sliceSize *= 2) {
+		const slice = rows.slice(start, start + sliceSize);
+		const { results } = await env.DB.prepare(
+			`SELECT rowid, LENGTH(html_content) AS html_size, COALESCE(LENGTH(text_content), 0) AS text_size
+			 FROM items WHERE rowid IN (SELECT value FROM json_each(?))`,
+		).bind(JSON.stringify(slice.map((row) => row.rowid))).all<{ rowid: number; html_size: number; text_size: number }>();
+		// The body is rendered from the HTML, or from the text when there is no HTML.
+		const sizes = new Map(results.map((row) => [
+			row.rowid,
+			row.html_size > 0 ? row.html_size * bodyCopies + row.text_size : row.text_size * bodyCopies,
+		]));
+		for (const [offset, row] of slice.entries()) {
+			total += sizes.get(row.rowid) ?? 0;
+			if (start + offset > 0 && total > SYNC_PAGE_BODY_BUDGET) return rows.slice(0, start + offset);
+		}
+	}
+	return rows;
 }
 
 async function feedKeyForRowid(env: Env, rowid: number): Promise<string | null> {
