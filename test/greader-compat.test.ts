@@ -70,7 +70,7 @@ class FakePreparedStatement {
 
 	async first<T>(): Promise<T | null> {
 		if (this.sql === "SELECT value FROM _meta WHERE key = 'schema_version'") {
-			return { value: '17' } as T;
+			return { value: '18' } as T;
 		}
 
 		if (this.sql.includes('SELECT feed_key FROM feeds WHERE rowid = ?')) {
@@ -311,7 +311,7 @@ function createReaderApiEnv(
 
 		async first<T>(): Promise<T | null> {
 			if (this.sql === "SELECT value FROM _meta WHERE key = 'schema_version'") {
-				return { value: '17' } as T;
+				return { value: '18' } as T;
 			}
 
 			if (this.sql.includes('SELECT feed_key FROM feeds WHERE rowid = ?')) {
@@ -415,6 +415,17 @@ function createReaderApiEnv(
 				};
 			}
 
+			if (this.sql.includes('LENGTH(html_content) AS html_size')) {
+				const requestedRowIds = new Set((JSON.parse(String(this.values[0])) as number[]));
+				return {
+					results: items.filter((item) => requestedRowIds.has(item.rowid)).map((item) => ({
+						rowid: item.rowid,
+						html_size: item.html_content.length,
+						text_size: item.text_content?.length ?? 0,
+					})) as T[],
+				};
+			}
+
 			if (this.sql.includes('SELECT i.rowid, i.id, i.feed_key')) {
 				const placeholderCount = (this.sql.match(/\?/g) || []).length;
 				assert.ok(
@@ -514,7 +525,7 @@ function createEditTagEnv() {
 
 		async first<T>(): Promise<T | null> {
 			if (this.sql === "SELECT value FROM _meta WHERE key = 'schema_version'") {
-				return { value: '17' } as T;
+				return { value: '18' } as T;
 			}
 
 			throw new Error(`Unexpected SQL in first(): ${this.sql}`);
@@ -592,7 +603,7 @@ function createSubscriptionEditEnv() {
 
 		async first<T>(): Promise<T | null> {
 			if (this.sql === "SELECT value FROM _meta WHERE key = 'schema_version'") {
-				return { value: '17' } as T;
+				return { value: '18' } as T;
 			}
 
 			if (this.sql.includes('SELECT feed_key FROM feeds WHERE rowid = ?')) {
@@ -666,7 +677,7 @@ function createMarkAllAsReadEnv(
 
 		async first<T>(): Promise<T | null> {
 			if (this.sql === "SELECT value FROM _meta WHERE key = 'schema_version'") {
-				return { value: '17' } as T;
+				return { value: '18' } as T;
 			}
 
 			if (this.sql.includes('SELECT feed_key FROM feeds WHERE rowid = ?')) {

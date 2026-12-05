@@ -510,7 +510,7 @@ test('GReader unread ot streams match the millisecond cutoff and search the unre
 		const streamQuery = state.db.executedSql.find((query) => query.sql.startsWith('SELECT i.rowid, i.received_at'));
 		assert.ok(streamQuery);
 		const plan = state.database.prepare(`EXPLAIN QUERY PLAN ${streamQuery.sql}`).all(...(streamQuery.values as never[])) as Array<{ detail: string }>;
-		assert.match(plan.map(({ detail }) => detail).join('\n'), /SEARCH i USING INDEX idx_items_unread_date \(received_at>\?\)/);
+		assert.match(plan.map(({ detail }) => detail).join('\n'), /SEARCH i USING COVERING INDEX idx_items_unread_stream \(received_at>\?\)/);
 	} finally {
 		state.database.close();
 	}

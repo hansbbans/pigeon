@@ -1,12 +1,12 @@
 -- Pigeon: Newsletter-to-RSS
--- D1 Schema v17
+-- D1 Schema v18
 
 -- Schema version tracking
 CREATE TABLE IF NOT EXISTS _meta (
   key TEXT PRIMARY KEY,
   value TEXT
 );
-INSERT OR IGNORE INTO _meta (key, value) VALUES ('schema_version', '17');
+INSERT OR IGNORE INTO _meta (key, value) VALUES ('schema_version', '18');
 
 -- Feeds metadata
 CREATE TABLE IF NOT EXISTS feeds (
@@ -136,8 +136,10 @@ CREATE INDEX IF NOT EXISTS idx_items_starred_date
 CREATE INDEX IF NOT EXISTS idx_items_unread_feed_date
   ON items(feed_key, received_at DESC)
   WHERE is_read = 0;
-CREATE INDEX IF NOT EXISTS idx_items_unread_date
-  ON items(received_at DESC)
+-- Covers the unread reading list (date, feed, read, star, body version) so
+-- listing ids never reads the rows that hold bodies.
+CREATE INDEX IF NOT EXISTS idx_items_unread_stream
+  ON items(received_at DESC, feed_key, is_read, is_starred, content_version)
   WHERE is_read = 0;
 CREATE INDEX IF NOT EXISTS idx_items_read_date
   ON items(received_at DESC)
