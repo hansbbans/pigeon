@@ -62,10 +62,15 @@ const ALIAS_TO_CANONICAL = new Map<string, string>();
 const ALIAS_TOKEN_FORMS: Array<{ tokens: string[]; canonical: string }> = [];
 const QUERY_FORMS_CACHE = new Map<string, string[]>();
 const MAX_QUERY_FORMS_CACHE = 64;
+// Register every alias before canonicalizing any alias token: canonicalToken
+// caches its answers, so a token seen before its own alias exists would keep
+// the unaliased form.
+for (const group of ALIAS_GROUPS) {
+	for (const alias of group) ALIAS_TO_CANONICAL.set(alias, group[0]);
+}
 for (const group of ALIAS_GROUPS) {
 	const canonical = group[0];
 	for (const alias of group) {
-		ALIAS_TO_CANONICAL.set(alias, canonical);
 		if (alias !== canonical) {
 			ALIAS_TOKEN_FORMS.push({
 				tokens: alias.match(TOKEN_PATTERN)?.map((token) => canonicalToken(token)) ?? [],
@@ -121,7 +126,11 @@ function canonicalToken(token: string): string {
 	const cached = CANONICAL_TOKEN_CACHE.get(token);
 	if (cached !== undefined) return cached;
 	const canonical = uncachedCanonicalToken(token);
-	if (CANONICAL_TOKEN_CACHE.size >= MAX_CANONICAL_TOKEN_CACHE) CANONICAL_TOKEN_CACHE.clear();
+	// Evict the oldest entry (Map keeps insertion order) rather than clearing,
+	// so a large ranking never loses the whole cache partway through.
+	if (CANONICAL_TOKEN_CACHE.size >= MAX_CANONICAL_TOKEN_CACHE) {
+		CANONICAL_TOKEN_CACHE.delete(CANONICAL_TOKEN_CACHE.keys().next().value!);
+	}
 	CANONICAL_TOKEN_CACHE.set(token, canonical);
 	return canonical;
 }

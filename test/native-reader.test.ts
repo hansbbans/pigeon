@@ -1006,6 +1006,13 @@ test('For You content=none returns every qualifying story in one body-less respo
 	assert.equal(body.items.find((item) => item.id === 'strong-000')?.contentVersion, '0');
 	assert.equal(database.executedSql.some((query) => /SELECT id, html_content, text_content|i\.html_content, i\.text_content/.test(query.sql)), false,
 		'no article body is read');
+
+	// A stray cursor does not turn the request back into a page of bodies.
+	const firstPage = await (await nativeRequest(env, '/api/v1/recommendations?view=for-you')).json() as { continuation: string };
+	const withCursor = await (await nativeRequest(env,
+		`/api/v1/recommendations?view=for-you&content=none&continuation=${encodeURIComponent(firstPage.continuation)}`)).json() as typeof body;
+	assert.equal(withCursor.content, 'none');
+	assert.deepEqual(withCursor.items.map((item) => item.id), pagedIds);
 });
 
 test('For You qualifies dotted AI headlines and preferences while excluding ordinary initials', async () => {

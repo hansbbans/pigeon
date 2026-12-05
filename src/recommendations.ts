@@ -647,7 +647,7 @@ async function loadRecommendationCandidates(
 	)
 		.bind(MAX_FEED_SLICES)
 		.all<{ feed_key: string }>();
-	if (feedRows.results.length === 0) return initial.results;
+	if (feedRows.results.length === 0) return datedCandidates(initial.results);
 	// D1 allows at most five compound SELECT terms. Eight bounded statements
 	// retain all forty indexed publisher slices within the request query budget.
 	const feedCandidatePages = await Promise.all(
@@ -812,7 +812,8 @@ export async function handleRecommendations(request: Request, env: Env, sessions
 	const bodiless = view === 'for-you' && url.searchParams.get('content') === 'none';
 	let cursor: ReturnType<typeof parseContinuation> = null;
 	try {
-		if (view === 'for-you') cursor = parseContinuation(url.searchParams.get('continuation'));
+		// content=none answers with the whole pool, so it has no pages to continue.
+		if (view === 'for-you' && !bodiless) cursor = parseContinuation(url.searchParams.get('continuation'));
 	} catch {
 		return Response.json({ error: 'Invalid recommendation continuation', code: 'invalid_recommendation_continuation' }, { status: 400 });
 	}
@@ -896,10 +897,12 @@ export async function handleRecommendations(request: Request, env: Env, sessions
 	if (view === 'for-you') {
 		const qualified = ranked.filter((item) => item.score > FOR_YOU_SCORE_THRESHOLD);
 		if (bodiless) {
-			const versions = new Map(candidates.map((candidate) => [candidate.id, String(candidate.content_version ?? 0)]));
+			// The whole pool without bodies (at most MAX_RECOMMENDATION_CANDIDATES
+			// items) is smaller than one 50-story page with bodies.
+			const versions = new Map(candidates.map((candidate) => [candidate.id, String(candidate.content_version)]));
 			return Response.json({
 				generatedAt: now, view, content: 'none', continuation: null, totalCount: qualified.length,
-				items: qualified.map((item) => ({ ...item, contentVersion: versions.get(item.id) ?? '0' })),
+				items: qualified.map((item) => ({ ...item, contentVersion: versions.get(item.id)! })),
 			});
 		}
 		const page = await loadForYouPage(env, qualified, 0, limit);

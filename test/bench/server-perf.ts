@@ -68,9 +68,11 @@ function buildDatabase(): void {
 	) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
 	const now = Date.parse('2026-12-05T12:00:00.000Z');
 	const unreadFrom = Math.floor(ITEMS * (1 - UNREAD_SHARE));
+	const itemFeeds: number[] = [];
 	for (let index = 0; index < ITEMS; index += 1) {
 		// Older stories first, so the unread ones are the newest third.
 		const feed = Math.floor(random() * FEEDS);
+		itemFeeds.push(feed);
 		const receivedAt = new Date(now - (ITEMS - index) * 30 * 60_000).toISOString();
 		const text = paragraph(BODY_BYTES / 3);
 		const html = `<div><h1>Story ${index}</h1><p>${paragraph(BODY_BYTES / 3)}</p><img src="https://example.com/${index}.jpg"><p>${paragraph(BODY_BYTES / 3)}</p></div>`;
@@ -79,14 +81,14 @@ function buildDatabase(): void {
 			html, text, `https://example.com/story/${index}`, `<${index}@example.com>`, receivedAt,
 			html.length + text.length, index >= unreadFrom ? 0 : 1, starred, 1_500);
 	}
-	// Reading history on a third of the feeds, so For You has a realistic
-	// qualifying pool (production: a few hundred stories).
+	// Reading history on half of the feeds, so For You has a qualifying pool
+	// of about 1,000 stories (production: a few hundred).
 	const insertEvent = database.prepare(`INSERT INTO engagement_events (id, event_key, item_id, feed_key, event_type, client_family, duration_seconds, occurred_at)
 		VALUES (?, ?, ?, ?, ?, 'pigeon', ?, ?)`);
 	let event = 0;
 	for (let index = 0; index < unreadFrom; index += 1) {
-		const feedKey = (database.prepare('SELECT feed_key FROM items WHERE id = ?').get(`item-${index}`) as { feed_key: string }).feed_key;
-		if (Number(feedKey.slice(5)) % 2 !== 0) continue;
+		if (itemFeeds[index] % 2 !== 0) continue;
+		const feedKey = `feed-${itemFeeds[index]}`;
 		for (const type of index % 5 === 0 ? ['explicit_open', 'active_reading', 'star'] : ['explicit_open', 'active_reading']) {
 			event += 1;
 			insertEvent.run(`event-${event}`, `key-${event}`, `item-${index}`, feedKey, type, type === 'active_reading' ? 240 : null,
@@ -137,21 +139,18 @@ function native(path: string, init: RequestInit = {}) {
 /** What the iOS app does today: every For You page, bodies included, one after another. */
 async function forYouEveryPage(env: BenchEnv): Promise<Response> {
 	let continuation: string | null = null;
-	let pages = 0;
+	let requests = 0;
 	let bytes = 0;
-	let items = 0;
 	do {
 		const params = new URLSearchParams({ view: 'for-you' });
 		if (continuation) params.set('continuation', continuation);
 		const response = await handleRecommendations(new Request(`${BASE_URL}/api/v1/recommendations?${params}`), env as never, sessions);
-		const text = await response.text();
-		bytes += text.length;
-		const page = JSON.parse(text) as { items: unknown[]; continuation: string | null };
-		items += page.items.length;
-		continuation = page.continuation;
-		pages += 1;
+		const body = await response.arrayBuffer();
+		bytes += body.byteLength;
+		continuation = (JSON.parse(new TextDecoder().decode(body)) as { continuation: string | null }).continuation;
+		requests += 1;
 	} while (continuation);
-	return new Response(`${'.'.repeat(bytes)}`, { headers: { 'x-pages': String(pages), 'x-items': String(items) } });
+	return new Response(null, { headers: { 'x-bytes': String(bytes), 'x-requests': String(requests) } });
 }
 
 const READ = 'user/-/state/com.google/read';
@@ -203,12 +202,13 @@ async function main(): Promise<void> {
 	authorization = `GoogleLogin auth=pigeon/${await generateApiToken(PASSWORD)}`;
 
 	const only = [...args].find((arg) => arg.startsWith('--only='))?.slice(7);
-	console.log('scenario'.padEnd(36), 'median ms'.padStart(10), 'min ms'.padStart(8), 'queries'.padStart(8), 'status'.padStart(7), 'bytes'.padStart(9));
+	console.log('scenario'.padEnd(36), 'median ms'.padStart(10), 'min ms'.padStart(8), 'requests'.padStart(9), 'queries'.padStart(8), 'status'.padStart(7), 'bytes'.padStart(9));
 	for (const scenario of scenarios) {
 		if (only && !scenario.name.includes(only)) continue;
 		const timings: number[] = [];
 		let status = 0;
 		let bytes = 0;
+		let requests = 1;
 		let queries: string[] = [];
 		for (let run = 0; run < RUNS; run += 1) {
 			executed.length = 0;
@@ -217,12 +217,14 @@ async function main(): Promise<void> {
 			const body = await response.arrayBuffer();
 			timings.push(performance.now() - started);
 			status = response.status;
-			bytes = body.byteLength;
+			// Multi-request scenarios report their total in x-bytes.
+			bytes = Number(response.headers.get('x-bytes') ?? body.byteLength);
+			requests = Number(response.headers.get('x-requests') ?? 1);
 			queries = [...executed];
 		}
 		timings.sort((left, right) => left - right);
 		console.log(scenario.name.padEnd(36), timings[Math.floor(RUNS / 2)].toFixed(2).padStart(10), timings[0].toFixed(2).padStart(8),
-			String(queries.length).padStart(8), String(status).padStart(7), String(bytes).padStart(9));
+			String(requests).padStart(9), String(queries.length).padStart(8), String(status).padStart(7), String(bytes).padStart(9));
 		if (args.has('--plans')) {
 			for (const sql of new Set(queries)) {
 				if (!/^\s*(SELECT|WITH)/i.test(sql)) continue;
