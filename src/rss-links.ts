@@ -47,6 +47,22 @@ export function unwrapFeedBlitzUrl(value: string): string {
 	}
 }
 
+// FeedBlitz appends two lists to every post that it rebuilds on each serve:
+// the latest comments ("Plus 10 more...") and "Related Stories", which lists
+// posts published later. Keeping them made each poll rewrite the article and
+// every client download it again. The "View Comments" link in the share row
+// above them stays. Each lazy match must end in its block's own closing
+// markup, so a stray "</ul>" inside a comment snippet cannot end it early.
+const FEEDBLITZ_REBUILT_LISTS = [
+	/<div style="clear:left;">\s*<a rel="NOFOLLOW" href="[^"]*#comments">\s*<h3>Comments<\/h3>\s*<\/a>\s*<ul>[\s\S]*?<\/ul>\s*<\/div>/g,
+	/<h3 style="clear:left;padding-top:10px">\s*Related Stories\s*<\/h3>\s*<ul>(?:\s*<li>\s*<a rel="NOFOLLOW" href="[^"]*">[^<]*<\/a>\s*<\/li>)*\s*<\/ul>/g,
+];
+
+export function stripFeedBlitzRebuiltLists(html: string): string {
+	if (!html.includes('feedblitz.com')) return html;
+	return FEEDBLITZ_REBUILT_LISTS.reduce((result, pattern) => result.replace(pattern, ''), html);
+}
+
 function resolveUrl(value: string, baseUrl?: string): string | null {
 	const normalized = unwrapFeedBlitzUrl(value);
 	try {
