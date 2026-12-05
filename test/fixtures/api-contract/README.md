@@ -38,6 +38,7 @@ Worker.
 | `stream-item-contents.response.json` | `POST /reader/api/0/stream/items/contents` |
 | `quickadd.response.json` | `GET /reader/api/0/subscription/quickadd` |
 | `recommendations-for-you.response.json`, `recommendations-unread.response.json` | `GET /api/v1/recommendations` |
+| `recommendations-for-you-bodiless.response.json` | `GET /api/v1/recommendations?view=for-you&content=none` (whole pool, no bodies) |
 | `readwise-token.response.json` | `GET /api/v1/readwise/token` |
 | `app-status.response.json` | `GET /app/status` |
 | `stale-feeds.response.json` | `GET /api/v1/stale-feeds` |
