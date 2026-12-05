@@ -1,3 +1,25 @@
+# Performance loop: app and feed speed (2026-12-05, until 15:00)
+
+Goal: make the apps and feeds much faster, measured on production-shaped data. One PR per outcome.
+
+- [x] Starred unread lists use the starred index: 2,898 rows read to 14 (#240).
+- [x] For You without bodies (`content=none`): 21 requests and about 47 MB to 1 request and 0.64 MB of metadata (#241). Web client: #245. iOS client: #242.
+- [x] FeedBlitz feeds stop rewriting posts on every poll. Marginal Revolution posts were rewritten about 11 times each (up to 20), and each rewrite made every client download them again. Now 0 rewrites, and the feed is 31% smaller (#244).
+- [x] Topic tokenizer skips its A.I. and email patterns when a text has no "a.i": about 2x faster on real text (#246).
+- [x] iOS HTML sanitizer scans bytes: 21.6x faster in release builds, 8.3x in debug, with byte-identical output (#243). Needs Hans's approval: it is sanitizer code.
+- [x] Web and Atom rendering skips class, id and pixel patterns a page never mentions: 1.9 to 1.0 ms a story, with identical output on 100 production newsletters (#247).
+- [x] Sync and `library/articles` send each body's `contentVersion`, so iOS For You reuses synced bodies instead of downloading the pool again, about 50 MB on a fresh launch (#248).
+
+## Review
+- Nothing is live until `npm run deploy`. Production runs Worker 8e7f3f94 (d67eb5b). The iOS changes need a TestFlight build.
+- Measured but not changed:
+  - `GET /` costs about 28 ms of CPU on a cold isolate. That is mostly the first compile of the inline scripts; the JavaScript ETag hash adds 3 to 5 ms.
+  - Inbound email costs 29 to 67 ms of CPU, mostly postal-mime.
+  - Rendered bodies cost about 1 ms each after #247.
+- Recommended next, a one-way schema change: the reader stream ids query (`selectStreamRowIds`, unread reading list) averages 165 ms in D1 insights. A cold read of 1,001 unread rows took 98 ms; warm, it takes 6 ms. Its columns sit after `html_content`, so each row walks overflow pages. A partial covering index `ON items(received_at DESC, feed_key, is_starred, content_version) WHERE is_read = 0` would read the index only.
+- Follow-up from the #243 security review: the existing `escapeAttribute` leaves a `"` followed by a combining mark unescaped. It is pre-existing and is neutralised today by the second sanitize pass in `__pigeonRender`. Fix by sending every attribute value through the byte-escaping path.
+- Two browser-harness timing tests (`j across a window boundary`, the For You window tests) are sensitive to load on the shared Mac when its load average is over 200.
+
 # Web app: stay signed in (started 2026-11-29)
 
 Branch `claude/remember-login`, worktree `~/code/pigeon-remember-login`.
