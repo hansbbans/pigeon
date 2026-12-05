@@ -1767,6 +1767,30 @@ export function renderBrowserAppRuntimeScript(): string {
     return itemId;
   }
 
+  // List fields without a body (For You's content=none): the row can be
+  // filtered and ranked now, and its body loads when the row is shown.
+  function mergeArticleMetadataIntoCache(item, generation = accountGeneration, stateMutationId = articleStateMutationId) {
+    if (generation !== accountGeneration || !item || !item.id) return null;
+    const itemId = client.normalizeBrowserItemId(String(item.id));
+    if (!itemId) return null;
+    const mutations = articleStateMutations.get(itemId);
+    for (const field of ['read', 'starred']) {
+      if (mutations?.[field]?.version > stateMutationId) item = withArticleState(item, field, mutations[field].target);
+    }
+    const known = articleMetadataCache.get(itemId);
+    if (known) {
+      const carried = {};
+      for (const field of ['wordCount', 'estimatedWordCount', 'mediaKind', 'durationSeconds', 'nativeId']) {
+        if (item[field] === undefined && known[field] !== undefined) carried[field] = known[field];
+      }
+      if (Object.keys(carried).length) item = { ...item, ...carried };
+    }
+    articleMetadataCache.delete(itemId);
+    articleMetadataCache.set(itemId, createArticleMetadata(item));
+    trimArticleMetadataCache();
+    return itemId;
+  }
+
   // Record loaded bodies against every view that lists them. Runs once per
   // response so membership is scanned per chunk, not per article.
   function markContentLoaded(loadedIds) {
@@ -5148,9 +5172,15 @@ export function renderBrowserAppRuntimeScript(): string {
 
   async function loadRecommendations(view, query, generation, token, stateVersion, rootRequestId) {
     if(isOfflineReading())throw new Error('For You requires an online connection.');
-    const entries = new Map(); const seen = new Set(); let continuation = '';
+    // Without a text search or a length filter (both read bodies), ask for the
+    // ranked pool without bodies: one request instead of a page per 50 stories,
+    // and bodies load only for rows shown, reusing cached copies at the
+    // server's version. A server without the mode answers with a body page.
+    const asksForMetadata = !query.q && (query.length || 'any') === 'any';
+    const entries = new Map(); const seen = new Set(); let continuation = ''; let bodiless = false;
     do {
       const params = new URLSearchParams({view:'for-you',limit:'100'});
+      if (asksForMetadata && !continuation) params.set('content', 'none');
       if (continuation) params.set('continuation', continuation);
       const payload = await authenticatedJson('/api/v1/recommendations?' + params);
       if (!requestBelongsToCurrentSession(generation, token)) return { itemRefs: [] };
@@ -5161,7 +5191,8 @@ export function renderBrowserAppRuntimeScript(): string {
         entries.set(id, {...entry,readerId:id});
       }
       if (activeViewId === view.id && (!rootRequestId || getViewState(view.id,false)?.rootRequestId===rootRequestId)) articlesStatus.textContent = 'Loading complete recommendations… ' + entries.size + ' found.';
-      continuation = payload.continuation || '';
+      bodiless = payload.content === 'none';
+      continuation = bodiless ? '' : payload.continuation || '';
       if (continuation && seen.has(continuation)) throw new Error('Repeated recommendation continuation');
       seen.add(continuation);
     } while (continuation);
@@ -5174,13 +5205,28 @@ export function renderBrowserAppRuntimeScript(): string {
       const categories = ['user/-/state/com.google/reading-list',...(subscription?.categories||[]).map(category=>category.id)];
       if (entry.isRead) categories.push('user/-/state/com.google/read');
       if (entry.isStarred) categories.push('user/-/state/com.google/starred');
-      const mergedId = mergeArticleIntoCache({id, nativeId:entry.id, title:entry.title, author:entry.author,
+      const fields = {id, nativeId:entry.id, title:entry.title, author:entry.author,
         published: Math.floor(Date.parse(entry.receivedAt)/1000), categories,
         origin:{title:entry.source,streamId:subscription?.id},
         alternate:entry.originalURL ? [{href:entry.originalURL}] : [],
-        wordCount: entry.wordCount, mediaKind: entry.mediaKind, durationSeconds: entry.durationSeconds,
-        summary:{content:entry.text || entry.html || ''},content:{content:entry.html || ''}}, generation, stateVersion);
-      if (mergedId) mergedIds.push(mergedId);
+        wordCount: entry.wordCount, mediaKind: entry.mediaKind, durationSeconds: entry.durationSeconds};
+      let mergedId;
+      if (!bodiless) {
+        mergedId = mergeArticleIntoCache({...fields, summary:{content:entry.text || entry.html || ''},content:{content:entry.html || ''}}, generation, stateVersion);
+        if (mergedId) mergedIds.push(mergedId);
+      } else {
+        const cached = articleCache.get(id);
+        if (cached && cached.contentVersion != null && String(cached.contentVersion) === String(entry.contentVersion)) {
+          // The body we hold is current: keep it, refresh the list fields.
+          mergedId = mergeArticleIntoCache({...cached, ...fields}, generation, stateVersion);
+          if (mergedId) mergedIds.push(mergedId);
+        } else {
+          // Missing or older body: it loads when the row is shown.
+          if (generation === accountGeneration) articleCache.delete(id);
+          mergedId = mergeArticleMetadataIntoCache(fields, generation, stateVersion);
+        }
+      }
+      if (!mergedId) continue;
       const item = articleCache.get(mergedId) || articleMetadataCache.get(mergedId);
       recommendationDetails.set(id,{score:entry.score,explanation:entry.explanation,matchedTopics:entry.matchedTopics,published:item.published,rank:rank++});
       if ((query.filter === 'unread' && getArticleState(item,'read')) ||
@@ -5188,12 +5234,12 @@ export function renderBrowserAppRuntimeScript(): string {
       if (!client.matchesArticleTimeBox(item, query.kind || 'all', query.length || 'any')) continue;
       const text = [entry.title,entry.author,entry.source,entry.text,client.sanitizeArticleHtml(entry.html || '').replace(/<[^>]*>/g,' ')].join(' ').toLocaleLowerCase();
       if (query.q && !text.includes(query.q.toLocaleLowerCase())) continue;
-      selected.push({id,published:item.published,score:Number(entry.score)||0});
+      selected.push({id,published:item.published,score:Number(entry.score)||0,contentVersion:bodiless ? entry.contentVersion : undefined});
     }
     if (query.sort === 'score') selected.sort((a,b)=>b.score-a.score || b.published-a.published || Number(b.id)-Number(a.id));
     else if (['newest','oldest'].includes(query.sort)) selected.sort((a,b)=>(query.sort==='oldest'?-1:1)*(b.published-a.published || Number(b.id)-Number(a.id)));
     markContentLoaded(mergedIds); trimArticleCache(); trimArticleMetadataCache();
-    return {itemRefs:selected.map(item=>({id:item.id})),continuation:''};
+    return {itemRefs:selected.map(item=>item.contentVersion === undefined ? {id:item.id} : {id:item.id,contentVersion:item.contentVersion}),continuation:''};
   }
 
   function getPersonalizationService() {

@@ -505,6 +505,45 @@ test('For You collects every page before sorting and retains canonical read/star
  assert.equal(harness.elements.get('articles-list')!.children.length,1);
 });
 
+test('For You without bodies loads its pool in one request and fetches only bodies it lacks', async (t) => {
+ const recommendationRequests: string[] = []; const contentRequests: string[][] = [];
+ // Today's first load cached stories 1-3 at version 0; the server now reports
+ // version 1 for story 2 only.
+ const versions: Record<number, string> = {1:'0',2:'1',3:'0'};
+ const {database,harness}=await createStatefulArticleBrowser({fetchOverride:async(input,init,next)=>{
+  if(input.startsWith('/api/v1/recommendations?')) {
+   recommendationRequests.push(input);
+   return Response.json({content:'none',continuation:null,totalCount:3,items:[1,2,3].map((id)=>{
+    const {html:_html,text:_text,...metadata}=recommendationFixture(id);return {...metadata,contentVersion:versions[id]};})});
+  }
+  if(input.endsWith('/stream/items/contents')) contentRequests.push((init?.body as FormData).getAll('i').map((id)=>String(id).replace(/^tag:google\.com,2005:reader\/item\/0*/,'')));
+  return next();
+ }});t.after(()=>database.close());
+ const before=contentRequests.length;
+ findListButtonByViewId(harness.elements.get('views-list'),'for-you')!.dispatch('click');
+ await waitForBrowserCondition(()=>harness.elements.get('articles-list')!.children.length===3,200);
+ await waitForBrowserCondition(()=>contentRequests.slice(before).flat().includes('2'),200);
+ await flushBrowserTasks();
+ assert.equal(recommendationRequests.length,1);
+ assert.match(recommendationRequests[0],/[?&]content=none(&|$)/);
+ const fetched=contentRequests.slice(before).flat();
+ assert.deepEqual([...new Set(fetched)],['2'],'only the story whose version changed is downloaded again');
+});
+
+test('For You search keeps the full-body protocol', async (t) => {
+ const recommendationRequests: string[] = [];
+ const {database,harness}=await createStatefulArticleBrowser({fetchOverride:async(input,init,next)=>{
+  if(input.startsWith('/api/v1/recommendations?')){recommendationRequests.push(input);return Response.json({items:[recommendationFixture(1),recommendationFixture(3)],continuation:null});}
+  return next();
+ }});t.after(()=>database.close());
+ findListButtonByViewId(harness.elements.get('views-list'),'for-you')!.dispatch('click');
+ await waitForBrowserCondition(()=>harness.elements.get('reader-title')!.textContent==='Recommended 1',100);
+ harness.elements.get('article-search-input')!.value='body 3';harness.elements.get('article-query-form')!.dispatch('submit');
+ await waitForBrowserCondition(()=>harness.elements.get('reader-title')!.textContent==='Recommended 3',100);
+ assert.ok(recommendationRequests.length>=2);
+ assert.equal(recommendationRequests.at(-1)!.includes('content=none'),false);
+});
+
 test('For You reports a failed later page without pretending an incomplete recommendation sort succeeded', async(t)=>{
  const {database,harness}=await createStatefulArticleBrowser({fetchOverride:async(input,init,next)=>{
   if(input.startsWith('/api/v1/recommendations?'))return input.includes('continuation=')?new Response('Unavailable',{status:503}):Response.json({items:[recommendationFixture(1)],continuation:'next'});
