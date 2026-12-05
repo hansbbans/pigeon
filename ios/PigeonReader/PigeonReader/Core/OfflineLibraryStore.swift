@@ -1326,7 +1326,7 @@ actor OfflineLibraryStore: OfflineLibraryStoring, OfflineLibraryBootstrapProvidi
 					}
 					var filled = sanitized(existing.article.replacingBody(
 						html: html,
-						text: payload.text ?? existing.article.text,
+						text: payload.text,
 						isBodyPruned: nil,
 						isPaywalled: payload.isPaywalled,
 					))
@@ -1698,7 +1698,11 @@ actor OfflineLibraryStore: OfflineLibraryStoring, OfflineLibraryBootstrapProvidi
 				to: sanitized(Recommendation(
 				id: id, readerId: readerID, feedKey: feedKey, source: source, author: payload.author, title: title,
 				html: resolvedHTML,
-				text: payload.text ?? existing?.article.text,
+				// A body from the server comes with its own text (nil when it has
+				// none), so an older body's summary never sits beside it.
+				text: payload.html != nil && shouldPreserveBody == false
+					? payload.text
+					: (payload.text ?? existing?.article.text),
 				originalURL: payload.originalURL ?? existing?.article.originalURL,
 				receivedAt: receivedAt, isRead: payload.isRead ?? existing?.article.isRead ?? false,
 				isStarred: payload.isStarred ?? existing?.article.isStarred ?? false,
@@ -2535,6 +2539,8 @@ actor OfflineLibraryStore: OfflineLibraryStoring, OfflineLibraryBootstrapProvidi
 			if representative.article.hasReadableHTML == false,
 				let withBody = existing.first(where: { $0.article.hasReadableHTML }) {
 				merged = merged.replacingBody(html: withBody.article.html, text: merged.text, isBodyPruned: merged.isBodyPruned, isPaywalled: withBody.article.isPaywalled)
+				// The version names the body, so it moves with it.
+				merged.contentVersion = withBody.article.contentVersion
 				bodyPruned = withBody.bodyPruned
 			}
 			for previous in existing where previous.id != storageID {
@@ -3397,7 +3403,10 @@ actor OfflineLibraryStore: OfflineLibraryStoring, OfflineLibraryBootstrapProvidi
 					canonicalArticle.hasReadableHTML else {
 					return
 				}
-				replacements[stageID] = articleWithID(stagedArticle.replacingBody(html: canonicalArticle.html, text: stagedArticle.text ?? canonicalArticle.text, isBodyPruned: stagedArticle.isBodyPruned, isPaywalled: canonicalArticle.isPaywalled), id: stageID)
+				var replacement = stagedArticle.replacingBody(html: canonicalArticle.html, text: stagedArticle.text ?? canonicalArticle.text, isBodyPruned: stagedArticle.isBodyPruned, isPaywalled: canonicalArticle.isPaywalled)
+				// The version names the body, so it moves with it.
+				replacement.contentVersion = canonicalArticle.contentVersion
+				replacements[stageID] = articleWithID(replacement, id: stageID)
 			}
 		}
 		for article in replacements.values {

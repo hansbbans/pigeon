@@ -94,6 +94,7 @@ struct APIContractTests {
 		try Self.expectJSON(try #require(request.body), equalsFixture: "library-articles.request.json")
 		#expect(response.articles.map(\.id) == ["0b3c7a52-5d1e-4f8e-9a51-1f2d3c4b5a61", "2d5e9c74-7f3a-4bae-9c73-3b4f5e6d7c83"])
 		#expect(response.articles.first?.html?.isEmpty == false)
+		#expect(response.articles.map(\.contentVersion) == ["2", "0"])
 		#expect(response.missing == ["9f9f9f9f-0000-4000-8000-000000000000"])
 	}
 
