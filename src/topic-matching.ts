@@ -154,10 +154,16 @@ function uncachedCanonicalToken(token: string): string {
 function rawTokens(value: string): string[] {
 	// Preserve this dotted acronym before tokenization would split it into
 	// unrelated initials. Keep spaced sentence initials and hostnames separate.
-	return value.normalize('NFKC').toLowerCase()
-		.replace(EMAIL_TOKEN_PATTERN, (email) => email.replace(/a\.i\.?/g, 'a i'))
-		.replace(/(?<![\p{L}\p{N}.@])a\.i\.?(?![\p{L}\p{N}@]|\.[\p{L}\p{N}@])/gu, 'ai')
-		.match(TOKEN_PATTERN) ?? [];
+	let normalized = value.normalize('NFKC').toLowerCase();
+	// Both patterns need "a.i", and the email pattern is costly to run over a
+	// whole excerpt, so skip them when the text cannot match.
+	if (normalized.includes('a.i')) {
+		if (normalized.includes('@')) {
+			normalized = normalized.replace(EMAIL_TOKEN_PATTERN, (email) => email.replace(/a\.i\.?/g, 'a i'));
+		}
+		normalized = normalized.replace(/(?<![\p{L}\p{N}.@])a\.i\.?(?![\p{L}\p{N}@]|\.[\p{L}\p{N}@])/gu, 'ai');
+	}
+	return normalized.match(TOKEN_PATTERN) ?? [];
 }
 
 function canonicalTokens(value: string): string[] {
@@ -220,12 +226,16 @@ function isUsefulTopicToken(token: string): boolean {
 
 function addNgramFeatures(tokens: string[], features: Set<string>): void {
 	for (let index = 0; index < tokens.length; index += 1) {
-		features.add(tokens[index]);
+		const token = tokens[index];
+		features.add(token);
 		if (features.size >= MAX_TOPIC_FEATURES_PER_ARTICLE) return;
-		for (let width = 2; width <= 3 && index + width <= tokens.length; width += 1) {
-			features.add(tokens.slice(index, index + width).join(' '));
-			if (features.size >= MAX_TOPIC_FEATURES_PER_ARTICLE) return;
-		}
+		if (index + 1 >= tokens.length) continue;
+		const pair = `${token} ${tokens[index + 1]}`;
+		features.add(pair);
+		if (features.size >= MAX_TOPIC_FEATURES_PER_ARTICLE) return;
+		if (index + 2 >= tokens.length) continue;
+		features.add(`${pair} ${tokens[index + 2]}`);
+		if (features.size >= MAX_TOPIC_FEATURES_PER_ARTICLE) return;
 	}
 }
 
