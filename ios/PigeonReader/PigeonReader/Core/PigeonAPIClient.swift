@@ -35,6 +35,8 @@ struct PigeonAPIClient: Sendable {
 	// One `stream/items/contents` request covers a whole ids page; larger pages fan out to at most this many in flight.
 	private static let streamItemContentChunkSize = 50
 	private static let maximumConcurrentContentRequests = 3
+	/// The offline library asks `library/articles` for twenty ids at a time too.
+	private static let libraryArticleBatchSize = 20
 	// The server ranks at most 1,100 candidates and sends 50 complete bodies per page.
 	private static let maximumRecommendationPages = 22
 
@@ -82,13 +84,13 @@ struct PigeonAPIClient: Sendable {
 		return request
 	}
 
-	/// `cachedRecommendations` lets For You reuse bodies the app already holds:
-	/// a story whose cached copy has the server's current `contentVersion` is
-	/// not downloaded again.
+	/// `cachedRecommendations` (the app's in-memory collections) lets For You
+	/// reuse bodies the app already holds: a story whose cached copy has the
+	/// server's current `contentVersion` is not downloaded again.
 	func recommendations(
 		for section: ReaderSection,
 		limit: Int = 30,
-		cachedRecommendations: [Recommendation] = [],
+		cachedRecommendations: [[Recommendation]] = [],
 	) async throws -> [Recommendation] {
 		do {
 			return try await loadRecommendations(for: section, limit: limit, cachedRecommendations: cachedRecommendations)
@@ -102,49 +104,72 @@ struct PigeonAPIClient: Sendable {
 		}
 	}
 
-	/// Joins For You's body-less ranking with bodies: a cached copy at the
-	/// server's current `contentVersion` is reused, everything else is fetched
-	/// through `stream/items/contents` (chunked, a few requests in flight).
+	/// Joins For You's body-less ranking with bodies. A cached copy at the
+	/// server's current `contentVersion` is reused; the rest come from
+	/// `library/articles`, which carries the same raw HTML and plain text as the
+	/// paged For You responses and trims each answer to the server's body
+	/// budget, so no request can run past the Worker's CPU limit.
 	private func recommendations(
 		from metadata: [RecommendationMetadata],
-		cachedRecommendations: [Recommendation],
+		cachedRecommendations: [[Recommendation]],
 	) async throws -> [Recommendation] {
-		var seenIDs = Set<String>()
-		let ranked = metadata.filter { seenIDs.insert($0.id).inserted }
-
-		// Key cached bodies by alias and version, so a copy held at an older
-		// version in one list cannot shadow a current copy in another.
-		var cachedBodies: [String: Recommendation] = [:]
-		for cached in cachedRecommendations where cached.html.isEmpty == false {
-			guard let version = cached.contentVersion else { continue }
-			for alias in ReaderArticleIdentity.aliases(id: cached.id, readerID: cached.readerId) {
-				cachedBodies[Self.bodyKey(alias: alias, version: version)] = cached
-			}
-		}
-
-		var bodies: [String: Recommendation] = [:]
-		var missingReaderIDs: [String] = []
-		for item in ranked {
-			let key = ReaderArticleIdentity.normalized(item.readerId)
-			if let version = item.contentVersion,
-				let cached = ReaderArticleIdentity.aliases(id: item.id, readerID: item.readerId)
-					.lazy.compactMap({ cachedBodies[Self.bodyKey(alias: $0, version: version)] }).first {
-				bodies[key] = cached
-			} else {
-				missingReaderIDs.append(item.readerId)
-			}
-		}
-		for item in try await streamItems(itemIDs: missingReaderIDs) {
-			bodies[ReaderArticleIdentity.normalized(item.id)] = recommendation(from: item, fallbackStreamID: "")
-		}
+		// Indexing the cached copies is linear in the whole in-memory library.
+		let plan = await Task.detached(priority: .userInitiated) {
+			ForYouBodyPlan(metadata: metadata, cachedRecommendations: cachedRecommendations)
+		}.value
+		let fetched = try await libraryArticleBodies(ids: plan.missingIDs)
 		try Task.checkCancellation()
-		return ranked.compactMap { item in
-			bodies[ReaderArticleIdentity.normalized(item.readerId)].map { item.recommendation(withBodyFrom: $0) }
+		// A story the server no longer has (deleted after it was ranked) is left out.
+		return plan.ranked.compactMap { item in
+			if let cached = plan.reusedBodies[item.id] {
+				return item.recommendation(withBodyFrom: cached)
+			}
+			return fetched[item.id].map { item.recommendation(withBodyFrom: $0) }
 		}
 	}
 
-	private static func bodyKey(alias: String, version: String) -> String {
-		"\(alias)\u{1F}\(version)"
+	/// Bodies by article id from `library/articles`, a few requests in flight.
+	/// The server answers each request with the articles that fit its body
+	/// budget (always at least one) and lists ids it no longer has in
+	/// `missing`; trimmed ids are asked for again in the next round.
+	private func libraryArticleBodies(ids: [String]) async throws -> [String: IncrementalSyncPayload] {
+		var bodies: [String: IncrementalSyncPayload] = [:]
+		var pending = ids
+		while pending.isEmpty == false {
+			try Task.checkCancellation()
+			let batchSize = Self.libraryArticleBatchSize
+			let batches = stride(from: 0, to: pending.count, by: batchSize).map { startIndex in
+				Array(pending[startIndex..<min(startIndex + batchSize, pending.count)])
+			}
+			var answered = Set<String>()
+			try await withThrowingTaskGroup(of: LibraryArticlesResponse.self) { group in
+				var nextBatchIndex = 0
+				func enqueueNextBatch() {
+					guard nextBatchIndex < batches.count else { return }
+					let batch = batches[nextBatchIndex]
+					nextBatchIndex += 1
+					group.addTask { try await self.libraryArticles(ids: batch) }
+				}
+				for _ in 0..<min(Self.maximumConcurrentContentRequests, batches.count) {
+					enqueueNextBatch()
+				}
+				while let response = try await group.next() {
+					for article in response.articles {
+						guard let id = article.id else { continue }
+						bodies[id] = article
+						answered.insert(id)
+					}
+					answered.formUnion(response.missing)
+					enqueueNextBatch()
+				}
+			}
+			let remaining = pending.filter { answered.contains($0) == false }
+			// Each answer covers at least the first id it was asked for, so a round
+			// that answers nothing would repeat forever.
+			guard remaining.count < pending.count else { throw PigeonError.invalidResponse }
+			pending = remaining
+		}
+		return bodies
 	}
 
 	private static func isExpiredRecommendationContinuation(_ message: String) -> Bool {
@@ -154,7 +179,7 @@ struct PigeonAPIClient: Sendable {
 	private func loadRecommendations(
 		for section: ReaderSection,
 		limit: Int,
-		cachedRecommendations: [Recommendation],
+		cachedRecommendations: [[Recommendation]],
 	) async throws -> [Recommendation] {
 		var articles: [Recommendation] = []
 		var seenIDs = Set<String>()
@@ -178,9 +203,8 @@ struct PigeonAPIClient: Sendable {
 			}
 			let (data, _) = try await requestJSON(components: components)
 			try Task.checkCancellation()
-			if asksForMetadata,
-				let metadata = try? await Self.decodeOffMain(RecommendationMetadataResponse.self, from: data),
-				metadata.isBodiless {
+			if asksForMetadata, try await Self.decodeOffMain(RecommendationContentProbe.self, from: data).isBodiless {
+				let metadata = try await Self.decodeOffMain(RecommendationMetadataResponse.self, from: data)
 				return try await recommendations(from: metadata.items, cachedRecommendations: cachedRecommendations)
 			}
 			let page = try await Self.decodeOffMain(RecommendationsResponse.self, from: data)

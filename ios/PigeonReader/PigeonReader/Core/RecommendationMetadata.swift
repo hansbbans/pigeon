@@ -1,14 +1,64 @@
 import Foundation
 
-/// For You's ranked pool without bodies: the server's answer to
-/// `recommendations?view=for-you&content=none`. Servers that predate the mode
-/// ignore the parameter and answer with a page of full bodies, which leaves
-/// `content` nil.
-nonisolated struct RecommendationMetadataResponse: Decodable, Sendable {
+/// Reads only `content` from a For You answer. Servers that predate
+/// `content=none` ignore the parameter and answer with a page of full bodies,
+/// which leaves it nil.
+nonisolated struct RecommendationContentProbe: Decodable, Sendable {
 	let content: String?
-	let items: [RecommendationMetadata]
 
 	var isBodiless: Bool { content == "none" }
+}
+
+/// For You's ranked pool without bodies: the server's answer to
+/// `recommendations?view=for-you&content=none`.
+nonisolated struct RecommendationMetadataResponse: Decodable, Sendable {
+	let items: [RecommendationMetadata]
+}
+
+/// Which For You stories can reuse a body the app already holds. A cached copy
+/// counts only at the server's current `contentVersion`, matched through any of
+/// the story's id forms, so a copy held at an older version in one list cannot
+/// stand in for the current body.
+nonisolated struct ForYouBodyPlan: Sendable {
+	/// The ranking without repeated ids, in server order.
+	let ranked: [RecommendationMetadata]
+	/// Reusable cached copies by story id.
+	let reusedBodies: [String: Recommendation]
+	/// Ids of the stories whose body must be downloaded, in ranked order.
+	let missingIDs: [String]
+
+	init(metadata: [RecommendationMetadata], cachedRecommendations: [[Recommendation]]) {
+		var seenIDs = Set<String>()
+		ranked = metadata.filter { seenIDs.insert($0.id).inserted }
+
+		var cachedBodies: [String: Recommendation] = [:]
+		for collection in cachedRecommendations {
+			for cached in collection where cached.html.isEmpty == false {
+				guard let version = cached.contentVersion else { continue }
+				for alias in ReaderArticleIdentity.aliases(id: cached.id, readerID: cached.readerId) {
+					cachedBodies[Self.key(alias: alias, version: version)] = cached
+				}
+			}
+		}
+
+		var reusedBodies: [String: Recommendation] = [:]
+		var missingIDs: [String] = []
+		for item in ranked {
+			if let version = item.contentVersion,
+				let cached = ReaderArticleIdentity.aliases(id: item.id, readerID: item.readerId)
+					.lazy.compactMap({ cachedBodies[Self.key(alias: $0, version: version)] }).first {
+				reusedBodies[item.id] = cached
+			} else {
+				missingIDs.append(item.id)
+			}
+		}
+		self.reusedBodies = reusedBodies
+		self.missingIDs = missingIDs
+	}
+
+	private static func key(alias: String, version: String) -> String {
+		"\(alias)\u{1F}\(version)"
+	}
 }
 
 /// One For You story's ranking and list fields, without its body. The body comes
@@ -60,6 +110,37 @@ nonisolated struct RecommendationMetadata: Decodable, Sendable {
 			wordCount: try container.decodeIfPresent(Int.self, forKey: .wordCount),
 			mediaKind: try container.decodeIfPresent(String.self, forKey: .mediaKind),
 			durationSeconds: try container.decodeIfPresent(Int.self, forKey: .durationSeconds),
+		)
+	}
+
+	/// This story's ranking and list fields with the body of a
+	/// `library/articles` payload. The payload carries no version; it is the
+	/// body the server holds now, so it takes the version the ranking reported.
+	func recommendation(withBodyFrom payload: IncrementalSyncPayload) -> Recommendation {
+		Recommendation(
+			id: id,
+			readerId: readerId,
+			feedKey: feedKey,
+			source: source,
+			author: author,
+			title: title,
+			html: payload.html ?? "",
+			text: payload.text,
+			originalURL: originalURL,
+			receivedAt: receivedAt,
+			isRead: isRead,
+			isStarred: isStarred,
+			score: score,
+			confidence: confidence,
+			sampleCount: sampleCount,
+			explanation: explanation,
+			learningState: learningState,
+			isBodyPruned: payload.isBodyPruned,
+			contentVersion: contentVersion,
+			isPaywalled: payload.isPaywalled,
+			length: length ?? payload.length,
+			saved: payload.savedMetadata,
+			hasTranscript: payload.hasTranscript,
 		)
 	}
 

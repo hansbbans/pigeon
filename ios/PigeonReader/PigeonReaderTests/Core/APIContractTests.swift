@@ -531,7 +531,7 @@ struct APIContractTests {
 			contentVersion: "2",
 		)
 		let items = try await Self.client("recommendations-for-you-bodiless.response.json")
-			.recommendations(for: .forYou, cachedRecommendations: [cached])
+			.recommendations(for: .forYou, cachedRecommendations: [[cached]])
 		let item = try #require(items.first)
 		#expect(items.count == 1)
 		#expect(item.id == "0b3c7a52-5d1e-4f8e-9a51-1f2d3c4b5a61")

@@ -3535,7 +3535,7 @@ final class ReaderAppModel {
 					// elsewhere at the same version is not downloaded again.
 					items: try await apiClient.recommendations(
 						for: section,
-						cachedRecommendations: section == .forYou ? articleCache.values.flatMap { $0 } : [],
+						cachedRecommendations: section == .forYou ? Array(articleCache.values) : [],
 					),
 					continuation: nil,
 				)
