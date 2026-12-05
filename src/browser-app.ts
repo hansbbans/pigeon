@@ -5251,11 +5251,17 @@ export function renderBrowserAppRuntimeScript(): string {
     markContentLoaded(mergedIds); trimArticleCache(); trimArticleMetadataCache();
     if (bodiless) {
       // Rows open with their previews and pictures, as when every page carried
-      // bodies: load the first window's missing bodies now (at most 200, not
-      // the whole pool). Later windows load as they are shown.
+      // bodies. The list waits only for the first chunk (the top of the list);
+      // the rest of the first window (at most 200, not the whole pool) loads
+      // behind it, and each chunk fills its rows in as it arrives. Later
+      // windows load as they are shown.
       const missingIds = selected.slice(0, ARTICLE_WINDOW_SIZE).map((item) => item.id).filter((id) => !articleCache.has(id));
-      if (missingIds.length > 0) await ensureArticleContent(missingIds, { generation, token });
+      if (missingIds.length > 0) await ensureArticleContent(missingIds.slice(0, client.CONTENT_CHUNK_SIZE), { generation, token });
       if (!requestBelongsToCurrentSession(generation, token)) return { itemRefs: [] };
+      const laterIds = missingIds.slice(client.CONTENT_CHUNK_SIZE);
+      // A failed chunk is not lost: its rows stay unloaded, and the row loader
+      // asks for them again when they are shown.
+      if (laterIds.length > 0) void ensureArticleContent(laterIds, { generation, token }).catch(() => {});
     }
     return {itemRefs:selected.map(item=>item.contentVersion === undefined ? {id:item.id} : {id:item.id,contentVersion:item.contentVersion}),continuation:''};
   }

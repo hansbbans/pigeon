@@ -571,6 +571,21 @@ test('For You without bodies opens with the bodies of its first window loaded', 
  assert.equal(new Set(requested.flat()).size,requested.flat().length,'no body is downloaded twice');
 });
 
+test('For You without bodies shows its list once the first chunk of bodies arrives', async (t) => {
+ let release!: () => void; const gate=new Promise<void>((resolve)=>{release=resolve;});
+ let opened=false; let contentRequests=0;
+ const {database,harness}=await createStatefulArticleBrowser({seed:seedForYouPool(100),fetchOverride:async(input,init,next)=>{
+  if(input.startsWith('/api/v1/recommendations?')){opened=true;return Response.json({content:'none',continuation:null,totalCount:100,items:forYouPoolMetadata(100)});}
+  if(opened && input.endsWith('/stream/items/contents')){contentRequests+=1;if(contentRequests>1)await gate;}
+  return next();
+ }});t.after(()=>{release();database.close();});
+ findListButtonByViewId(harness.elements.get('views-list'),'for-you')!.dispatch('click');
+ await waitForBrowserCondition(()=>harness.elements.get('articles-list')!.children.length===100,400);
+ assert.ok(poolRowsWithBodies(harness,100)<100,'the list shows while later chunks are still on their way');
+ release();
+ await waitForBrowserCondition(()=>poolRowsWithBodies(harness,100)===100,800);
+});
+
 test('For You without bodies loads at most one window of bodies on open', async (t) => {
  const contentRequests: string[][] = [];
  const {database,harness}=await createStatefulArticleBrowser({seed:seedForYouPool(205),fetchOverride:async(input,init,next)=>{
