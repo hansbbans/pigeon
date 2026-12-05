@@ -505,6 +505,119 @@ test('For You collects every page before sorting and retains canonical read/star
  assert.equal(harness.elements.get('articles-list')!.children.length,1);
 });
 
+test('For You without bodies loads its pool in one request and fetches only bodies it lacks', async (t) => {
+ const recommendationRequests: string[] = []; const contentRequests: string[][] = [];
+ // Today's first load cached stories 1-3 at version 0; the server now reports
+ // version 1 for story 2 only.
+ const versions: Record<number, string> = {1:'0',2:'1',3:'0'};
+ const {database,harness}=await createStatefulArticleBrowser({fetchOverride:async(input,init,next)=>{
+  if(input.startsWith('/api/v1/recommendations?')) {
+   recommendationRequests.push(input);
+   return Response.json({content:'none',continuation:null,totalCount:3,items:[1,2,3].map((id)=>{
+    const {html:_html,text:_text,...metadata}=recommendationFixture(id);return {...metadata,contentVersion:versions[id]};})});
+  }
+  if(input.endsWith('/stream/items/contents')) contentRequests.push((init?.body as FormData).getAll('i').map((id)=>String(id).replace(/^tag:google\.com,2005:reader\/item\/0*/,'')));
+  return next();
+ }});t.after(()=>database.close());
+ const before=contentRequests.length;
+ findListButtonByViewId(harness.elements.get('views-list'),'for-you')!.dispatch('click');
+ await waitForBrowserCondition(()=>harness.elements.get('articles-list')!.children.length===3,200);
+ await waitForBrowserCondition(()=>contentRequests.slice(before).flat().includes('2'),200);
+ await flushBrowserTasks();
+ assert.equal(recommendationRequests.length,1);
+ assert.match(recommendationRequests[0],/[?&]content=none(&|$)/);
+ const fetched=contentRequests.slice(before).flat();
+ assert.deepEqual([...new Set(fetched)],['2'],'only the story whose version changed is downloaded again');
+});
+
+// Lower-ranked stories are older, so the first page of the default view holds
+// the best-ranked ones and the last ranks start without a cached body.
+function poolReceivedAt(n: number) {
+ return new Date(Date.UTC(2026,9,11,12,0)-n*60_000).toISOString();
+}
+
+function poolRowsWithBodies(harness: { elements: Map<string, { children: Array<{ textContent: string }> }> }, count: number) {
+ return harness.elements.get('articles-list')!.children.slice(0,count).filter((row)=>/Pool body \d+/.test(row.textContent)).length;
+}
+
+function seedForYouPool(count: number) {
+ return (database: import('node:sqlite').DatabaseSync) => {
+  const insert=database.prepare("INSERT INTO items (rowid,id,feed_key,subject,html_content,text_content,message_id,received_at,is_read,is_starred) VALUES (?,?,'today-source',?,?,?,?,?,0,0)");
+  for(let n=1;n<=count;n+=1)insert.run(1000+n,'pool-'+n,'Pool '+n,'<p>Pool body '+n+'</p>','Pool body '+n,'pool-message-'+n,poolReceivedAt(n));
+ };
+}
+
+function forYouPoolMetadata(count: number) {
+ return Array.from({length:count},(_,index)=>{const n=index+1;return {readerId:'tag:google.com,2005:reader/item/'+(1000+n).toString(16).padStart(16,'0'),id:'pool-'+n,
+  feedKey:'today-source',source:'Today source',title:'Pool '+n,author:'Writer',receivedAt:poolReceivedAt(n),
+  originalURL:'https://example.com/pool/'+n,isRead:false,isStarred:false,score:90-index/1000,explanation:'Matches your interests',matchedTopics:[],contentVersion:'0'};});
+}
+
+test('For You without bodies opens with the bodies of its first window loaded', async (t) => {
+ const contentRequests: string[][] = []; let recommendationRequests=0;
+ const {database,harness}=await createStatefulArticleBrowser({seed:seedForYouPool(100),fetchOverride:async(input,init,next)=>{
+  if(input.startsWith('/api/v1/recommendations?')){recommendationRequests+=1;return Response.json({content:'none',continuation:null,totalCount:100,items:forYouPoolMetadata(100)});}
+  if(input.endsWith('/stream/items/contents')) contentRequests.push((init?.body as FormData).getAll('i').map((id)=>String(id)));
+  return next();
+ }});t.after(()=>database.close());
+ const before=contentRequests.length;
+ findListButtonByViewId(harness.elements.get('views-list'),'for-you')!.dispatch('click');
+ await waitForBrowserCondition(()=>harness.elements.get('articles-list')!.children.length===100 && poolRowsWithBodies(harness,100)===100,400);
+ await flushBrowserTasks();
+ const requested=contentRequests.slice(before);
+ assert.equal(recommendationRequests,1);
+ assert.ok(requested.flat().length>20,'more than one chunk of bodies is downloaded on open');
+ assert.ok(requested.every((ids)=>ids.length<=20),'bodies load in chunks of at most 20');
+ assert.equal(new Set(requested.flat()).size,requested.flat().length,'no body is downloaded twice');
+});
+
+test('For You without bodies loads at most one window of bodies on open', async (t) => {
+ const contentRequests: string[][] = [];
+ const {database,harness}=await createStatefulArticleBrowser({seed:seedForYouPool(205),fetchOverride:async(input,init,next)=>{
+  if(input.startsWith('/api/v1/recommendations?'))return Response.json({content:'none',continuation:null,totalCount:205,items:forYouPoolMetadata(205)});
+  if(input.endsWith('/stream/items/contents')) contentRequests.push((init?.body as FormData).getAll('i').map((id)=>String(id)));
+  return next();
+ }});t.after(()=>database.close());
+ const before=contentRequests.length;
+ findListButtonByViewId(harness.elements.get('views-list'),'for-you')!.dispatch('click');
+ await waitForBrowserCondition(()=>poolRowsWithBodies(harness,200)===200,800);
+ await flushBrowserTasks();
+ const requested=new Set(contentRequests.slice(before).flat());
+ assert.ok(requested.size>100,'the first window downloads the bodies it lacks');
+ assert.ok(['1201','1202','1203','1204','1205'].every((id)=>!requested.has(id)),'stories past the first window load when shown');
+});
+
+test('For You without bodies reloads a changed story past the first window on refresh', async (t) => {
+ const versions = new Map<number, string>();
+ const {database,harness}=await createStatefulArticleBrowser({seed:seedForYouPool(230),fetchOverride:async(input,_init,next)=>{
+  if(input.startsWith('/api/v1/recommendations?'))return Response.json({content:'none',continuation:null,totalCount:230,
+   items:forYouPoolMetadata(230).map((entry,index)=>({...entry,contentVersion:versions.get(index+1)||'0'}))});
+  return next();
+ }});t.after(()=>database.close());
+ findListButtonByViewId(harness.elements.get('views-list'),'for-you')!.dispatch('click');
+ await waitForBrowserCondition(()=>poolRowsWithBodies(harness,200)===200,800);
+ harness.elements.get('article-older-button')!.dispatch('click');
+ await waitForBrowserCondition(()=>harness.elements.get('articles-list')!.children.some((row)=>row.textContent.includes('Pool body 204')),800);
+ database.prepare("UPDATE items SET html_content='<p>Revised body 204</p>',text_content='Revised body 204',content_version=content_version+1 WHERE id='pool-204'").run();
+ versions.set(204,String(database.prepare("SELECT content_version FROM items WHERE id='pool-204'").get()!.content_version));
+ harness.elements.get('refresh-view-button')!.dispatch('click');
+ await waitForBrowserCondition(()=>harness.elements.get('articles-list')!.children.some((row)=>row.textContent.includes('Revised body 204')),800);
+});
+
+test('For You search keeps the full-body protocol', async (t) => {
+ const recommendationRequests: string[] = [];
+ const {database,harness}=await createStatefulArticleBrowser({fetchOverride:async(input,init,next)=>{
+  if(input.startsWith('/api/v1/recommendations?')){recommendationRequests.push(input);return Response.json({items:[recommendationFixture(1),recommendationFixture(3)],continuation:null});}
+  return next();
+ }});t.after(()=>database.close());
+ findListButtonByViewId(harness.elements.get('views-list'),'for-you')!.dispatch('click');
+ await waitForBrowserCondition(()=>harness.elements.get('reader-title')!.textContent==='Recommended 1',100);
+ harness.elements.get('article-search-input')!.value='body 3';harness.elements.get('article-query-form')!.dispatch('submit');
+ await waitForBrowserCondition(()=>harness.elements.get('reader-title')!.textContent==='Recommended 3',100);
+ assert.ok(recommendationRequests.length>=2);
+ assert.equal(recommendationRequests.at(-1)!.includes('content=none'),false);
+});
+
 test('For You reports a failed later page without pretending an incomplete recommendation sort succeeded', async(t)=>{
  const {database,harness}=await createStatefulArticleBrowser({fetchOverride:async(input,init,next)=>{
   if(input.startsWith('/api/v1/recommendations?'))return input.includes('continuation=')?new Response('Unavailable',{status:503}):Response.json({items:[recommendationFixture(1)],continuation:'next'});
