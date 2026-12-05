@@ -1031,7 +1031,8 @@ async function handleStreamContents(request: Request, url: URL, env: Env): Promi
 	});
 	const singleBody = isPigeonClient(request);
 	const rows = await rowsWithinBodyBudget(env, page.rows, singleBody ? 1 : 2);
-	const continuation = rows.length < page.rows.length ? continuationAfter(rows[rows.length - 1], stream) : page.continuation;
+	const cutShort = rows.length < page.rows.length;
+	const continuation = cutShort ? continuationAfter(rows[rows.length - 1], stream) : page.continuation;
 	const items = await loadResponseItems(
 		rows.map((row) => row.rowid),
 		env,
@@ -1041,6 +1042,9 @@ async function handleStreamContents(request: Request, url: URL, env: Env): Promi
 	return Response.json({
 		...createItemsEnvelope(items, streamId),
 		...(continuation ? { continuation } : {}),
+		// Tells Pigeon clients the page holds fewer than n stories because of
+		// the budget, not because the stream ends or the client asked for fewer.
+		...(cutShort && singleBody ? { bodyBudgetReached: true } : {}),
 	});
 }
 
@@ -1048,8 +1052,8 @@ async function handleStreamContents(request: Request, url: URL, env: Env): Promi
  * The leading rows whose bodies fit a sync page's budget. Bodies dominate the
  * Worker's CPU time (D1 hands them over as JSON, then each is rendered and
  * serialized), and a page may list 1,000 stories. A third-party reader gets
- * each body twice (summary and content), so it counts twice. The first row is
- * always kept, so one oversized story still makes progress.
+ * each rendered body twice (summary and content), so it counts twice. The
+ * first row is always kept, so one oversized story still makes progress.
  *
  * Sizes are read in slices that double (25, 50, 100...): long stories fill the
  * budget within the first slice, so the rest of the page's bodies are never
@@ -1065,7 +1069,11 @@ async function rowsWithinBodyBudget(env: Env, rows: StreamRow[], bodyCopies: num
 			`SELECT rowid, LENGTH(html_content) AS html_size, COALESCE(LENGTH(text_content), 0) AS text_size
 			 FROM items WHERE rowid IN (SELECT value FROM json_each(?))`,
 		).bind(JSON.stringify(slice.map((row) => row.rowid))).all<{ rowid: number; html_size: number; text_size: number }>();
-		const sizes = new Map(results.map((row) => [row.rowid, row.html_size * bodyCopies + row.text_size]));
+		// The body is rendered from the HTML, or from the text when there is no HTML.
+		const sizes = new Map(results.map((row) => [
+			row.rowid,
+			row.html_size > 0 ? row.html_size * bodyCopies + row.text_size : row.text_size * bodyCopies,
+		]));
 		for (const [offset, row] of slice.entries()) {
 			total += sizes.get(row.rowid) ?? 0;
 			if (start + offset > 0 && total > SYNC_PAGE_BODY_BUDGET) return rows.slice(0, start + offset);

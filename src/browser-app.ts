@@ -5079,7 +5079,10 @@ export function renderBrowserAppRuntimeScript(): string {
       if (itemId) itemRefs.push({ id: itemId, contentVersion: item.contentVersion });
     }
     markContentLoaded(itemRefs.map((itemRef) => itemRef.id));
-    return { itemRefs, continuation: payload.continuation ? String(payload.continuation) : '' };
+    const continuation = payload.continuation ? String(payload.continuation) : '';
+    // The server ends a page early once its bodies reach its budget, and says so.
+    const cutShort = Boolean(continuation) && payload.bodyBudgetReached === true;
+    return { itemRefs, continuation, cutShort };
   }
 
   function buildBrowserArticlesUrl(view, continuation, options) {
@@ -5704,6 +5707,11 @@ export function renderBrowserAppRuntimeScript(): string {
         const preferredItemId = isTimeWindowView() ? null : selectedItemId;
         if (itemIds.length > 0 && (shouldAutoLoadWindow() || createPendingContentPlan(preferredItemId).length > 0)) {
           await loadContentChunk(preferredItemId, requestId);
+        } else if (result.payload.cutShort && nextItemIdsContinuation) {
+          // A page of long stories holds only a few; fetch the rest of a first
+          // page's ids now rather than leaving them behind "Load more".
+          saveActiveViewState();
+          await loadNextItemIdsPage(requestId);
         } else {
           saveActiveViewState();
         }

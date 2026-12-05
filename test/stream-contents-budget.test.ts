@@ -56,6 +56,7 @@ async function get(env: never, path: string, params: Record<string, string>, pig
 interface ContentsPage {
 	items: Array<{ id: string; summary?: { content: string }; content: { content: string } }>;
 	continuation?: string;
+	bodyBudgetReached?: boolean;
 }
 
 /** Follows stream/contents continuations to the end; returns each page's item ids. */
@@ -86,6 +87,23 @@ test('stream/contents stops before the story that would take its bodies past the
 	database.close();
 });
 
+test('stream/contents tells Pigeon clients, and only them, when the budget cut a page short', async () => {
+	const { database, env } = fixture(Array(5).fill(60_000));
+	const cut = await (await get(env, 'stream/contents/reading-list', { n: '1000', xt: READ }, true)).json() as ContentsPage;
+	assert.equal(cut.bodyBudgetReached, true);
+	const thirdParty = await (await get(env, 'stream/contents/reading-list', { n: '1000', xt: READ })).json() as ContentsPage;
+	assert.equal(thirdParty.bodyBudgetReached, undefined);
+	// A page that ends because it reached n, or the stream's end, is not cut short.
+	const full = await (await get(env, 'stream/contents/reading-list', { n: '2', xt: READ }, true)).json() as ContentsPage;
+	assert.equal(full.items.length, 2);
+	assert.equal(full.bodyBudgetReached, undefined);
+	const last = await (await get(env, 'stream/contents/reading-list', { n: '1000', xt: READ, c: cut.continuation! }, true)).json() as ContentsPage;
+	assert.deepEqual(rowids(last), ['2', '1']);
+	assert.equal(last.continuation, undefined);
+	assert.equal(last.bodyBudgetReached, undefined);
+	database.close();
+});
+
 test('stream/contents counts the second copy of each body it sends a third-party reader', async () => {
 	// Third-party readers get each body in summary and content, so a 60 KB
 	// story costs 120 KB of the page and only one fits.
@@ -96,6 +114,21 @@ test('stream/contents counts the second copy of each body it sends a third-party
 	assert.equal(page.items[0].summary?.content, page.items[0].content.content);
 	assert.equal(typeof page.continuation, 'string');
 	assert.deepEqual((await allPages(env, { n: '1000', xt: READ })).flat(), newestFirst(4));
+	database.close();
+});
+
+test('stream/contents counts both copies of a text-only story for a third-party reader', async () => {
+	// With no HTML the body is rendered from the text, and sent twice.
+	const { database, env } = fixture([]);
+	const insert = database.prepare(
+		`INSERT INTO items (id, feed_key, subject, html_content, text_content, message_id, received_at, is_read)
+		 VALUES (?, 'long-reads', ?, '', ?, ?, ?, 0)`,
+	);
+	for (let index = 1; index <= 3; index += 1) {
+		insert.run(`text-${index}`, `Text ${index}`, 'y'.repeat(60_000), `text-message-${index}`, new Date(Date.UTC(2026, 11, 1, 0, index)).toISOString());
+	}
+	const pages = await allPages(env, { n: '1000', xt: READ });
+	assert.deepEqual(pages, [['3'], ['2'], ['1']]);
 	database.close();
 });
 
