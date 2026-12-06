@@ -42,10 +42,11 @@ jobs:
   ci_evidence:
     name: Check CI evidence
     runs-on: ubuntu-latest
-    # Wait up to 20 minutes off the Mac runner if main push CI is already running
+    # Wait up to 45 minutes off the Mac runner if main push CI is already running
     # for this exact commit, so internal releases reuse it instead of fighting
-    # for the runner lock and re-running the full UI suite.
-    timeout-minutes: 25
+    # for the runner lock and re-running the full UI suite. Falling back early
+    # gains nothing: the release would queue behind that same CI run's Mac lock.
+    timeout-minutes: 50
     permissions:
       actions: read
       contents: read
@@ -85,7 +86,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           FORCE_FULL_TESTS: ${{ inputs.force_full_tests }}
           ALLOW_SMOKE_CI_REUSE: ${{ inputs.internal_only }}
-          CI_WAIT_TIMEOUT_SECONDS: "1200"
+          CI_WAIT_TIMEOUT_SECONDS: "2700"
         run: node scripts/testflight-ci-gate.mjs
 
   upload:
@@ -132,10 +133,12 @@ jobs:
       AUTH_KEY_PATH: ${{ github.workspace }}/.release/pigeon-testflight-${{ github.run_id }}-${{ github.run_attempt }}/AuthKey.p8
 
     steps:
-      - name: Check out main
+      # ci_evidence can wait up to 45 minutes, and main may move on meanwhile, so
+      # check out the dispatched commit itself rather than the current main.
+      - name: Check out the dispatched main commit
         uses: actions/checkout@v5
         with:
-          ref: main
+          ref: ${{ github.sha }}
           fetch-depth: 1
 
       - name: Require the dispatched main commit
@@ -199,14 +202,15 @@ jobs:
         if: needs.ci_evidence.outputs.reuse_ci != 'true'
         run: .github/scripts/select-ios-simulator.sh
 
-      # Without reusable CI evidence, run all unit tests and UI tests. Motion
-      # hitch benchmarks run in the nightly CI suite and are skipped here unless
-      # force_full_tests is set.
+      # Without reusable CI evidence, run all unit tests and UI tests. Internal-only
+      # releases skip the motion hitch benchmarks, which the nightly CI suite runs;
+      # external releases and force_full_tests run every test in the scheme.
       - name: Run Pigeon tests
         timeout-minutes: 60
         if: needs.ci_evidence.outputs.reuse_ci != 'true'
         env:
           FORCE_FULL_TESTS: ${{ inputs.force_full_tests }}
+          INTERNAL_ONLY: ${{ inputs.internal_only }}
         run: |
           set -o pipefail
           test_args=(
@@ -218,7 +222,7 @@ jobs:
             -parallel-testing-enabled NO
             -derivedDataPath "$DERIVED_DATA_PATH"
           )
-          if [[ "$FORCE_FULL_TESTS" != "true" ]]; then
+          if [[ "$INTERNAL_ONLY" == "true" && "$FORCE_FULL_TESTS" != "true" ]]; then
             test_args+=(-skip-testing:PigeonReaderUITests/PigeonMotionPerformanceUITests)
           fi
           test_args+=(CODE_SIGNING_ALLOWED=NO)

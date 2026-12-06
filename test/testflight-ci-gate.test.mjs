@@ -24,7 +24,9 @@ const ciJobsFor = (runId, nativeSteps = fullNativeSteps) => [
 	{ name: "Classify validation scope", steps: [successfulStep("Classify complete change range")] },
 ].map((job) => ({ ...job, head_sha: sha, run_id: runId, run_attempt: 1, status: "completed", conclusion: "success" }));
 const jobs = ciJobsFor(run.id);
-const smokeJobs = (runId) => ciJobsFor(runId, smokeNativeSteps);
+// Ordinary push runs skip the Safari container app build unless the extension changed.
+const safariJob = (runId, conclusion = "skipped") => ({ name: "Safari container app build", steps: [], head_sha: sha, run_id: runId, run_attempt: 1, status: "completed", conclusion });
+const smokeJobs = (runId) => [...ciJobsFor(runId, smokeNativeSteps), safariJob(runId)];
 // A nightly that found the commit already proven skips both suites.
 const skippedSuiteJobs = (runId) => ciJobsFor(runId).map((job) =>
 	["Worker tests, types, and audit", "iOS tests and clean Release build"].includes(job.name) ? { ...job, conclusion: "skipped", steps: [] } : job);
@@ -303,4 +305,54 @@ test("falls back cleanly when waiting for an in-progress CI run hits waitTimeout
 	});
 	assert.equal(result.reuseCi, false);
 	assert.equal(clock, 25_000);
+});
+
+test("a skipped job outside the release evidence does not block reuse; a failed one or a skipped required job does", async () => {
+	assert.equal((await evaluate({ ...fixture({ ciJobs: smokeJobs(run.id) }), allowSmokeCiReuse: true })).reuseCi, true);
+	assert.equal((await evaluate(fixture({ ciJobs: [...jobs, safariJob(run.id)] }))).reuseCi, true);
+	const failedSafari = [...ciJobsFor(run.id, smokeNativeSteps), safariJob(run.id, "failure")];
+	assert.equal((await evaluate({ ...fixture({ ciJobs: failedSafari }), allowSmokeCiReuse: true })).reuseCi, false);
+	for (const name of ["Worker tests, types, and audit", "CI and release tooling fixtures", "iOS tests and clean Release build"]) {
+		const skippedRequired = smokeJobs(run.id).map((job) => job.name === name ? { ...job, conclusion: "skipped" } : job);
+		assert.equal((await evaluate({ ...fixture({ ciJobs: skippedRequired }), allowSmokeCiReuse: true })).reuseCi, false, name);
+	}
+});
+
+test("waits briefly for a just-merged commit's CI run to appear, then reuses it", async () => {
+	let clock = 0;
+	let polls = 0;
+	const api = {
+		get: async (path) => {
+			if (path.endsWith("/workflows/ci.yml")) return workflow;
+			if (path.includes("/workflows/11/runs?")) {
+				polls += 1;
+				return { workflow_runs: polls < 3 ? [] : [run] };
+			}
+			if (path.includes("/attempts/1/jobs?")) return { jobs: smokeJobs(run.id) };
+			if (path.endsWith("/runs/200")) return run;
+			throw new Error(`Unexpected path: ${path}`);
+		},
+	};
+	const result = await evaluate({ ...api, allowSmokeCiReuse: true, waitTimeoutMs: 2_700_000, pollIntervalMs: 15_000, now: () => clock, sleep: async (ms) => { clock += ms; } });
+	assert.equal(result.reuseCi, true);
+	assert.equal(polls, 3);
+	assert.equal(clock, 30_000);
+});
+
+test("a commit whose CI run never appears falls back after the short grace, not the full wait", async () => {
+	let clock = 0;
+	const result = await evaluate({ ...fixture({ runs: [] }), allowSmokeCiReuse: true, waitTimeoutMs: 2_700_000, pollIntervalMs: 15_000, now: () => clock, sleep: async (ms) => { clock += ms; } });
+	assert.equal(result.reuseCi, false);
+	assert.match(result.reason, /No authoritative main CI run/);
+	assert.equal(clock, 180_000);
+});
+
+test("a deadline that passes mid-check still reports the run it was waiting on", async () => {
+	let reads = 0;
+	const inProgress = { ...run, status: "in_progress", conclusion: null };
+	// The deadline is live when the in-progress run is checked, then expires before the pause.
+	const now = () => (reads++ < 2 ? 0 : 100_000);
+	const result = await evaluate({ ...fixture({ runs: [inProgress] }), allowSmokeCiReuse: true, waitTimeoutMs: 25_000, pollIntervalMs: 10_000, now, sleep: async () => {} });
+	assert.equal(result.reuseCi, false);
+	assert.match(result.reason, /CI run 200 is in_progress/);
 });
