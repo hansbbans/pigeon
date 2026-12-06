@@ -121,6 +121,49 @@ struct StructuredHTMLSanitizerTests {
 		let attributes: [String]
 	}
 
+	/// An attribute value can start with a mark that joins the opening quote
+	/// before it (U+0301, U+200D) or end with one that joins the closing quote
+	/// after it (U+0600). Browsers read such output correctly, but the next
+	/// pass, which the app runs on stored bodies, would not find that quote and
+	/// would drop the tag and the text after it. Those marks are written as
+	/// character references instead.
+	nonisolated static let markJoinedToAttributeQuote: [(html: String, attribute: String, kept: String)] = [
+		(
+			"<p>Intro</p><img src=\"https://e.com/a.png\" alt=\"&#769;\"><p>He said \"hi\" and left.</p>",
+			"alt=\"&#x301;\"", "<img"
+		),
+		(
+			"<p><a href=\"https://e.com/story\" title=\"&#x301;x\">Read the story</a> about the \"new\" law and its \"effects</p><p>End</p>",
+			"title=\"&#x301;x\"", "Read the story</a>"
+		),
+		(
+			"<img src=\"https://e.com/a.png\" alt=\"x\u{600} \"><p>Next \"para\"</p>",
+			"alt=\"x&#x600;\"", "<img"
+		),
+		(
+			"<img src=\"https://e.com/a.png\" alt=\" \u{200D}x\"><p>Next \"para\"</p>",
+			"alt=\"&#x200d;x\"", "<img"
+		),
+	]
+
+	@Test(arguments: markJoinedToAttributeQuote)
+	func anAttributeMarkJoinedToItsQuoteSurvivesAnotherPass(html: String, attribute: String, kept: String) {
+		let once = StructuredHTMLSanitizer.sanitize(html: html, baseURL: nil)
+		let twice = StructuredHTMLSanitizer.sanitize(html: once, baseURL: nil)
+
+		#expect(once.contains(attribute), "\(once)")
+		#expect(once.contains(kept), "\(once)")
+		#expect(Array(twice.unicodeScalars) == Array(once.unicodeScalars), "\(twice)")
+	}
+
+	/// Accented text that does not touch a quote keeps its characters.
+	@Test
+	func accentedAttributeTextIsNotRewrittenAsReferences() {
+		let html = "<img src=\"https://e.com/a.png\" alt=\"Éte\u{301} à Zürich\">"
+
+		#expect(StructuredHTMLSanitizer.sanitize(html: html, baseURL: nil) == "<img alt=\"Éte\u{301} à Zürich\" src=\"https://e.com/a.png\">")
+	}
+
 	@Test(arguments: [
 		"<p>1 < 2 and 6\" wide</p><em>after</em>",
 		"<p>a <3 b",
