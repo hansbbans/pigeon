@@ -211,5 +211,11 @@ nonisolated enum StructuredHTMLSanitizerCorpus {
 		"<p>x</p>😀",
 		"<script>😀</script>😀<p>x</p>",
 		"<p>a\u{0}<em>b</em></p>",
+		// Attribute values whose first or last mark joins the quote around them.
+		"<img src=\"https://e.com/a.png\" alt=\"&#769;\"><p>said \"hi\"</p>",
+		"<a href=\"https://e.com/\" title=\"&#x301;x\">t</a> \"q\"",
+		"<img src=\"https://e.com/a.png\" alt=\"x\u{600} \"><p>\"p\"</p>",
+		"<img src=\"https://e.com/a.png\" alt=\" \u{200D}x&#1536;\">",
+		"<img src=\"https://e.com/a.png\" alt=\"\u{301}\">",
 	]
 }

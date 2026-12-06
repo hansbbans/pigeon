@@ -905,18 +905,42 @@ nonisolated enum StructuredHTMLSanitizer {
 	/// Replacing `Character`s would miss a quote that a combining accent
 	/// joins ("\"\u{301}" is one character): that quote would end the
 	/// attribute early and turn the rest of the value into attributes.
+	///
+	/// A first mark that joins the opening quote ("\"\u{301}") or a last one
+	/// that joins the closing quote ("\u{600}\"") is written as a character
+	/// reference. Browsers read it the same either way, but a later pass over
+	/// this output scans `Character`s and would not see that quote.
 	private static func escapeAttribute(_ value: String) -> String {
+		let scalars = value.unicodeScalars
 		var escaped = ""
-		for scalar in value.unicodeScalars {
+		for index in scalars.indices {
+			let scalar = scalars[index]
 			switch scalar {
 			case "&": escaped += "&amp;"
 			case "\"": escaped += "&quot;"
 			case "<": escaped += "&lt;"
 			case ">": escaped += "&gt;"
-			default: escaped.unicodeScalars.append(scalar)
+			default:
+				let joinsQuote = (index == scalars.startIndex && joinsQuote(scalar, after: true))
+					|| (scalars.index(after: index) == scalars.endIndex && joinsQuote(scalar, after: false))
+				if joinsQuote {
+					escaped += "&#x" + String(scalar.value, radix: 16) + ";"
+				} else {
+					escaped.unicodeScalars.append(scalar)
+				}
 			}
 		}
 		return escaped
+	}
+
+	/// Whether `scalar` forms one `Character` with a quote right before it
+	/// (`after` is true) or right after it.
+	private static func joinsQuote(_ scalar: Unicode.Scalar, after: Bool) -> Bool {
+		guard scalar.isASCII == false else { return false }
+		var pair = after ? "\"" : ""
+		pair.unicodeScalars.append(scalar)
+		if after == false { pair += "\"" }
+		return pair.count == 1
 	}
 
 	/// Byte-level helpers for UTF-8 text.

@@ -2,10 +2,11 @@ import Foundation
 @testable import PigeonReader
 
 // The sanitizer as it was before it scanned bytes, copied verbatim (only the
-// type is renamed), including its fix for markup joined to another character
-// (#253). StructuredHTMLSanitizerEquivalenceTests checks that the current
-// sanitizer produces exactly what this one did, and the benchmark compares
-// their speed. Do not change it to match new behavior.
+// type is renamed), including its fixes for markup joined to another character
+// (#253) and for a mark joined to an attribute's quote.
+// StructuredHTMLSanitizerEquivalenceTests checks that the current sanitizer
+// produces exactly what this one did, and the benchmark compares their speed.
+// Do not change it to match new behavior.
 
 nonisolated enum LegacyStructuredHTMLSanitizer {
 	private static let allowedTags: Set<String> = [
@@ -431,16 +432,33 @@ nonisolated enum LegacyStructuredHTMLSanitizer {
 	}
 
 	private static func escapeAttribute(_ value: String) -> String {
+		let scalars = value.unicodeScalars
 		var escaped = ""
-		for scalar in value.unicodeScalars {
+		for index in scalars.indices {
+			let scalar = scalars[index]
 			switch scalar {
 			case "&": escaped += "&amp;"
 			case "\"": escaped += "&quot;"
 			case "<": escaped += "&lt;"
 			case ">": escaped += "&gt;"
-			default: escaped.unicodeScalars.append(scalar)
+			default:
+				let joinsQuote = (index == scalars.startIndex && joinsQuote(scalar, after: true))
+					|| (scalars.index(after: index) == scalars.endIndex && joinsQuote(scalar, after: false))
+				if joinsQuote {
+					escaped += "&#x" + String(scalar.value, radix: 16) + ";"
+				} else {
+					escaped.unicodeScalars.append(scalar)
+				}
 			}
 		}
 		return escaped
+	}
+
+	private static func joinsQuote(_ scalar: Unicode.Scalar, after: Bool) -> Bool {
+		guard scalar.isASCII == false else { return false }
+		var pair = after ? "\"" : ""
+		pair.unicodeScalars.append(scalar)
+		if after == false { pair += "\"" }
+		return pair.count == 1
 	}
 }
