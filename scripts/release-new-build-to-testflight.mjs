@@ -5,10 +5,13 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { promisify } from "node:util";
 import { pathToFileURL } from "node:url";
+import { MAIN_EVENTS } from "./testflight-ci-gate.mjs";
 
 const REPOSITORY = "hansbbans/pigeon";
 const WORKFLOW = ".github/workflows/release-testflight.yml";
 const exec = promisify(execFile);
+const CI_WAIT_SECONDS = 3600;
+const CI_APPEAR_SECONDS = 90;
 
 export function receiptFromLogs(logs) {
 	const lines = logs.split("\n").filter((line) => line.includes("\tVerify exact build and TestFlight group availability\t") && /TESTFLIGHT_RECEIPT_JSON:\{/.test(line));
@@ -83,10 +86,57 @@ function checkRun(run, state, workflowId) {
 	}
 }
 
+async function resolveMain(gh) {
+	const commit = await gh(["api", `repos/${REPOSITORY}/commits/main`]);
+	if (!/^[a-f0-9]{40}$/.test(commit.sha ?? "")) throw new Error("Cannot resolve an exact remote main commit.");
+	return commit;
+}
+
+// The release and CI's iOS job share the single pigeon-ci Mac runner. A release
+// that reaches the runner before CI's iOS job cannot reuse that CI run and runs
+// every test itself, so wait here, off the Mac, until main's exact commit has no
+// CI run in progress: up to an hour, with 90 seconds for a just-merged commit's
+// push run to appear. Main is re-resolved on every pass, so the release follows
+// it. A failed read is retried; three in a row end the wait, and the workflow
+// gate then decides (running the tests if CI is unproven).
+export async function resolveMainAfterCi({ gh, sleep, now, intervalSeconds, log = () => {} }) {
+	const deadline = now() + CI_WAIT_SECONDS * 1000;
+	let commit;
+	let seenAt;
+	let announced;
+	let failures = 0;
+	while (true) {
+		try {
+			const latest = await resolveMain(gh);
+			if (latest.sha !== commit?.sha) seenAt = now();
+			commit = latest;
+			const payload = await gh(["api", `repos/${REPOSITORY}/actions/workflows/ci.yml/runs?head_sha=${commit.sha}&branch=main&per_page=100`]);
+			if (!Array.isArray(payload.workflow_runs)) throw new Error("Malformed CI run response.");
+			const runs = payload.workflow_runs.filter((run) => run.head_sha === commit.sha && run.head_branch === "main" && MAIN_EVENTS.has(run.event));
+			const pending = runs.length ? runs.some((run) => run.status !== "completed") : now() - seenAt < CI_APPEAR_SECONDS * 1000;
+			if (!pending) return commit;
+			failures = 0;
+			if (announced !== commit.sha) {
+				announced = commit.sha;
+				log(`Waiting for main CI on ${commit.sha.slice(0, 7)} to finish before dispatching the release.`);
+			}
+		} catch (error) {
+			failures += 1;
+			if (failures >= 3) {
+				if (commit) return commit;
+				throw error;
+			}
+		}
+		const remaining = deadline - now();
+		if (remaining <= 0) return commit ?? resolveMain(gh);
+		await sleep(Math.min(intervalSeconds * 1000, remaining));
+	}
+}
+
 // All routine waits stay inside this script. Never dispatch again after an
 // uncertain response: persist the request first and recover it by request ID.
 export async function runRelease(options, dependencies) {
-	const { gh, loadState, saveState, stateExists, downloadReceipt, sleep, now } = dependencies;
+	const { gh, loadState, saveState, stateExists, downloadReceipt, sleep, now, log } = dependencies;
 	let state;
 	if (options.resume) {
 		state = await loadState();
@@ -95,8 +145,10 @@ export async function runRelease(options, dependencies) {
 		}
 	} else {
 		if (await stateExists()) throw new Error("Monitor state already exists; use --resume-monitor instead of dispatching again.");
-		const commit = await gh(["api", `repos/${REPOSITORY}/commits/main`]);
-		if (!/^[a-f0-9]{40}$/.test(commit.sha ?? "")) throw new Error("Cannot resolve an exact remote main commit.");
+		// Forced full tests never reuse CI, so they have nothing to wait for.
+		const commit = options.forceFullTests
+			? await resolveMain(gh)
+			: await resolveMainAfterCi({ gh, sleep, now, intervalSeconds: options.intervalSeconds, log });
 		state = { schema: "testflight-monitor/v1", app: "pigeon", repository: REPOSITORY, expected_sha: commit.sha,
 			request_id: options.requestId, status: "dispatching", uploaded: null, apple_valid: null, tester_available: null,
 			stages: { archive: "unknown", export: "unknown", upload: "unknown", apple_processing: "unknown", tester_access: "unknown" } };
@@ -218,7 +270,7 @@ async function main() {
 			gh, saveState,
 			loadState: async () => JSON.parse(await readFile(options.statePath, "utf8")),
 			stateExists: async () => { try { await access(options.statePath); return true; } catch (error) { if (error.code === "ENOENT") return false; throw error; } },
-			now: Date.now, sleep: (ms) => new Promise((done) => setTimeout(done, ms)),
+			now: Date.now, sleep: (ms) => new Promise((done) => setTimeout(done, ms)), log: (message) => console.error(message),
 			downloadReceipt: async (run) => {
 				const directory = await mkdtemp(join(tmpdir(), "pigeon-receipt-"));
 				try {

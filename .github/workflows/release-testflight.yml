@@ -82,10 +82,12 @@ jobs:
       AUTH_KEY_PATH: ${{ github.workspace }}/.release/pigeon-testflight-${{ github.run_id }}-${{ github.run_attempt }}/AuthKey.p8
 
     steps:
-      - name: Check out main
+      # Every PR's iOS CI job shares the single pigeon-ci runner, so this job can
+      # queue while main moves on: check out the dispatched commit, not main.
+      - name: Check out the dispatched main commit
         uses: actions/checkout@v5
         with:
-          ref: main
+          ref: ${{ github.sha }}
           fetch-depth: 1
 
       - name: Require the dispatched main commit
@@ -116,11 +118,15 @@ jobs:
           xcodebuild -version
           swift --version
 
+      # Internal-only releases may reuse the push run's smoke suite. This never
+      # waits for CI: CI's iOS job needs this same runner. The release script
+      # waits for main's CI before it dispatches instead.
       - name: Check exact-commit CI evidence
         id: ci_evidence
         env:
           GH_TOKEN: ${{ github.token }}
           FORCE_FULL_TESTS: ${{ inputs.force_full_tests }}
+          ALLOW_SMOKE_CI_REUSE: ${{ inputs.internal_only }}
         run: node scripts/testflight-ci-gate.mjs
 
       - name: Install Worker dependencies
@@ -156,22 +162,32 @@ jobs:
         if: steps.ci_evidence.outputs.reuse_ci != 'true'
         run: .github/scripts/select-ios-simulator.sh
 
-      # Without reusable full-suite CI evidence, the release runs the whole
-      # scheme: every unit test and every UI test. Never add -only-testing here;
-      # smoke runs are not release evidence.
+      # Without reusable CI evidence, the release runs the whole scheme: every
+      # unit test and every UI test. Never add -only-testing here. Internal-only
+      # releases skip the motion hitch benchmarks, which the nightly runs;
+      # external releases and force_full_tests run every test.
       - name: Run Pigeon tests
         timeout-minutes: 60
         if: steps.ci_evidence.outputs.reuse_ci != 'true'
+        env:
+          FORCE_FULL_TESTS: ${{ inputs.force_full_tests }}
+          INTERNAL_ONLY: ${{ inputs.internal_only }}
         run: |
           set -o pipefail
-          xcodebuild test \
-            -jobs 2 \
-            -project "$PROJECT" \
-            -scheme "$SCHEME" \
-            -destination "${{ steps.simulator.outputs.destination }}" \
-            -parallel-testing-enabled NO \
-            -derivedDataPath "$DERIVED_DATA_PATH" \
-            CODE_SIGNING_ALLOWED=NO
+          test_args=(
+            test
+            -jobs 2
+            -project "$PROJECT"
+            -scheme "$SCHEME"
+            -destination "${{ steps.simulator.outputs.destination }}"
+            -parallel-testing-enabled NO
+            -derivedDataPath "$DERIVED_DATA_PATH"
+          )
+          if [[ "$INTERNAL_ONLY" == "true" && "$FORCE_FULL_TESTS" != "true" ]]; then
+            test_args+=(-skip-testing:PigeonReaderUITests/PigeonMotionPerformanceUITests)
+          fi
+          test_args+=(CODE_SIGNING_ALLOWED=NO)
+          xcodebuild "${test_args[@]}"
 
       - name: Compute build number
         id: build_number

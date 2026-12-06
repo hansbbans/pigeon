@@ -25,10 +25,14 @@ const receipt = {
 };
 const options = { requestId, resume: false, internalOnly: "true", forceFullTests: false, marketingVersion: "", timeoutSeconds: 5, intervalSeconds: 1 };
 
-function harness({ existingState, runs = [run], completedRun = run, artifact = receipt, dispatchError = false, unreadableArtifact = false, ciJobs = [] } = {}) {
+const ciRun = (status, change = {}) => ({ head_sha: sha, head_branch: "main", event: "push", status, ...change });
+
+// mainShas and ciRunsAt are read per call, so tests can move main or finish CI over time.
+function harness({ existingState, runs = [run], completedRun = run, artifact = receipt, dispatchError = false, unreadableArtifact = false, ciJobs = [], mainShas = () => sha, ciRunsAt = () => [ciRun("completed")] } = {}) {
 	const calls = [];
 	let saved = existingState;
 	let clock = 0;
+	let dispatchedAt;
 	const dependencies = {
 		stateExists: async () => saved !== undefined,
 		loadState: async () => saved,
@@ -43,12 +47,22 @@ function harness({ existingState, runs = [run], completedRun = run, artifact = r
 			calls.push(args);
 			if (args[0] === "workflow") {
 				assert.ok(saved, "request state must be persisted before any dispatch");
+				dispatchedAt = clock;
 				if (dispatchError) throw new Error("Network response lost after dispatch");
 				return "";
 			}
 			assert.equal(args[0], "api", "tests use injected calls, never the real gh executable");
 			const path = args[1];
-			if (path.endsWith("/commits/main")) return { sha };
+			if (path.endsWith("/commits/main")) {
+				const main = mainShas(clock);
+				if (main instanceof Error) throw main;
+				return { sha: main };
+			}
+			if (path.includes("/workflows/ci.yml/runs?")) {
+				const result = ciRunsAt(clock, path);
+				if (result instanceof Error) throw result;
+				return { workflow_runs: result };
+			}
 			if (path.endsWith("/workflows/release-testflight.yml")) return { id: 11, path: run.path };
 			if (path.includes("/workflows/11/runs?")) return { workflow_runs: runs };
 			if (path.endsWith("/runs/100")) return completedRun;
@@ -56,7 +70,7 @@ function harness({ existingState, runs = [run], completedRun = run, artifact = r
 			throw new Error(`Unexpected mocked gh read: ${path}`);
 		},
 	};
-	return { dependencies, calls, saved: () => saved };
+	return { dependencies, calls, saved: () => saved, dispatchedAt: () => dispatchedAt };
 }
 
 test("one dispatch, persisted request, matching run, verified receipt", async () => {
@@ -222,4 +236,91 @@ test("actual shell guard stops pre-dispatch and checkout races before release wo
 	} finally {
 		await rm(directory, { recursive: true, force: true });
 	}
+});
+
+const waitOptions = { ...options, timeoutSeconds: 7200, intervalSeconds: 30 };
+
+test("waits off the Mac for main's in-progress CI run before dispatching", async () => {
+	const mock = harness({ ciRunsAt: (clock) => [ciRun(clock < 600_000 ? "in_progress" : "completed")] });
+	const messages = [];
+	assert.equal((await runRelease(waitOptions, { ...mock.dependencies, log: (message) => messages.push(message) })).status, "success");
+	assert.deepEqual(messages, [`Waiting for main CI on ${sha.slice(0, 7)} to finish before dispatching the release.`]);
+	const ciReads = mock.calls.filter((args) => args[1]?.includes("/workflows/ci.yml/runs?")).length;
+	assert.equal(ciReads, 21);
+	assert.equal(mock.dispatchedAt(), 600_000, "dispatched only once CI completed");
+	assert.equal(mock.calls.filter((args) => args[0] === "workflow").length, 1);
+});
+
+test("a nightly still running on the same commit is waited for too", async () => {
+	const mock = harness({ ciRunsAt: (clock) => [ciRun("completed"), ciRun(clock < 60_000 ? "queued" : "completed", { event: "schedule" })] });
+	assert.equal((await runRelease(waitOptions, mock.dependencies)).status, "success");
+	assert.equal(mock.calls.filter((args) => args[1]?.includes("/workflows/ci.yml/runs?")).length, 3);
+});
+
+test("follows main when it moves during the wait and dispatches the newest commit", async () => {
+	const newer = "b".repeat(40);
+	const mock = harness({
+		runs: [{ ...run, head_sha: newer }],
+		completedRun: { ...run, head_sha: newer },
+		artifact: { ...receipt, source_sha: newer },
+		mainShas: (clock) => (clock < 120_000 ? sha : newer),
+		ciRunsAt: (clock, path) => (path.includes(newer) ? [ciRun(clock < 300_000 ? "in_progress" : "completed", { head_sha: newer })] : [ciRun("in_progress")]),
+	});
+	const result = await runRelease(waitOptions, mock.dependencies);
+	assert.equal(result.status, "success");
+	assert.equal(result.expected_sha, newer);
+	assert.ok(mock.calls.find((args) => args[0] === "workflow").includes(`expected_sha=${newer}`));
+});
+
+test("gives a just-merged commit's push run 90 seconds to appear", async () => {
+	const appears = harness({ ciRunsAt: (clock) => (clock < 60_000 ? [] : [ciRun(clock < 120_000 ? "in_progress" : "completed")]) });
+	assert.equal((await runRelease(waitOptions, appears.dependencies)).status, "success");
+	assert.equal(appears.calls.filter((args) => args[1]?.includes("/workflows/ci.yml/runs?")).length, 5);
+	const never = harness({ ciRunsAt: () => [] });
+	assert.equal((await runRelease(waitOptions, never.dependencies)).status, "success");
+	assert.equal(never.calls.filter((args) => args[1]?.includes("/workflows/ci.yml/runs?")).length, 4);
+});
+
+test("stops waiting after an hour and dispatches anyway", async () => {
+	const mock = harness({ ciRunsAt: () => [ciRun("in_progress")] });
+	assert.equal((await runRelease(waitOptions, mock.dependencies)).status, "success");
+	assert.equal(mock.calls.filter((args) => args[1]?.includes("/workflows/ci.yml/runs?")).length, 121);
+	assert.equal(mock.dispatchedAt(), 3_600_000);
+	assert.equal(mock.calls.filter((args) => args[0] === "workflow").length, 1);
+});
+
+test("three failed CI reads in a row end the wait instead of blocking the release", async () => {
+	const mock = harness({ ciRunsAt: () => new Error("HTTP 502") });
+	assert.equal((await runRelease(waitOptions, mock.dependencies)).status, "success");
+	assert.equal(mock.calls.filter((args) => args[1]?.includes("/workflows/ci.yml/runs?")).length, 3);
+	assert.equal(mock.dispatchedAt(), 60_000);
+});
+
+test("a transient GitHub failure during the wait is retried, not fatal", async () => {
+	const mock = harness({
+		mainShas: (clock) => (clock === 60_000 ? new Error("gh timed out") : sha),
+		ciRunsAt: (clock) => (clock === 90_000 ? new Error("HTTP 502") : [ciRun(clock < 150_000 ? "in_progress" : "completed")]),
+	});
+	assert.equal((await runRelease(waitOptions, mock.dependencies)).status, "success");
+	assert.equal(mock.dispatchedAt(), 150_000);
+});
+
+test("main that cannot be read at all still fails before any dispatch", async () => {
+	const mock = harness({ mainShas: () => new Error("gh auth required") });
+	await assert.rejects(runRelease(waitOptions, mock.dependencies), /gh auth required/);
+	assert.equal(mock.dispatchedAt(), undefined);
+});
+
+test("forced full tests dispatch without waiting for CI", async () => {
+	const mock = harness({ ciRunsAt: () => [ciRun("in_progress")] });
+	assert.equal((await runRelease({ ...waitOptions, forceFullTests: true }, mock.dependencies)).status, "success");
+	assert.equal(mock.calls.filter((args) => args[1]?.includes("/workflows/ci.yml/runs?")).length, 0);
+});
+
+test("pull request and other-branch CI runs for the commit are not waited for", async () => {
+	const mock = harness({ ciRunsAt: () => [ciRun("completed"), ciRun("in_progress", { event: "pull_request" }), ciRun("in_progress", { head_branch: "feature" })] });
+	const messages = [];
+	assert.equal((await runRelease(waitOptions, { ...mock.dependencies, log: (message) => messages.push(message) })).status, "success");
+	assert.deepEqual(messages, [], "no wait, so no waiting message");
+	assert.equal(mock.calls.filter((args) => args[1]?.includes("/workflows/ci.yml/runs?")).length, 1);
 });
