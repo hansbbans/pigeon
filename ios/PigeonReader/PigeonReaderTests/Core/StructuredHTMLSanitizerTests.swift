@@ -63,6 +63,64 @@ struct StructuredHTMLSanitizerTests {
 		#expect(StructuredHTMLSanitizer.sanitize(html: sanitized, baseURL: nil) == sanitized)
 	}
 
+	/// A browser reads markup one Unicode scalar at a time, but a Swift
+	/// `Character` is a grapheme cluster: a prepended mark (U+0600) joins the
+	/// "<" after it, and a combining accent (U+0301) joins the "<" or quote
+	/// before it. The scan reads such a "<" as text, so it must leave as text.
+	nonisolated static let fusedMarkup: [(html: String, sanitized: String)] = [
+		("\u{600}<script>alert(1)</script><p>after</p>", "\u{600}&lt;script>alert(1)<p>after</p>"),
+		("<p>a</p>\u{600}<img src=x onerror=alert(1)><p>b</p>", "<p>a</p>\u{600}&lt;img src=x onerror=alert(1)><p>b</p>"),
+		("a <\u{301}p>combining after lt</p>", "a &lt;\u{301}p>combining after lt</p>"),
+		(
+			// Decoding "&quot;&#769;" yields a quote and the accent that joins it.
+			"<img src=\"https://e.com/a.png\" alt=\"x&quot;&#769; onerror=alert(1) y=\">",
+			"<img alt=\"x&quot;\u{301} onerror=alert(1) y=\" src=\"https://e.com/a.png\">"
+		),
+		("<a href=\"https://e.com/\" title=\"&lt;&#769;&gt;&#769;&amp;&#769;\">t</a>", "<a href=\"https://e.com/\" title=\"&lt;\u{301}&gt;\u{301}&amp;\u{301}\">t</a>"),
+	]
+
+	@Test(arguments: fusedMarkup)
+	func markupJoinedToAnotherCharacterLeavesAsText(html: String, sanitized expected: String) {
+		let sanitized = StructuredHTMLSanitizer.sanitize(html: html, baseURL: nil)
+
+		// Compare scalars: String equality would accept a raw quote for "&quot;".
+		#expect(Array(sanitized.unicodeScalars) == Array(expected.unicodeScalars))
+		#expect(Array(StructuredHTMLSanitizer.sanitize(html: sanitized, baseURL: nil).unicodeScalars) == Array(sanitized.unicodeScalars))
+	}
+
+	/// The same documents, parsed by WebKit with nothing but this sanitizer in
+	/// front of it (the reader's own second pass is left out).
+	@MainActor
+	@Test
+	func markupJoinedToAnotherCharacterParsesWithoutScriptsOrHandlers() async throws {
+		let webView = WKWebView()
+		let navigationWaiter = StructuredHTMLNavigationWaiter()
+		webView.navigationDelegate = navigationWaiter
+		try await navigationWaiter.load("<!doctype html><html><body></body></html>", in: webView)
+
+		for (html, _) in Self.fusedMarkup {
+			let sanitized = StructuredHTMLSanitizer.sanitize(html: html, baseURL: nil)
+			let result = try await webView.callAsyncJavaScript("""
+				const template = document.createElement("template");
+				template.innerHTML = html;
+				const elements = Array.from(template.content.querySelectorAll("*"));
+				return JSON.stringify({
+					tags: elements.map((element) => element.localName),
+					attributes: elements.flatMap((element) => element.getAttributeNames()),
+				});
+				""", arguments: ["html": sanitized], contentWorld: .page)
+			let parsed = try #require((result as? String)?.data(using: .utf8))
+			let shape = try JSONDecoder().decode(ParsedShape.self, from: parsed)
+			#expect(shape.tags.allSatisfy { ["p", "img", "a"].contains($0) }, "\(sanitized)")
+			#expect(shape.attributes.allSatisfy { ["src", "alt", "href", "title"].contains($0) }, "\(sanitized)")
+		}
+	}
+
+	private struct ParsedShape: Decodable {
+		let tags: [String]
+		let attributes: [String]
+	}
+
 	@Test(arguments: [
 		"<p>1 < 2 and 6\" wide</p><em>after</em>",
 		"<p>a <3 b",
