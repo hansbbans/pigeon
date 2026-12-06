@@ -24,7 +24,9 @@ const ciJobsFor = (runId, nativeSteps = fullNativeSteps) => [
 	{ name: "Classify validation scope", steps: [successfulStep("Classify complete change range")] },
 ].map((job) => ({ ...job, head_sha: sha, run_id: runId, run_attempt: 1, status: "completed", conclusion: "success" }));
 const jobs = ciJobsFor(run.id);
-const smokeJobs = (runId) => ciJobsFor(runId, smokeNativeSteps);
+// Ordinary push runs skip the Safari container app build unless the extension changed.
+const safariJob = (runId, conclusion = "skipped") => ({ name: "Safari container app build", steps: [], head_sha: sha, run_id: runId, run_attempt: 1, status: "completed", conclusion });
+const smokeJobs = (runId) => [...ciJobsFor(runId, smokeNativeSteps), safariJob(runId)];
 // A nightly that found the commit already proven skips both suites.
 const skippedSuiteJobs = (runId) => ciJobsFor(runId).map((job) =>
 	["Worker tests, types, and audit", "iOS tests and clean Release build"].includes(job.name) ? { ...job, conclusion: "skipped", steps: [] } : job);
@@ -211,4 +213,36 @@ test("full proportional CI requires scope, gate, tooling, and real native proof"
     for (const name of ["CI and release tooling fixtures", "CI required validation", "Classify validation scope"]) {
         assert.equal((await evaluate(fixture({ ciJobs: jobs.filter((job) => job.name !== name) }))).reuseCi, false);
     }
+});
+
+test("internal-only releases reuse a green exact-SHA main smoke CI run with Clean Release build", async () => {
+	const result = await evaluate({ ...fixture({ ciJobs: smokeJobs(run.id) }), allowSmokeCiReuse: true });
+	assert.equal(result.reuseCi, true);
+	assert.equal(result.runId, 200);
+	assert.match(result.reason, /unit and smoke UI suite/);
+});
+
+test("internal-only smoke reuse still rejects missing Clean Release build, skipped native job, or legacy step name", async () => {
+	const legacy = [successfulStep("Run unit and UI tests"), successfulStep("Clean Release build")];
+	const noReleaseBuild = [skippedStep("Run unit and full UI tests"), successfulStep("Run unit and smoke UI tests"), skippedStep("Clean Release build")];
+	for (const ciJobs of [
+		ciJobsFor(run.id, legacy),
+		ciJobsFor(run.id, noReleaseBuild),
+		skippedSuiteJobs(run.id),
+	]) {
+		assert.equal((await evaluate({ ...fixture({ ciJobs }), allowSmokeCiReuse: true })).reuseCi, false);
+	}
+});
+
+test("a skipped job outside the release evidence does not block reuse; a failed one or a skipped required job does", async () => {
+	assert.equal((await evaluate({ ...fixture({ ciJobs: smokeJobs(run.id) }), allowSmokeCiReuse: true })).reuseCi, true);
+	assert.equal((await evaluate(fixture({ ciJobs: [...jobs, safariJob(run.id)] }))).reuseCi, true);
+	const failedSafari = [...ciJobsFor(run.id, smokeNativeSteps), safariJob(run.id, "failure")];
+	assert.equal((await evaluate({ ...fixture({ ciJobs: failedSafari }), allowSmokeCiReuse: true })).reuseCi, false);
+	const unknownSkipped = [...smokeJobs(run.id), { ...safariJob(run.id), name: "A future conditional job" }];
+	assert.equal((await evaluate({ ...fixture({ ciJobs: unknownSkipped }), allowSmokeCiReuse: true })).reuseCi, false, "unknown skipped jobs fail closed");
+	for (const name of ["Worker tests, types, and audit", "CI and release tooling fixtures", "iOS tests and clean Release build"]) {
+		const skippedRequired = smokeJobs(run.id).map((job) => job.name === name ? { ...job, conclusion: "skipped" } : job);
+		assert.equal((await evaluate({ ...fixture({ ciJobs: skippedRequired }), allowSmokeCiReuse: true })).reuseCi, false, name);
+	}
 });

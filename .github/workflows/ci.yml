@@ -2,7 +2,8 @@ name: CI
 
 # Pull requests and pushes to main run all iOS unit tests plus the smoke UI
 # tests in .github/ios-smoke-ui-tests.txt. The nightly schedule and full-suite
-# dispatches run every UI test; TestFlight releases reuse only such a full run.
+# dispatches run every UI test. Internal TestFlight releases can reuse a main
+# push run's smoke suite; external releases reuse only a full run.
 on:
   pull_request:
   push:
@@ -190,9 +191,10 @@ jobs:
       - name: Select simulator
         id: simulator
         run: .github/scripts/select-ios-simulator.sh
-      # Exactly one of the next two steps runs. The step names are release
-      # evidence: scripts/testflight-ci-gate.mjs reuses a CI run for TestFlight
-      # only when "Run unit and full UI tests" succeeded. Do not rename them
+      # Exactly one of the next two steps runs. Both step names are release
+      # evidence: scripts/testflight-ci-gate.mjs reuses a CI run for an external
+      # TestFlight release only when "Run unit and full UI tests" succeeded, and
+      # for an internal-only release when either one did. Do not rename them
       # without updating the gate and its tests.
       - name: Run unit and smoke UI tests
         if: needs.scope.outputs.ui_suite == 'smoke'
