@@ -113,7 +113,7 @@ final class PigeonHomeTilesUITests: XCTestCase {
 		let belowLastFolder = app.coordinate(withNormalizedOffset: .zero)
 			.withOffset(CGVector(dx: lowestTile.frame.midX, dy: lowestTile.frame.maxY + 44))
 		inDesign.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
-			.press(forDuration: 0.6, thenDragTo: belowLastFolder, withVelocity: .slow, thenHoldForDuration: 0.8)
+			.press(forDuration: Self.liftDuration, thenDragTo: belowLastFolder, withVelocity: .slow, thenHoldForDuration: 0.8)
 		let unfiled = tile("feed/3")
 		XCTAssertTrue(unfiled.waitForExistence(timeout: 10), "Stratechery shows under Feeds")
 		XCTAssertFalse(inDesign.exists)
@@ -155,12 +155,19 @@ final class PigeonHomeTilesUITests: XCTestCase {
 		allFeeds.tap()
 	}
 
+	/// How long a drag holds before moving: long enough to lift the tile, short
+	/// enough that its context menu (Open Feed … Unsubscribe) has not opened.
+	/// A 1 s press opened the menu on a loaded Mac (2 failures in 6 runs on
+	/// iOS 27.2, and the Dec 6 nightly), and the drag then slid across the menu,
+	/// over Unsubscribe, instead of moving the tile. 0.6 s passed 10 of 10.
+	private static let liftDuration: TimeInterval = 0.6
+
 	/// Long-press to lift the tile, then move slowly and hold over the target
 	/// so the drop registers.
 	private func drag(_ source: XCUIElement, onto target: XCUIElement) {
 		XCTAssertTrue(source.isHittable, "\(source) can be dragged")
 		XCTAssertTrue(target.isHittable, "\(target) can take a drop")
-		source.press(forDuration: 1.0, thenDragTo: target, withVelocity: .slow, thenHoldForDuration: 0.6)
+		source.press(forDuration: Self.liftDuration, thenDragTo: target, withVelocity: .slow, thenHoldForDuration: 0.6)
 	}
 
 	private func tile(_ id: String) -> XCUIElement {

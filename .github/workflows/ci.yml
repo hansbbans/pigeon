@@ -114,28 +114,49 @@ jobs:
         run: npm run check
 
   # The Safari container app (extension/safari/) is a small macOS app, not
-  # part of the iOS app. It builds on a GitHub-hosted Mac (free: the repo is
-  # public), so it never waits for or loads the shared self-hosted Mac and its
-  # iOS runner lock. ci_scope.py runs it only when extension/safari/,
-  # extension/scripts/build-safari.sh or CI itself changes, and on full runs.
+  # part of the iOS app. It builds on the self-hosted Mac: GitHub-hosted macOS
+  # runners went unassigned for 15 minutes on several nightlies ("not acquired
+  # by Runner of type hosted"), cancelling the job and failing the required
+  # gate. It takes the shared iOS runner lock so its xcodebuild never loads the
+  # Mac under another job's UI tests. ci_scope.py runs it only when
+  # extension/safari/, extension/scripts/build-safari.sh or CI itself changes,
+  # and on full runs. Like the native job, it never runs a fork's code on the
+  # self-hosted Mac; the required gate then fails instead of passing.
   safari:
     needs: scope
-    if: needs.scope.outputs.safari == 'true'
+    if: needs.scope.outputs.safari == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
     name: Safari container app build
-    runs-on: macos-15
-    timeout-minutes: 20
+    runs-on:
+      - self-hosted
+      - macOS
+      - ARM64
+      - pigeon-ci
+    # Up to 60 minutes may be spent waiting for the shared iOS runner lock.
+    timeout-minutes: 90
+    env:
+      # The native job in the same run uses the default repo#run-attempt owner;
+      # a distinct owner keeps either job from releasing the other's lock.
+      IOS_RUNNER_LOCK_OWNER: ${{ github.repository }}#${{ github.run_id }}-${{ github.run_attempt }}-safari
     steps:
       - uses: actions/checkout@v5
-      - uses: actions/setup-node@v5
-        with:
-          node-version: 22
-          cache: npm
-          cache-dependency-path: extension/package-lock.json
-      - name: Install xcodegen
-        run: command -v xcodegen || brew install xcodegen
+      - name: Verify build tools
+        run: |
+          set -euo pipefail
+          command -v node
+          command -v npm
+          command -v xcodegen
+          command -v xcodebuild
+          # The worker job builds the extension on Node 22; this build matches it.
+          node -e 'const v = process.versions.node; if (!v.startsWith("22.")) { console.error("Node " + v + " is on PATH; this build expects Node 22"); process.exit(1); }'
+          node --version
       - name: Install browser extension dependencies
         working-directory: extension
         run: npm ci
+      - name: Kill xcodebuild orphans from earlier runs
+        run: bash .github/scripts/kill-orphaned-xcodebuild.sh
+      - name: Acquire the shared iOS runner lock
+        timeout-minutes: 65
+        run: bash .github/scripts/ios-runner-lock.sh acquire
       - name: Build the web extension and the ad-hoc signed container app
         working-directory: extension
         run: |
@@ -148,6 +169,16 @@ jobs:
           name: safari-xcodebuild-log
           path: extension/safari/build/xcodebuild.log
           if-no-files-found: ignore
+      - name: Kill build processes this job left behind
+        if: always()
+        shell: bash
+        env:
+          ORPHAN_INCLUDE_CURRENT_RUN: "1"
+        run: bash .github/scripts/kill-orphaned-xcodebuild.sh
+      - name: Release the shared iOS runner lock
+        if: always()
+        shell: bash
+        run: bash .github/scripts/ios-runner-lock.sh release
 
   native:
     needs: scope

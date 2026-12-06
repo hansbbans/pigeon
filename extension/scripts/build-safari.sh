@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Builds Save to Pigeon for Safari on macOS: the web extension (dist/safari),
 # then the ad-hoc signed container app that carries it, into
-# dist/safari-app/Save to Pigeon.app. CI runs it on a GitHub-hosted Mac when
+# dist/safari-app/Save to Pigeon.app. CI runs it on the self-hosted Mac when
 # extension/safari/ or this script changes (the `safari` job in ci.yml).
 #
 # Usage: scripts/build-safari.sh [--open]
@@ -62,7 +62,13 @@ mkdir -p "$out"
 lsregister=/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister
 "$lsregister" -u "$product" 2>/dev/null || true
 mv "$product" "$app"
-"$lsregister" -f "$app" 2>/dev/null || true
+# CI builds on a developer's Mac: a registered copy in the runner's work
+# directory would be that second copy, so CI leaves it unregistered.
+if [ -n "${CI:-}" ]; then
+	"$lsregister" -u "$app" 2>/dev/null || true
+else
+	"$lsregister" -f "$app" 2>/dev/null || true
+fi
 
 # The appex must carry the web extension at the root of its Resources.
 for file in manifest.json background.js extract.js toast.js options.html options.js; do

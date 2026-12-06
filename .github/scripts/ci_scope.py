@@ -65,7 +65,7 @@ def classify(repo, paths, force_full=False):
         # the iOS app: the Worker job builds and tests its JavaScript. Its Safari
         # container app (extension/safari/, Swift built by
         # extension/scripts/build-safari.sh) is macOS code; safari_scope()
-        # routes it to its own job on a GitHub-hosted Mac, not the shared one.
+        # routes it to its own short Safari job, never the iOS job.
         backend = valid and repo == "pigeon" and (
             path in {"package.json", "package-lock.json"} or
             path.startswith("extension/") or
