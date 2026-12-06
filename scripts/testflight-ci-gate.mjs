@@ -19,14 +19,14 @@ const REQUIRED_STEPS = {
 	"CI and release tooling fixtures": ["Test scope and required gate", "Verify TestFlight release tooling"],
 	[NATIVE_JOB_NAME]: ["Clean Release build"],
 };
-const IN_PROGRESS_STATUSES = new Set(["queued", "in_progress", "waiting", "pending", "requested"]);
 // Events whose runs build this repository's main branch. A PR run (including its
 // synthetic merge commit) or another workflow never counts.
-const MAIN_EVENTS = new Set(["push", "schedule", "workflow_dispatch"]);
+export const MAIN_EVENTS = new Set(["push", "schedule", "workflow_dispatch"]);
 const MAX_CANDIDATE_RUNS = 20;
-// A release dispatched right after a merge can start before GitHub has created
-// the push run, so a configured wait also covers a short gap with no run at all.
-const NO_RUN_GRACE_MS = 180_000;
+// Jobs that may be skipped without spoiling release evidence. The Safari
+// container app is a macOS build outside the iOS release, and push runs skip it
+// unless the extension changed. Any other skipped job fails closed.
+const OPTIONAL_JOBS = new Set(["Safari container app build"]);
 
 async function readPages(get, path, key) {
 	const items = [];
@@ -45,15 +45,13 @@ function stepSucceeded(job, stepName) {
 }
 
 // Returns { suite } naming the UI suite the attempt proves, or { gap } with the
-// reason it proves nothing. Jobs outside REQUIRED_STEPS may be skipped (push runs
-// skip the Safari container app build unless the extension changed), but every
-// required job must succeed, so a skipped native job (proportional CI) is never
-// proof. Full-suite mode requires FULL_SUITE_STEP; internal-only release mode
-// also accepts SMOKE_SUITE_STEP.
+// reason it proves nothing. Every job must succeed except a skipped OPTIONAL_JOBS
+// job, so a skipped native job (proportional CI) is never proof. Full-suite mode
+// requires FULL_SUITE_STEP; internal-only release mode also accepts SMOKE_SUITE_STEP.
 function provenSuite(run, jobs, sha, { allowSmokeCiReuse = false } = {}) {
 	const unproven = (job) => job.status !== "completed" ||
-		(job.conclusion !== "success" && (job.conclusion !== "skipped" || Object.hasOwn(REQUIRED_STEPS, job.name)));
-	if (jobs.some(unproven)) return { gap: "it contains an incomplete or unsuccessful job, or a skipped required job" };
+		(job.conclusion !== "success" && !(job.conclusion === "skipped" && OPTIONAL_JOBS.has(job.name)));
+	if (jobs.some(unproven)) return { gap: "it contains an incomplete, unsuccessful, or skipped job" };
 	let nativeJob;
 	for (const [name, steps] of Object.entries(REQUIRED_STEPS)) {
 		const matches = jobs.filter((job) => job.name === name);
@@ -75,89 +73,56 @@ function provenSuite(run, jobs, sha, { allowSmokeCiReuse = false } = {}) {
 }
 
 // excludeRunId lets a run ask whether an earlier run already proved this commit.
-export async function evaluateCiEvidence({
-	repository,
-	sha,
-	forceFullTests = false,
-	allowSmokeCiReuse = false,
-	get,
-	excludeRunId = null,
-	waitTimeoutMs = 0,
-	pollIntervalMs = 15_000,
-	sleep = (ms) => new Promise((done) => setTimeout(done, ms)),
-	now = Date.now,
-}) {
+// The release and CI's iOS job share the single pigeon-ci runner, so this never
+// waits for an in-progress run: scripts/release-new-build-to-testflight.mjs
+// waits for main's CI before it dispatches, off the Mac.
+export async function evaluateCiEvidence({ repository, sha, forceFullTests = false, allowSmokeCiReuse = false, get, excludeRunId = null }) {
 	const fallback = (reason) => ({ reuseCi: false, reason });
 	if (forceFullTests) return fallback("Full release tests explicitly requested.");
 	if (!/^[\w.-]+\/[\w.-]+$/.test(repository) || !/^[a-f0-9]{40}$/.test(sha)) {
 		return fallback("Invalid repository or exact commit identity.");
 	}
+	const suiteLabel = allowSmokeCiReuse ? "qualifying UI suite" : "full UI suite";
 	try {
 		const root = `/repos/${repository}/actions`;
 		const workflow = await get(`${root}/workflows/ci.yml`);
 		if (workflow.path !== ".github/workflows/ci.yml" || !Number.isSafeInteger(workflow.id)) {
 			return fallback("Authoritative CI workflow identity is unavailable.");
 		}
-		const start = now();
-		const deadline = waitTimeoutMs > 0 ? start + waitTimeoutMs : 0;
-		const noRunDeadline = deadline > 0 ? Math.min(deadline, start + NO_RUN_GRACE_MS) : 0;
-		// Waking past the deadline is harmless: the next pass sees it expired and
-		// falls back with the reason for the run it was waiting on.
-		const pauseUntil = (until) => sleep(Math.max(0, Math.min(pollIntervalMs, until - now())));
-		while (true) {
-			const runs = await readPages(get, `${root}/workflows/${workflow.id}/runs?head_sha=${sha}&branch=main`, "workflow_runs");
-			if (!runs) return fallback("CI run pagination exceeded the bounded evidence limit.");
-			const trusted = runs.filter((run) =>
-				run.workflow_id === workflow.id && run.path === workflow.path &&
-				run.head_sha === sha && run.head_branch === "main" && MAIN_EVENTS.has(run.event) &&
-				run.repository?.full_name === repository && run.head_repository?.full_name === repository &&
-				Number.isSafeInteger(run.id) && Number.isSafeInteger(run.run_attempt) && run.run_attempt > 0 &&
-				run.id !== excludeRunId
-			).sort((a, b) => b.id - a.id);
-			if (!trusted.length) {
-				if (now() < noRunDeadline) {
-					await pauseUntil(noRunDeadline);
-					continue;
-				}
-				return fallback("No authoritative main CI run exists for this exact commit.");
+		const runs = await readPages(get, `${root}/workflows/${workflow.id}/runs?head_sha=${sha}&branch=main`, "workflow_runs");
+		if (!runs) return fallback("CI run pagination exceeded the bounded evidence limit.");
+		const trusted = runs.filter((run) =>
+			run.workflow_id === workflow.id && run.path === workflow.path &&
+			run.head_sha === sha && run.head_branch === "main" && MAIN_EVENTS.has(run.event) &&
+			run.repository?.full_name === repository && run.head_repository?.full_name === repository &&
+			Number.isSafeInteger(run.id) && Number.isSafeInteger(run.run_attempt) && run.run_attempt > 0 &&
+			run.id !== excludeRunId
+		).sort((a, b) => b.id - a.id);
+		if (!trusted.length) return fallback("No authoritative main CI run exists for this exact commit.");
+		// Walk newest first. Green runs that did not execute the required suite
+		// (smoke pushes when full is required, skipped nightlies) are passed over;
+		// any run that is not green stops the walk, so a newer failure is never
+		// hidden by an older success.
+		const gaps = [];
+		for (const run of trusted.slice(0, MAX_CANDIDATE_RUNS)) {
+			if (run.status !== "completed" || run.conclusion !== "success") {
+				return fallback(`Exact-commit CI run ${run.id} is ${run.status}/${run.conclusion ?? "pending"} and no newer run proved the ${suiteLabel}.`);
 			}
-			// Walk newest first. Green runs that did not execute the required suite
-			// (smoke pushes when full is required, skipped nightlies) are passed over;
-			// any run that is not green stops the walk, so a newer failure is never
-			// hidden by an older success. When the newest run is still in progress and
-			// a wait budget is configured, poll until it completes or the budget ends.
-			const gaps = [];
-			let waiting = false;
-			for (const run of trusted.slice(0, MAX_CANDIDATE_RUNS)) {
-				if (run.status !== "completed" || run.conclusion !== "success") {
-					if (IN_PROGRESS_STATUSES.has(run.status) && now() < deadline) {
-						waiting = true;
-						break;
-					}
-					const suiteLabel = allowSmokeCiReuse ? "qualifying CI suite" : "full suite";
-					return fallback(`Exact-commit CI run ${run.id} is ${run.status}/${run.conclusion ?? "pending"} and no newer run proved the ${suiteLabel}.`);
-				}
-				const jobs = await readPages(get, `${root}/runs/${run.id}/attempts/${run.run_attempt}/jobs?`, "jobs");
-				if (!jobs) return fallback("CI job pagination exceeded the bounded evidence limit.");
-				const { suite, gap } = provenSuite(run, jobs, sha, { allowSmokeCiReuse });
-				if (gap) {
-					gaps.push(`run ${run.id} (${run.event}): ${gap}`);
-					continue;
-				}
-				// A concurrent rerun must not let a now-stale successful attempt through.
-				const current = await get(`${root}/runs/${run.id}`);
-				if (current.run_attempt !== run.run_attempt || current.status !== "completed" || current.conclusion !== "success" || current.head_sha !== sha) {
-					return fallback("CI changed while evidence was being checked.");
-				}
-				return { reuseCi: true, reason: `Exact main commit passed all CI jobs and the ${suite} suite and Release build in ${run.event} run ${run.id}, attempt ${run.run_attempt}.`, runId: run.id, runAttempt: run.run_attempt };
-			}
-			if (waiting) {
-				await pauseUntil(deadline);
+			const jobs = await readPages(get, `${root}/runs/${run.id}/attempts/${run.run_attempt}/jobs?`, "jobs");
+			if (!jobs) return fallback("CI job pagination exceeded the bounded evidence limit.");
+			const { suite, gap } = provenSuite(run, jobs, sha, { allowSmokeCiReuse });
+			if (gap) {
+				gaps.push(`run ${run.id} (${run.event}): ${gap}`);
 				continue;
 			}
-			const expectedLabel = allowSmokeCiReuse ? "qualifying UI suite" : "full UI suite";
-			return fallback(`No exact-commit CI run executed the ${expectedLabel} (${gaps.join("; ") || "too many runs to inspect"}).`);
+			// A concurrent rerun must not let a now-stale successful attempt through.
+			const current = await get(`${root}/runs/${run.id}`);
+			if (current.run_attempt !== run.run_attempt || current.status !== "completed" || current.conclusion !== "success" || current.head_sha !== sha) {
+				return fallback("CI changed while evidence was being checked.");
+			}
+			return { reuseCi: true, reason: `Exact main commit passed all CI jobs and the ${suite} suite and Release build in ${run.event} run ${run.id}, attempt ${run.run_attempt}.`, runId: run.id, runAttempt: run.run_attempt };
 		}
+		return fallback(`No exact-commit CI run executed the ${suiteLabel} (${gaps.join("; ") || "too many runs to inspect"}).`);
 	} catch (error) {
 		return fallback(`CI evidence could not be verified; running full release tests (${error.message}).`);
 	}
@@ -169,8 +134,6 @@ export async function evaluateCiEvidence({
 async function main() {
 	const nightly = process.argv.includes("--full-suite-exists");
 	const excludeRunId = Number(process.env.GITHUB_RUN_ID);
-	const waitSeconds = Number(process.env.CI_WAIT_TIMEOUT_SECONDS ?? "0");
-	const waitTimeoutMs = !nightly && Number.isFinite(waitSeconds) && waitSeconds > 0 ? waitSeconds * 1000 : 0;
 	const allowSmokeCiReuse = !nightly && process.env.ALLOW_SMOKE_CI_REUSE === "true";
 	const result = await evaluateCiEvidence({
 		repository: process.env.GITHUB_REPOSITORY ?? "",
@@ -178,7 +141,6 @@ async function main() {
 		forceFullTests: !nightly && process.env.FORCE_FULL_TESTS === "true",
 		allowSmokeCiReuse,
 		excludeRunId: nightly && Number.isSafeInteger(excludeRunId) ? excludeRunId : null,
-		waitTimeoutMs,
 		get: async (path) => {
 			const response = await fetch(`https://api.github.com${path}`, {
 				headers: { Authorization: `Bearer ${process.env.GH_TOKEN}`, Accept: "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28" },

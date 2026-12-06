@@ -234,125 +234,15 @@ test("internal-only smoke reuse still rejects missing Clean Release build, skipp
 	}
 });
 
-test("waits for an in-progress exact-SHA main CI run and reuses it once green", async () => {
-	let clock = 0;
-	let polls = 0;
-	const inProgress = { ...run, status: "in_progress", conclusion: null };
-	const api = {
-		get: async (path) => {
-			if (path.endsWith("/workflows/ci.yml")) return workflow;
-			if (path.includes("/workflows/11/runs?")) {
-				polls += 1;
-				return { workflow_runs: [polls < 3 ? inProgress : run] };
-			}
-			if (path.includes("/attempts/1/jobs?")) return { jobs: smokeJobs(run.id) };
-			if (path.endsWith("/runs/200")) return run;
-			throw new Error(`Unexpected path: ${path}`);
-		},
-	};
-	const result = await evaluate({
-		...api,
-		allowSmokeCiReuse: true,
-		waitTimeoutMs: 60_000,
-		pollIntervalMs: 10_000,
-		now: () => clock,
-		sleep: async (ms) => { clock += ms; },
-	});
-	assert.equal(result.reuseCi, true);
-	assert.equal(result.runId, 200);
-	assert.equal(polls, 3);
-	assert.equal(clock, 20_000);
-});
-
-test("stops waiting immediately when an in-progress CI run fails", async () => {
-	let clock = 0;
-	let polls = 0;
-	const inProgress = { ...run, status: "queued", conclusion: null };
-	const failed = { ...run, status: "completed", conclusion: "failure" };
-	const api = {
-		get: async (path) => {
-			if (path.endsWith("/workflows/ci.yml")) return workflow;
-			if (path.includes("/workflows/11/runs?")) {
-				polls += 1;
-				return { workflow_runs: [polls === 1 ? inProgress : failed] };
-			}
-			throw new Error(`Unexpected path: ${path}`);
-		},
-	};
-	const result = await evaluate({
-		...api,
-		allowSmokeCiReuse: true,
-		waitTimeoutMs: 60_000,
-		pollIntervalMs: 10_000,
-		now: () => clock,
-		sleep: async (ms) => { clock += ms; },
-	});
-	assert.equal(result.reuseCi, false);
-	assert.equal(polls, 2);
-	assert.equal(clock, 10_000);
-});
-
-test("falls back cleanly when waiting for an in-progress CI run hits waitTimeoutMs", async () => {
-	let clock = 0;
-	const inProgress = { ...run, status: "in_progress", conclusion: null };
-	const result = await evaluate({
-		...fixture({ runs: [inProgress] }),
-		allowSmokeCiReuse: true,
-		waitTimeoutMs: 25_000,
-		pollIntervalMs: 10_000,
-		now: () => clock,
-		sleep: async (ms) => { clock += ms; },
-	});
-	assert.equal(result.reuseCi, false);
-	assert.equal(clock, 25_000);
-});
-
 test("a skipped job outside the release evidence does not block reuse; a failed one or a skipped required job does", async () => {
 	assert.equal((await evaluate({ ...fixture({ ciJobs: smokeJobs(run.id) }), allowSmokeCiReuse: true })).reuseCi, true);
 	assert.equal((await evaluate(fixture({ ciJobs: [...jobs, safariJob(run.id)] }))).reuseCi, true);
 	const failedSafari = [...ciJobsFor(run.id, smokeNativeSteps), safariJob(run.id, "failure")];
 	assert.equal((await evaluate({ ...fixture({ ciJobs: failedSafari }), allowSmokeCiReuse: true })).reuseCi, false);
+	const unknownSkipped = [...smokeJobs(run.id), { ...safariJob(run.id), name: "A future conditional job" }];
+	assert.equal((await evaluate({ ...fixture({ ciJobs: unknownSkipped }), allowSmokeCiReuse: true })).reuseCi, false, "unknown skipped jobs fail closed");
 	for (const name of ["Worker tests, types, and audit", "CI and release tooling fixtures", "iOS tests and clean Release build"]) {
 		const skippedRequired = smokeJobs(run.id).map((job) => job.name === name ? { ...job, conclusion: "skipped" } : job);
 		assert.equal((await evaluate({ ...fixture({ ciJobs: skippedRequired }), allowSmokeCiReuse: true })).reuseCi, false, name);
 	}
-});
-
-test("waits briefly for a just-merged commit's CI run to appear, then reuses it", async () => {
-	let clock = 0;
-	let polls = 0;
-	const api = {
-		get: async (path) => {
-			if (path.endsWith("/workflows/ci.yml")) return workflow;
-			if (path.includes("/workflows/11/runs?")) {
-				polls += 1;
-				return { workflow_runs: polls < 3 ? [] : [run] };
-			}
-			if (path.includes("/attempts/1/jobs?")) return { jobs: smokeJobs(run.id) };
-			if (path.endsWith("/runs/200")) return run;
-			throw new Error(`Unexpected path: ${path}`);
-		},
-	};
-	const result = await evaluate({ ...api, allowSmokeCiReuse: true, waitTimeoutMs: 2_700_000, pollIntervalMs: 15_000, now: () => clock, sleep: async (ms) => { clock += ms; } });
-	assert.equal(result.reuseCi, true);
-	assert.equal(polls, 3);
-	assert.equal(clock, 30_000);
-});
-
-test("a commit whose CI run never appears falls back after the short grace, not the full wait", async () => {
-	let clock = 0;
-	const result = await evaluate({ ...fixture({ runs: [] }), allowSmokeCiReuse: true, waitTimeoutMs: 2_700_000, pollIntervalMs: 15_000, now: () => clock, sleep: async (ms) => { clock += ms; } });
-	assert.equal(result.reuseCi, false);
-	assert.match(result.reason, /No authoritative main CI run/);
-	assert.equal(clock, 180_000);
-});
-
-test("a deadline that passes mid-check still reports the run it was waiting on", async () => {
-	let reads = 0;
-	const inProgress = { ...run, status: "in_progress", conclusion: null };
-	// The deadline is live when the in-progress run is checked, then expires before the pause.
-	const now = () => (reads++ < 2 ? 0 : 100_000);
-	const result = await evaluate({ ...fixture({ runs: [inProgress] }), allowSmokeCiReuse: true, waitTimeoutMs: 25_000, pollIntervalMs: 10_000, now, sleep: async () => {} });
-	assert.equal(result.reuseCi, false);
-	assert.match(result.reason, /CI run 200 is in_progress/);
 });

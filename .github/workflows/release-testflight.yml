@@ -39,59 +39,8 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  ci_evidence:
-    name: Check CI evidence
-    runs-on: ubuntu-latest
-    # Wait up to 45 minutes off the Mac runner if main push CI is already running
-    # for this exact commit, so internal releases reuse it instead of fighting
-    # for the runner lock and re-running the full UI suite. Falling back early
-    # gains nothing: the release would queue behind that same CI run's Mac lock.
-    timeout-minutes: 50
-    permissions:
-      actions: read
-      contents: read
-    outputs:
-      reuse_ci: ${{ steps.ci_evidence.outputs.reuse_ci }}
-      ci_run_id: ${{ steps.ci_evidence.outputs.ci_run_id }}
-      ci_run_attempt: ${{ steps.ci_evidence.outputs.ci_run_attempt }}
-    steps:
-      - name: Check out main
-        uses: actions/checkout@v5
-        with:
-          ref: main
-          fetch-depth: 1
-
-      - name: Require the dispatched main commit
-        shell: bash
-        env:
-          EXPECTED_RELEASE_SHA: ${{ inputs.expected_sha }}
-        run: bash scripts/require-testflight-commit.sh
-
-      - name: Require a main-branch dispatch
-        shell: bash
-        run: |
-          set -euo pipefail
-          if [[ "$GITHUB_REF_NAME" != "main" ]]; then
-            echo "Trigger this workflow from the main branch." >&2
-            exit 1
-          fi
-
-      - uses: actions/setup-node@v5
-        with:
-          node-version: 22
-
-      - name: Check exact-commit CI evidence
-        id: ci_evidence
-        env:
-          GH_TOKEN: ${{ github.token }}
-          FORCE_FULL_TESTS: ${{ inputs.force_full_tests }}
-          ALLOW_SMOKE_CI_REUSE: ${{ inputs.internal_only }}
-          CI_WAIT_TIMEOUT_SECONDS: "2700"
-        run: node scripts/testflight-ci-gate.mjs
-
   upload:
     name: Build and upload
-    needs: ci_evidence
     runs-on:
       - self-hosted
       - macOS
@@ -107,9 +56,9 @@ jobs:
     outputs:
       marketing_version: ${{ steps.release_metadata.outputs.marketing_version }}
       build_number: ${{ steps.release_metadata.outputs.build_number }}
-      reused_ci: ${{ needs.ci_evidence.outputs.reuse_ci }}
-      ci_run_id: ${{ needs.ci_evidence.outputs.ci_run_id }}
-      ci_run_attempt: ${{ needs.ci_evidence.outputs.ci_run_attempt }}
+      reused_ci: ${{ steps.ci_evidence.outputs.reuse_ci }}
+      ci_run_id: ${{ steps.ci_evidence.outputs.ci_run_id }}
+      ci_run_attempt: ${{ steps.ci_evidence.outputs.ci_run_attempt }}
     env:
       APP_DIRECTORY: ios/PigeonReader
       BUNDLE_ID: com.hans.pigeon.reader
@@ -133,8 +82,8 @@ jobs:
       AUTH_KEY_PATH: ${{ github.workspace }}/.release/pigeon-testflight-${{ github.run_id }}-${{ github.run_attempt }}/AuthKey.p8
 
     steps:
-      # ci_evidence can wait up to 45 minutes, and main may move on meanwhile, so
-      # check out the dispatched commit itself rather than the current main.
+      # Every PR's iOS CI job shares the single pigeon-ci runner, so this job can
+      # queue while main moves on: check out the dispatched commit, not main.
       - name: Check out the dispatched main commit
         uses: actions/checkout@v5
         with:
@@ -169,12 +118,23 @@ jobs:
           xcodebuild -version
           swift --version
 
+      # Internal-only releases may reuse the push run's smoke suite. This never
+      # waits for CI: CI's iOS job needs this same runner. The release script
+      # waits for main's CI before it dispatches instead.
+      - name: Check exact-commit CI evidence
+        id: ci_evidence
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FORCE_FULL_TESTS: ${{ inputs.force_full_tests }}
+          ALLOW_SMOKE_CI_REUSE: ${{ inputs.internal_only }}
+        run: node scripts/testflight-ci-gate.mjs
+
       - name: Install Worker dependencies
-        if: needs.ci_evidence.outputs.reuse_ci != 'true'
+        if: steps.ci_evidence.outputs.reuse_ci != 'true'
         run: npm ci
 
       - name: Run Worker tests and type checking
-        if: needs.ci_evidence.outputs.reuse_ci != 'true'
+        if: steps.ci_evidence.outputs.reuse_ci != 'true'
         run: |
           set -euo pipefail
           npm test
@@ -199,15 +159,16 @@ jobs:
 
       - name: Select an available iPhone simulator
         id: simulator
-        if: needs.ci_evidence.outputs.reuse_ci != 'true'
+        if: steps.ci_evidence.outputs.reuse_ci != 'true'
         run: .github/scripts/select-ios-simulator.sh
 
-      # Without reusable CI evidence, run all unit tests and UI tests. Internal-only
-      # releases skip the motion hitch benchmarks, which the nightly CI suite runs;
-      # external releases and force_full_tests run every test in the scheme.
+      # Without reusable CI evidence, the release runs the whole scheme: every
+      # unit test and every UI test. Never add -only-testing here. Internal-only
+      # releases skip the motion hitch benchmarks, which the nightly runs;
+      # external releases and force_full_tests run every test.
       - name: Run Pigeon tests
         timeout-minutes: 60
-        if: needs.ci_evidence.outputs.reuse_ci != 'true'
+        if: steps.ci_evidence.outputs.reuse_ci != 'true'
         env:
           FORCE_FULL_TESTS: ${{ inputs.force_full_tests }}
           INTERNAL_ONLY: ${{ inputs.internal_only }}
@@ -591,7 +552,11 @@ jobs:
     name: Verify App Store Connect build
     needs: upload
     if: ${{ needs.upload.result == 'success' }}
-    runs-on: ubuntu-latest
+    runs-on:
+      - self-hosted
+      - macOS
+      - ARM64
+      - pigeon-ci
     timeout-minutes: 30
     environment: testflight
     env:
@@ -614,10 +579,6 @@ jobs:
         with:
           ref: ${{ github.sha }}
           fetch-depth: 1
-
-      - uses: actions/setup-node@v5
-        with:
-          node-version: 22
 
       - name: Verify exact build and TestFlight group availability
         shell: bash
