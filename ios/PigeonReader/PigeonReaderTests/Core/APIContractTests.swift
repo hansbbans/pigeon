@@ -41,6 +41,7 @@ struct APIContractTests {
 		#expect(article.payload?.receivedAt == Self.date("2026-11-01T09:00:00Z"))
 		#expect(article.payload?.originalURL?.host() == "example.com")
 		#expect(article.payload?.length == ArticleLength(wordCount: 2380, mediaKind: "text", durationSeconds: nil))
+		#expect(article.payload?.contentVersion == "2")
 		let video = try #require(page.changes.first { $0.payload?.length?.isVideo == true }?.payload)
 		#expect(video.length?.durationSeconds == 1100)
 		#expect(page.changes.contains { $0.entityType == .article && $0.payload != nil && $0.payload?.length == nil })
@@ -93,6 +94,7 @@ struct APIContractTests {
 		try Self.expectJSON(try #require(request.body), equalsFixture: "library-articles.request.json")
 		#expect(response.articles.map(\.id) == ["0b3c7a52-5d1e-4f8e-9a51-1f2d3c4b5a61", "2d5e9c74-7f3a-4bae-9c73-3b4f5e6d7c83"])
 		#expect(response.articles.first?.html?.isEmpty == false)
+		#expect(response.articles.map(\.contentVersion) == ["2", "0"])
 		#expect(response.missing == ["9f9f9f9f-0000-4000-8000-000000000000"])
 	}
 
@@ -515,6 +517,32 @@ struct APIContractTests {
 		#expect(item.receivedAt == Self.date("2026-11-01T09:00:00Z"))
 		#expect(item.isBodyPruned == false)
 		#expect(item.html.contains("Typography decides"))
+		#expect(item.length == ArticleLength(wordCount: 2380, mediaKind: "text", durationSeconds: nil))
+	}
+
+	@Test func forYouBodilessFixtureDecodesAndReusesACachedBodyAtItsVersion() async throws {
+		// The fixture's story is cached at its version, so the client needs no
+		// body request: the mock would answer one with this same fixture.
+		let cached = Recommendation(
+			id: "0b3c7a52-5d1e-4f8e-9a51-1f2d3c4b5a61",
+			readerId: "tag:google.com,2005:reader/item/0000000000000001",
+			feedKey: "design-weekly", source: "Design Weekly", title: "Old title",
+			html: "<p>Cached body</p>", text: nil, originalURL: nil,
+			receivedAt: Self.date("2026-11-01T09:00:00Z"), isRead: true, isStarred: false,
+			score: 0, confidence: 0, sampleCount: 0, explanation: "", learningState: "",
+			contentVersion: "2",
+		)
+		let items = try await Self.client("recommendations-for-you-bodiless.response.json")
+			.recommendations(for: .forYou, cachedRecommendations: [[cached]])
+		let item = try #require(items.first)
+		#expect(items.count == 1)
+		#expect(item.id == "0b3c7a52-5d1e-4f8e-9a51-1f2d3c4b5a61")
+		#expect(item.title == "Typography for a durable reader")
+		#expect(item.html == "<p>Cached body</p>")
+		#expect(item.contentVersion == "2")
+		#expect(item.score == 89)
+		#expect(item.isRead == false)
+		#expect(item.receivedAt == Self.date("2026-11-01T09:00:00Z"))
 		#expect(item.length == ArticleLength(wordCount: 2380, mediaKind: "text", durationSeconds: nil))
 	}
 

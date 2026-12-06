@@ -252,6 +252,56 @@ test('a plain stream first visit loads membership and bodies with one stream/con
 	assert.deepEqual(renderedArticleIds(harness), ['2']);
 });
 
+// stream/contents ends a page early once its bodies reach the server's budget
+// (long newsletters: about four stories). The first visit then fetches the
+// rest of a first page's ids at once instead of waiting for "Load more".
+test('a first stream/contents page the server cut short fetches the rest of the first page at once', async () => {
+	const requests: string[] = [];
+	const harness = await createBrowserHarness({ fetchImpl: async (input, init) => {
+		requests.push(input);
+		if (input.startsWith('/reader/api/0/stream/contents?')) {
+			return Response.json({ items: ['1', '2', '3'].map((id) => versionedArticle(id, 'v1')), continuation: 'after-3', bodyBudgetReached: true });
+		}
+		if (input.startsWith('/reader/api/0/stream/items/ids?')) {
+			const params = new URL(`https://pigeon.example${input}`).searchParams;
+			assert.equal(params.get('c'), 'after-3');
+			assert.equal(params.get('n'), '50');
+			return Response.json({ itemRefs: ['4', '5'].map((id) => ({ id, contentVersion: 'v1' })) });
+		}
+		if (input === '/reader/api/0/stream/items/contents') {
+			const ids = (init?.body as FormData).getAll('i').map(String);
+			return Response.json({ items: ids.map((id) => versionedArticle(id, 'v1')) });
+		}
+		return browserRegressionResponse(input, init);
+	} });
+	await harness.elements.get('login-form')!.dispatch('submit');
+	await waitForBrowserCondition(() => harness.getCacheSizes().bodies === 5);
+	await flushBrowserTasks();
+
+	assert.deepEqual(renderedArticleIds(harness), ['1', '2', '3', '4', '5']);
+	assert.equal(requests.filter((input) => input.startsWith('/reader/api/0/stream/items/ids?')).length, 1);
+	assert.equal(harness.getCacheSizes().bodies, 5);
+	assert.equal(harness.elements.get('load-more-button')!.classList.contains('hidden'), true);
+});
+
+test('a full first stream/contents page leaves the next page for "Load more"', async () => {
+	const requests: string[] = [];
+	const ids = Array.from({ length: 50 }, (_, index) => String(index + 1));
+	const harness = await createBrowserHarness({ fetchImpl: async (input, init) => {
+		requests.push(input);
+		if (input.startsWith('/reader/api/0/stream/contents?')) {
+			return Response.json({ items: ids.map((id) => versionedArticle(id, 'v1')), continuation: 'after-50' });
+		}
+		return browserRegressionResponse(input, init);
+	} });
+	await harness.elements.get('login-form')!.dispatch('submit');
+	await waitForBrowserCondition(() => renderedArticleIds(harness).length > 0);
+	await flushBrowserTasks();
+
+	assert.equal(requests.some((input) => input.startsWith('/reader/api/0/stream/items/ids?')), false);
+	assert.equal(harness.elements.get('load-more-button')!.classList.contains('hidden'), false);
+});
+
 test('first visits with a search, filter, or sort override keep the browser articles path', async () => {
 	const requests: string[] = [];
 	const harness = await createBrowserHarness({ fetchImpl: async (input, init) => {

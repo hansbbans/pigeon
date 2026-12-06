@@ -1670,6 +1670,7 @@ export function renderBrowserAppRuntimeScript(): string {
       siteName: item.siteName,
       author: item.author,
       nativeId: item.nativeId,
+      contentVersion: item.contentVersion,
     };
   }
 
@@ -1764,6 +1765,39 @@ export function renderBrowserAppRuntimeScript(): string {
     loadedItemsById[itemId] = item;
     trimArticleMetadataCache();
     trimArticleCache();
+    return itemId;
+  }
+
+  // List fields without a body (For You's content=none): the row can be
+  // filtered and ranked now, and its body loads when the row is shown.
+  function mergeArticleMetadataIntoCache(item, generation = accountGeneration, stateMutationId = articleStateMutationId) {
+    if (generation !== accountGeneration || !item || !item.id) return null;
+    const itemId = client.normalizeBrowserItemId(String(item.id));
+    if (!itemId) return null;
+    const mutations = articleStateMutations.get(itemId);
+    for (const field of ['read', 'starred']) {
+      if (mutations?.[field]?.version > stateMutationId) item = withArticleState(item, field, mutations[field].target);
+    }
+    const known = articleMetadataCache.get(itemId);
+    if (known) {
+      const carried = {};
+      // The preview, picture and site name come from the body: keep them while
+      // the server still reports the version they were read from.
+      const sameBody = known.contentVersion != null && String(known.contentVersion) === String(item.contentVersion);
+      const fields = ['wordCount', 'estimatedWordCount', 'mediaKind', 'durationSeconds', 'nativeId',
+        ...(sameBody ? ['summary', 'imageUrl', 'siteName', 'extractionState'] : [])];
+      for (const field of fields) {
+        if (item[field] === undefined && known[field] !== undefined) carried[field] = known[field];
+      }
+      if (Object.keys(carried).length) item = { ...item, ...carried };
+    }
+    articleMetadataCache.delete(itemId);
+    articleMetadataCache.set(itemId, createArticleMetadata(item));
+    // The body is not cached (or no longer current): every view must load it
+    // again when the row is shown, and an open article stops showing the old one.
+    for (const state of viewStates.values()) state.contentLoadedIds?.delete(itemId);
+    loadedItemsById[itemId] = articleCache.get(itemId) || articleMetadataCache.get(itemId);
+    trimArticleMetadataCache();
     return itemId;
   }
 
@@ -5045,7 +5079,10 @@ export function renderBrowserAppRuntimeScript(): string {
       if (itemId) itemRefs.push({ id: itemId, contentVersion: item.contentVersion });
     }
     markContentLoaded(itemRefs.map((itemRef) => itemRef.id));
-    return { itemRefs, continuation: payload.continuation ? String(payload.continuation) : '' };
+    const continuation = payload.continuation ? String(payload.continuation) : '';
+    // The server ends a page early once its bodies reach its budget, and says so.
+    const cutShort = Boolean(continuation) && payload.bodyBudgetReached === true;
+    return { itemRefs, continuation, cutShort };
   }
 
   function buildBrowserArticlesUrl(view, continuation, options) {
@@ -5148,9 +5185,15 @@ export function renderBrowserAppRuntimeScript(): string {
 
   async function loadRecommendations(view, query, generation, token, stateVersion, rootRequestId) {
     if(isOfflineReading())throw new Error('For You requires an online connection.');
-    const entries = new Map(); const seen = new Set(); let continuation = '';
+    // Without a text search or a length filter (both read bodies), ask for the
+    // ranked pool without bodies: one request instead of a page per 50 stories,
+    // and bodies load only for rows shown, reusing cached copies at the
+    // server's version. A server without the mode answers with a body page.
+    const asksForMetadata = !query.q && (query.length || 'any') === 'any';
+    const entries = new Map(); const seen = new Set(); let continuation = ''; let bodiless = false;
     do {
       const params = new URLSearchParams({view:'for-you',limit:'100'});
+      if (asksForMetadata && !continuation) params.set('content', 'none');
       if (continuation) params.set('continuation', continuation);
       const payload = await authenticatedJson('/api/v1/recommendations?' + params);
       if (!requestBelongsToCurrentSession(generation, token)) return { itemRefs: [] };
@@ -5161,7 +5204,8 @@ export function renderBrowserAppRuntimeScript(): string {
         entries.set(id, {...entry,readerId:id});
       }
       if (activeViewId === view.id && (!rootRequestId || getViewState(view.id,false)?.rootRequestId===rootRequestId)) articlesStatus.textContent = 'Loading complete recommendations… ' + entries.size + ' found.';
-      continuation = payload.continuation || '';
+      bodiless = payload.content === 'none';
+      continuation = bodiless ? '' : payload.continuation || '';
       if (continuation && seen.has(continuation)) throw new Error('Repeated recommendation continuation');
       seen.add(continuation);
     } while (continuation);
@@ -5174,13 +5218,28 @@ export function renderBrowserAppRuntimeScript(): string {
       const categories = ['user/-/state/com.google/reading-list',...(subscription?.categories||[]).map(category=>category.id)];
       if (entry.isRead) categories.push('user/-/state/com.google/read');
       if (entry.isStarred) categories.push('user/-/state/com.google/starred');
-      const mergedId = mergeArticleIntoCache({id, nativeId:entry.id, title:entry.title, author:entry.author,
+      const fields = {id, nativeId:entry.id, title:entry.title, author:entry.author,
         published: Math.floor(Date.parse(entry.receivedAt)/1000), categories,
         origin:{title:entry.source,streamId:subscription?.id},
         alternate:entry.originalURL ? [{href:entry.originalURL}] : [],
-        wordCount: entry.wordCount, mediaKind: entry.mediaKind, durationSeconds: entry.durationSeconds,
-        summary:{content:entry.text || entry.html || ''},content:{content:entry.html || ''}}, generation, stateVersion);
-      if (mergedId) mergedIds.push(mergedId);
+        wordCount: entry.wordCount, mediaKind: entry.mediaKind, durationSeconds: entry.durationSeconds};
+      let mergedId;
+      if (!bodiless) {
+        mergedId = mergeArticleIntoCache({...fields, summary:{content:entry.text || entry.html || ''},content:{content:entry.html || ''}}, generation, stateVersion);
+        if (mergedId) mergedIds.push(mergedId);
+      } else {
+        const cached = articleCache.get(id);
+        if (cached && cached.contentVersion != null && String(cached.contentVersion) === String(entry.contentVersion)) {
+          // The body we hold is current: keep it, refresh the list fields.
+          mergedId = mergeArticleIntoCache({...cached, ...fields}, generation, stateVersion);
+          if (mergedId) mergedIds.push(mergedId);
+        } else {
+          // Missing or older body: it loads below or when the row is shown.
+          if (generation === accountGeneration) articleCache.delete(id);
+          mergedId = mergeArticleMetadataIntoCache({...fields, contentVersion: entry.contentVersion}, generation, stateVersion);
+        }
+      }
+      if (!mergedId) continue;
       const item = articleCache.get(mergedId) || articleMetadataCache.get(mergedId);
       recommendationDetails.set(id,{score:entry.score,explanation:entry.explanation,matchedTopics:entry.matchedTopics,published:item.published,rank:rank++});
       if ((query.filter === 'unread' && getArticleState(item,'read')) ||
@@ -5188,12 +5247,26 @@ export function renderBrowserAppRuntimeScript(): string {
       if (!client.matchesArticleTimeBox(item, query.kind || 'all', query.length || 'any')) continue;
       const text = [entry.title,entry.author,entry.source,entry.text,client.sanitizeArticleHtml(entry.html || '').replace(/<[^>]*>/g,' ')].join(' ').toLocaleLowerCase();
       if (query.q && !text.includes(query.q.toLocaleLowerCase())) continue;
-      selected.push({id,published:item.published,score:Number(entry.score)||0});
+      selected.push({id,published:item.published,score:Number(entry.score)||0,contentVersion:bodiless ? entry.contentVersion : undefined});
     }
     if (query.sort === 'score') selected.sort((a,b)=>b.score-a.score || b.published-a.published || Number(b.id)-Number(a.id));
     else if (['newest','oldest'].includes(query.sort)) selected.sort((a,b)=>(query.sort==='oldest'?-1:1)*(b.published-a.published || Number(b.id)-Number(a.id)));
     markContentLoaded(mergedIds); trimArticleCache(); trimArticleMetadataCache();
-    return {itemRefs:selected.map(item=>({id:item.id})),continuation:''};
+    if (bodiless) {
+      // Rows open with their previews and pictures, as when every page carried
+      // bodies. The list waits only for the first chunk (the top of the list);
+      // the rest of the first window (at most 200, not the whole pool) loads
+      // behind it, and each chunk fills its rows in as it arrives. Later
+      // windows load as they are shown.
+      const missingIds = selected.slice(0, ARTICLE_WINDOW_SIZE).map((item) => item.id).filter((id) => !articleCache.has(id));
+      if (missingIds.length > 0) await ensureArticleContent(missingIds.slice(0, client.CONTENT_CHUNK_SIZE), { generation, token });
+      if (!requestBelongsToCurrentSession(generation, token)) return { itemRefs: [] };
+      const laterIds = missingIds.slice(client.CONTENT_CHUNK_SIZE);
+      // A failed chunk is not lost: its rows stay unloaded, and the row loader
+      // asks for them again when they are shown.
+      if (laterIds.length > 0) void ensureArticleContent(laterIds, { generation, token }).catch(() => {});
+    }
+    return {itemRefs:selected.map(item=>item.contentVersion === undefined ? {id:item.id} : {id:item.id,contentVersion:item.contentVersion}),continuation:''};
   }
 
   function getPersonalizationService() {
@@ -5634,6 +5707,11 @@ export function renderBrowserAppRuntimeScript(): string {
         const preferredItemId = isTimeWindowView() ? null : selectedItemId;
         if (itemIds.length > 0 && (shouldAutoLoadWindow() || createPendingContentPlan(preferredItemId).length > 0)) {
           await loadContentChunk(preferredItemId, requestId);
+        } else if (result.payload.cutShort && nextItemIdsContinuation) {
+          // A page of long stories holds only a few; fetch the rest of a first
+          // page's ids now rather than leaving them behind "Load more".
+          saveActiveViewState();
+          await loadNextItemIdsPage(requestId);
         } else {
           saveActiveViewState();
         }

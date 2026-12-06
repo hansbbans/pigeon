@@ -21,7 +21,8 @@
     "vendor:geist-serif": "node scripts/vendor-font.mjs geist-serif",
     "vendor:allo": "node scripts/vendor-font.mjs allo",
     "visual:check": "node scripts/visual-check.mjs",
-    "reading-log:report": "node scripts/reading-log-report.mjs"
+    "reading-log:report": "node scripts/reading-log-report.mjs",
+    "perf:bench": "tsx test/bench/server-perf.ts"
   },
   "devDependencies": {
     "@cloudflare/workers-types": "^5.20260815.1",
@@ -34,11 +35,12 @@
     "wrangler": "^4.115.0"
   },
   "dependencies": {
-    "fast-xml-parser": "^5.10.1",
+    "fast-xml-parser": "^5.12.1",
     "postal-mime": "^2.7.3"
   },
   "overrides": {
     "sharp": "0.35.5",
-    "undici": "7.30.1"
+    "undici": "7.30.1",
+    "ws": "8.23.1"
   }
 }

@@ -4,11 +4,20 @@ All notable changes to Pigeon are documented in this file.
 
 ## Unreleased
 
+### Changed
+
+- iOS: cleaning up an article's HTML, which happens on every save, sync page and story open, is about 20 times faster in the shipped app, with exactly the same result.
+
+## [0.1.18.0] - 2026-12-03
+
 ### Added
 
 - Web: a "Keep me signed in" choice on the sign-in screen, on by default. The browser stays signed in across restarts for 30 days from the last visit, through an HttpOnly cookie that page scripts cannot read. Signing out or "Clear saved session" forgets it.
 - Browser extension: a card in the top-right corner of the page says how each save went (Saving to Pigeon…, then Saved, Link saved, Not sent yet, Sign in, or Couldn't save with the reason), so a save is confirmed even where the toolbar icon is hidden, as in Ardia.
 - iOS: drag a feed onto a folder in the library (Reeder) or All Feeds (Cards) to move it there, or onto Feeds to take it out of its folders.
+- Type (All, Text, Video) and Length (Any length, Under 5 min, 5–15 min, 15+ min) filters in every view, not just Read It Later, on iOS (the list toolbar) and the web (the Options menu). On iOS they last until the app is closed.
+- Web: a sidebar filter that hides feeds and folders with nothing unread. The choice is remembered across views and visits, and also applies to the folder tiles on the Cards Home page.
+- iOS: swipe right on a Read It Later row to archive it, or in the Archive filter to unarchive it, with Undo.
 
 ### Changed
 
@@ -22,6 +31,11 @@ All notable changes to Pigeon are documented in this file.
 
 - Web: with Mark read set to When opened, a story you move past with j, k or a click is marked read even when you move on before its mark was sent. Previously quick j presses left the stories in between unread.
 - Web: on a phone, the story a list picks on arrival is no longer marked read while only the list is showing; it counts once its reader is shown.
+- iOS: an iPad in portrait, such as an iPad mini, shows one column at a time (the list, then the story across the window) instead of squeezing the story into a sliver beside the library and list. The sidebar button brings the list and library back over it.
+
+### Security
+
+- Updated `fast-xml-parser` to 5.12.1 (the feed parser; two quadratic-time parsing advisories) and pinned `ws` to 8.23.1 for the local Wrangler tooling (a memory-exhaustion advisory).
 
 ## [0.1.17.0] - 2026-11-24
 

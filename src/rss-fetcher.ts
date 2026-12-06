@@ -17,7 +17,7 @@ import {
 	type RefreshOutcome,
 } from './refresh-policy';
 import { parseFeed, rssItemIdentitySource, type FeedFormat, type ParsedFeed, type ParsedItem } from './rss-parser';
-import { resolveRssItemUrl, rewriteRssContentLinks } from './rss-links';
+import { resolveRssItemUrl, rewriteRssContentLinks, stripFeedBlitzRebuiltLists } from './rss-links';
 import { assertBoundedIdentifier, boundedStoredUrl, MAX_TEXT_METADATA_BYTES, truncateUtf8 } from './content-size';
 import { htmlToBoundedText, MAX_RSS_TEXT_CONTENT_SIZE } from './preview-text';
 import { sha256Hex } from './shared';
@@ -227,7 +227,7 @@ export async function buildRssItemStatements(
 		});
 		const contentBaseUrl = originalUrl || parsed.link || parsed.sourceUrl;
 		let content = rewriteRssContentLinks(
-			appendFeedAttachments(item.content, item.attachments),
+			appendFeedAttachments(stripFeedBlitzRebuiltLists(item.content), item.attachments),
 			contentBaseUrl,
 		);
 		const textContent = htmlToBoundedText(content);

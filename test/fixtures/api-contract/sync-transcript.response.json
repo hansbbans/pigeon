@@ -23,6 +23,7 @@
 				"isStarred": true,
 				"isBodyPruned": false,
 				"isPaywalled": false,
+				"contentVersion": "1",
 				"wordCount": 40,
 				"mediaKind": "video",
 				"durationSeconds": 1100,

@@ -224,7 +224,7 @@ test('GReader starred, unread, and read streams use bounded date indexes', () =>
 		  LIMIT ?`;
 	for (const [predicate, indexName] of [
 		['i.is_starred = 1', 'idx_items_starred_date'],
-		['i.is_read = 0', 'idx_items_unread_date'],
+		['i.is_read = 0', 'idx_items_unread_stream'],
 		['i.is_read = 1', 'idx_items_read_date'],
 	] as const) {
 		const plan = database.prepare(`EXPLAIN QUERY PLAN ${streamSql(predicate)}`).all(50) as Array<{ detail: string }>;
