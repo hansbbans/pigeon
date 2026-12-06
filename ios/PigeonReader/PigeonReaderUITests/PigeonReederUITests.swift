@@ -201,11 +201,13 @@ final class PigeonReederUITests: XCTestCase {
 	}
 
 	/// Long-press to lift the row, then move slowly and hold over the target
-	/// so the drop registers.
+	/// so the drop registers. 0.6 s lifts the row before its context menu
+	/// opens; a 1 s press could open the menu on a loaded Mac and drag across
+	/// it instead (see PigeonHomeTilesUITests.liftDuration).
 	private func drag(_ source: XCUIElement, onto target: XCUIElement) {
 		XCTAssertTrue(source.isHittable, "\(source) can be dragged")
 		XCTAssertTrue(target.isHittable, "\(target) can take a drop")
-		source.press(forDuration: 1.0, thenDragTo: target, withVelocity: .slow, thenHoldForDuration: 0.6)
+		source.press(forDuration: 0.6, thenDragTo: target, withVelocity: .slow, thenHoldForDuration: 0.6)
 	}
 
 	/// The first look switch on screen that a tap would reach.

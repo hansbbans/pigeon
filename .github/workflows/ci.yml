@@ -120,10 +120,11 @@ jobs:
   # gate. It takes the shared iOS runner lock so its xcodebuild never loads the
   # Mac under another job's UI tests. ci_scope.py runs it only when
   # extension/safari/, extension/scripts/build-safari.sh or CI itself changes,
-  # and on full runs.
+  # and on full runs. Like the native job, it never runs a fork's code on the
+  # self-hosted Mac; the required gate then fails instead of passing.
   safari:
     needs: scope
-    if: needs.scope.outputs.safari == 'true'
+    if: needs.scope.outputs.safari == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
     name: Safari container app build
     runs-on:
       - self-hosted
@@ -145,13 +146,17 @@ jobs:
           command -v npm
           command -v xcodegen
           command -v xcodebuild
+          # The worker job builds the extension on Node 22; this build matches it.
+          node -e 'const v = process.versions.node; if (!v.startsWith("22.")) { console.error("Node " + v + " is on PATH; this build expects Node 22"); process.exit(1); }'
           node --version
-      - name: Acquire the shared iOS runner lock
-        timeout-minutes: 65
-        run: bash .github/scripts/ios-runner-lock.sh acquire
       - name: Install browser extension dependencies
         working-directory: extension
         run: npm ci
+      - name: Kill xcodebuild orphans from earlier runs
+        run: bash .github/scripts/kill-orphaned-xcodebuild.sh
+      - name: Acquire the shared iOS runner lock
+        timeout-minutes: 65
+        run: bash .github/scripts/ios-runner-lock.sh acquire
       - name: Build the web extension and the ad-hoc signed container app
         working-directory: extension
         run: |
@@ -164,6 +169,12 @@ jobs:
           name: safari-xcodebuild-log
           path: extension/safari/build/xcodebuild.log
           if-no-files-found: ignore
+      - name: Kill build processes this job left behind
+        if: always()
+        shell: bash
+        env:
+          ORPHAN_INCLUDE_CURRENT_RUN: "1"
+        run: bash .github/scripts/kill-orphaned-xcodebuild.sh
       - name: Release the shared iOS runner lock
         if: always()
         shell: bash
