@@ -4,9 +4,23 @@ All notable changes to Pigeon are documented in this file.
 
 ## Unreleased
 
+## [0.1.19.0] - 2026-12-07
+
 ### Changed
 
 - iOS: cleaning up an article's HTML, which happens on every save, sync page and story open, is about 20 times faster in the shipped app, with exactly the same result.
+- iOS: For You fetches its ranked list in one request without article bodies, then downloads only the bodies it doesn't already hold, including the copies the offline library synced. Refreshing a pool of about 1,000 stories took 21 requests and about 47 MB; it now takes one request of under 1 MB plus any missing bodies.
+- Web: For You loads the same way, and shows its list once the top 20 bodies arrive instead of waiting for the first 200.
+- Server: faster starred and unread lists, newsletter rendering and For You topic matching. Google Reader `stream/contents` pages now stop at the same body budget as sync, so a large page can't run past the Worker's CPU limit; the continuation picks up where the page stopped.
+
+### Fixed
+
+- Marginal Revolution and other FeedBlitz feeds: the comment digest and related-story lists FeedBlitz appends to each post are dropped, so a new comment no longer rewrites the article and makes every client download it again.
+- iOS: cleaning up an article a second time (the reader and the offline library both do) no longer drops an image, a link or the text after it when an attribute starts or ends with a joining mark such as a combining accent or a zero-width joiner.
+
+### Security
+
+- iOS: the HTML sanitizer reads markup one Unicode scalar at a time, as WebKit does, so a joining mark placed before `<` or after a quote can no longer slip a tag or an event handler past it.
 
 ## [0.1.18.0] - 2026-12-03
 
