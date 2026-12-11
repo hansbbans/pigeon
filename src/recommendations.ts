@@ -518,10 +518,13 @@ export async function loadTopicLearningEvents(env: Env, now: string): Promise<To
 			 ORDER BY received_at DESC, id
 			 LIMIT ${MAX_TOPIC_SAVE_ROWS}
 		), meaningful_reads AS (
-			SELECT item_id, MAX(occurred_at) AS occurred_at, SUM(duration_seconds) AS seconds
-			  FROM engagement_events
-			 WHERE event_type = 'active_reading' AND occurred_at >= '${windowStart}'
-			 GROUP BY item_id
+			SELECT r.item_id, MAX(r.occurred_at) AS occurred_at, SUM(r.duration_seconds) AS seconds
+			  FROM engagement_events r
+			 WHERE r.event_type = 'active_reading' AND r.occurred_at >= '${windowStart}'
+			   AND NOT EXISTS (SELECT 1 FROM engagement_events x WHERE x.item_id = r.item_id AND x.event_type = 'not_interested')
+			   AND NOT EXISTS (SELECT 1 FROM recent_topic_events e WHERE e.item_id = r.item_id)
+			   AND NOT EXISTS (SELECT 1 FROM recent_saves s WHERE s.id = r.item_id)
+			 GROUP BY r.item_id
 			HAVING SUM(duration_seconds) >= 15
 			 ORDER BY occurred_at DESC, item_id
 			 LIMIT ${MAX_TOPIC_READ_ROWS}
@@ -546,9 +549,7 @@ export async function loadTopicLearningEvents(env: Env, now: string): Promise<To
 			       ${TOPIC_TEXT_SOURCE_SQL('i')}, r.seconds,
 			       CASE WHEN i.media_kind = 'video' THEN i.duration_seconds ELSE i.word_count * 60.0 / 230 END
 			  FROM meaningful_reads r
-			  JOIN items i ON i.id = r.item_id
-			 WHERE NOT EXISTS (SELECT 1 FROM recent_topic_events e WHERE e.item_id = r.item_id)
-			   AND NOT EXISTS (SELECT 1 FROM recent_saves s WHERE s.id = r.item_id)`,
+			  JOIN items i ON i.id = r.item_id`,
 	).all<TopicLearningRow & { original_url: string | null }>();
 
 	return results.flatMap((row): TopicLearningEvent[] => {

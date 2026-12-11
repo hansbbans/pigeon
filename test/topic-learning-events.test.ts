@@ -198,3 +198,15 @@ test('reading rewards duration and substantial completion, with a ceiling below 
 		weak: 1, medium: 2, long: 3, idle: 3, text: 4, video: 4,
 	});
 });
+
+test('rejection still vetoes positive reading after it falls outside the explicit topic window', async () => {
+	const state = setup();
+	state.insertItem('rejected');
+	state.insertItem('newer');
+	state.insertEvent('rejected', 'active_reading', { duration: 60 });
+	state.insertEvent('rejected', 'not_interested');
+	for (let i = 0; i < 600; i++) state.insertEvent('newer', 'star');
+	const events = await loadTopicLearningEvents(state.env, NOW);
+	assert.deepEqual(byType(events, 'not_interested'), []);
+	assert.deepEqual(byType(events, 'active_reading'), []);
+});

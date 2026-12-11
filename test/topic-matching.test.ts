@@ -277,3 +277,8 @@ test('self exclusion preserves other articles contributing to saturated topics',
 	const score = scoreTopics({ title: 'Robots', itemId: 'a' }, [], buildTopicProfile(events, NOW));
 	assert.equal(score.learnedBoost, scoreTopics({ title: 'Robots' }, [], buildTopicProfile(events.slice(1), NOW)).learnedBoost);
 });
+
+test('bare domains do not leave subdomains, queries or fragments in learned interests', () => {
+	const features = extractTopicFeatures({ title: 'Robots', text: 'tech.substack.com?ref=abc x.y.example.org#fragment' });
+	assert.deepEqual([...features], ['robot']);
+});

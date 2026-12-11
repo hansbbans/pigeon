@@ -228,7 +228,7 @@ function articleText(article: TopicArticleText): string {
 function learningTokens(article: TopicArticleText): string[] {
 	const text = articleText(article)
 		.replace(EMAIL_TOKEN_PATTERN, ' ')
-		.replace(/\b(?:https?:\/\/|www\.)\S+|\b[\w-]+\.(?:com|net|org|io|co|ai|dev|news)\b(?:\/\S*)?/giu, ' ')
+		.replace(/\b(?:https?:\/\/|www\.)\S+|(?<![\w.-])(?:[\w-]+\.)+(?:com|net|org|io|co|ai|dev|news)\b(?:[/?#]\S*)?/giu, ' ')
 		.replace(/\b(?:utm_\w+|fbclid|gclid)=\S+/giu, ' ')
 		.replace(/\b(?:(?:view|read) (?:this )?(?:post |email )?(?:on the web|in (?:your )?browser)|manage (?:your )?(?:email )?(?:preferences|subscription)|all rights reserved)\b/giu, ' ');
 	return canonicalTokens(text);
