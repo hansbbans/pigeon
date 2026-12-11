@@ -5,10 +5,10 @@ import { fallbackSavedTitle, notSavedFeedSql, SAVED_FEED_KEY } from './saved-ite
 import {
 	buildTopicProfile,
 	MAX_TOPIC_EXCERPT_CHARS,
-	scoreTopics,
+	scoreTopicPool,
 	type TopicLearningEvent,
 } from './topic-matching';
-import { loadMonitoredTopics } from './topic-preferences';
+import { loadMonitoredTopics, SAVE_RESET_META_KEY } from './topic-preferences';
 import { htmlToBoundedText, MAX_RSS_TEXT_CONTENT_SIZE } from './preview-text';
 import { batchJsonArrayByBytes, chunkValues, clampedLimit } from './shared';
 import type { Env } from './types';
@@ -58,8 +58,7 @@ const CANDIDATE_POOL_SIZE = 100;
 // Freshness alone tops out at 50. For You requires evidence of relevance.
 export const FOR_YOU_SCORE_THRESHOLD = 50;
 const PER_FEED_CANDIDATE_LIMIT = 25;
-const MAX_FEED_SLICES = 40;
-const MAX_D1_COMPOUND_SELECT_TERMS = 5;
+const MAX_RECOMMENDATION_CANDIDATES = 1_100;
 const MAX_SIGNAL_HISTORY_ROWS = 2_000;
 const MAX_TOPIC_HISTORY_ROWS = 600;
 // Topic matching only consumes the first MAX_TOPIC_EXCERPT_CHARS of text. Keep
@@ -72,12 +71,13 @@ const TOPIC_LEARNING_EVENT_TYPES = ['more_like_this', 'star', 'not_interested', 
 // stars and "more like this" out of the topic history.
 const MAX_TOPIC_SKIP_ROWS = 200;
 const MAX_TOPIC_SAVE_ROWS = 30;
+const MAX_TOPIC_READ_ROWS = 200;
 // A save's headline carries most of its topic weight; a short excerpt of its
 // body is enough and keeps the profile inside the Free plan's CPU budget.
 const MAX_TOPIC_SAVE_TEXT_CHARS = 400;
 // Skips decay with a 45-day time constant, so older ones barely count; the
 // window keeps the skip query's cost flat as reads pile up.
-const SKIP_WINDOW_MS = 180 * 86_400_000;
+const LEARNING_WINDOW_MS = 180 * 86_400_000;
 // Any of these on an article means it was not passed over on its headline.
 const NOT_A_SKIP_EVENT_TYPES = ['explicit_open', 'star', 'outbound_link', 'more_like_this', 'not_interested', 'unread'] as const;
 const SKIP_MAX_READING_SECONDS = 10;
@@ -114,8 +114,6 @@ function parseView(raw: string | null): RecommendationView {
 function parseLimit(raw: string | null, defaultLimit = 30): number {
 	return clampedLimit(raw, defaultLimit, 50);
 }
-
-const MAX_RECOMMENDATION_CANDIDATES = CANDIDATE_POOL_SIZE + PER_FEED_CANDIDATE_LIMIT * MAX_FEED_SLICES;
 
 interface RecommendationSnapshotEntry {
 	id: string;
@@ -356,7 +354,7 @@ const PER_ITEM_EVENT_CAPS: Record<ScoringEventType, number> = {
 
 function evidenceForRow(eventType: ScoringEventType, count: number, durationSeconds: number, maxScrollDepth: number): number {
 	if (eventType === 'bulk_mark_all_read') return 0;
-	if (eventType === 'active_reading') return durationSeconds >= 10 ? 1 : 0;
+	if (eventType === 'active_reading') return durationSeconds >= 15 ? 1 : 0;
 	if (eventType === 'scroll_depth') return maxScrollDepth >= 0.25 ? 1 : 0;
 	return Math.min(Math.max(count, 0), PER_ITEM_EVENT_CAPS[eventType]);
 }
@@ -366,8 +364,8 @@ function addSignal(
 	key: string,
 	row: SignalRow,
 	eventType: ScoringEventType,
-	maxCount = PER_ITEM_EVENT_CAPS[eventType],
 ): void {
+	const maxCount = PER_ITEM_EVENT_CAPS[eventType];
 	const signals = map.get(key) ?? {};
 	const count = Math.min(Math.max(Number(row.count) || 0, 0), maxCount);
 	signals[eventType] = Math.min((signals[eventType] ?? 0) + count, maxCount);
@@ -386,14 +384,13 @@ function addSignal(
 	map.set(key, signals);
 }
 
-async function loadSignalsForFeeds(
+async function loadItemSignals(
 	env: Env,
 	feedKeys: string[],
-): Promise<{ feedSignals: Map<string, SignalSummary>; itemSignals: Map<string, SignalSummary> }> {
-	const feedSignals = new Map<string, SignalSummary>();
+): Promise<Map<string, SignalSummary>> {
 	const itemSignals = new Map<string, SignalSummary>();
 	if (feedKeys.length === 0) {
-		return { feedSignals, itemSignals };
+		return itemSignals;
 	}
 
 	const uniqueFeedKeys = [...new Set(feedKeys)];
@@ -424,18 +421,17 @@ async function loadSignalsForFeeds(
 		if (!isScoringEventType(row.event_type) || row.event_type === 'bulk_mark_all_read') {
 			continue;
 		}
-		if (row.feed_key) {
-			addSignal(feedSignals, row.feed_key, row, row.event_type, 3);
-		}
 		if (row.item_id) {
 			addSignal(itemSignals, row.item_id, row, row.event_type);
 		}
 	}
 
-	return { feedSignals, itemSignals };
+	return itemSignals;
 }
 
 interface TopicLearningRow {
+	reading_seconds: number | null;
+	expected_seconds: number | null;
 	item_id: string | null;
 	event_type: string;
 	occurred_at: string;
@@ -469,8 +465,8 @@ function isFallbackSavedTitle(title: string | null, url: string | null): boolean
 }
 
 /**
- * Item-level events the topic profile learns from: deliberate feedback, skips
- * and saves.
+ * Item-level events the topic profile learns from: deliberate feedback, skips,
+ * saves and meaningful reads.
  *
  * A skip is a read the web reader made by itself for a story the reader moved
  * to (tagged READER_OPENED_READ_METADATA), in the last 180 days, outside Read
@@ -485,10 +481,10 @@ function isFallbackSavedTitle(title: string | null, url: string | null): boolean
  */
 export async function loadTopicLearningEvents(env: Env, now: string): Promise<TopicLearningEvent[]> {
 	// An ISO timestamp the Worker made itself, so it is safe to inline.
-	const skipWindowStart = new Date(Date.parse(now) - SKIP_WINDOW_MS).toISOString();
+	const windowStart = new Date(Date.parse(now) - LEARNING_WINDOW_MS).toISOString();
 	const eventTypes = TOPIC_LEARNING_EVENT_TYPES.map((eventType) => `'${eventType}'`).join(', ');
 	const notSkipTypes = NOT_A_SKIP_EVENT_TYPES.map((eventType) => `'${eventType}'`).join(', ');
-	// One statement for all three sources: For You runs close to D1's
+	// One statement for all sources: For You runs close to D1's
 	// per-request query budget. Every value here is a constant, so nothing is bound.
 	const { results } = await env.DB.prepare(
 		`WITH recent_topic_events AS (
@@ -501,7 +497,7 @@ export async function loadTopicLearningEvents(env: Env, now: string): Promise<To
 			SELECT r.item_id, MAX(r.occurred_at) AS occurred_at
 			  FROM engagement_events r
 			  JOIN items si ON si.id = r.item_id
-			 WHERE r.occurred_at >= '${skipWindowStart}'
+			 WHERE r.occurred_at >= '${windowStart}'
 			   AND r.event_type = 'read'
 			   AND r.metadata_json = '${READER_OPENED_READ_METADATA}'
 			   AND si.feed_key <> '${SAVED_FEED_KEY}'
@@ -518,23 +514,41 @@ export async function loadTopicLearningEvents(env: Env, now: string): Promise<To
 			SELECT id, received_at
 			  FROM items
 			 WHERE feed_key = '${SAVED_FEED_KEY}' AND extraction_state = 'done'
+			   AND julianday(received_at) > COALESCE((SELECT julianday(value) FROM _meta WHERE key = '${SAVE_RESET_META_KEY}'), 0)
 			 ORDER BY received_at DESC, id
 			 LIMIT ${MAX_TOPIC_SAVE_ROWS}
+		), meaningful_reads AS (
+			SELECT item_id, MAX(occurred_at) AS occurred_at, SUM(duration_seconds) AS seconds
+			  FROM engagement_events
+			 WHERE event_type = 'active_reading' AND occurred_at >= '${windowStart}'
+			 GROUP BY item_id
+			HAVING SUM(duration_seconds) >= 15
+			 ORDER BY occurred_at DESC, item_id
+			 LIMIT ${MAX_TOPIC_READ_ROWS}
 		)
 			SELECT e.item_id, e.event_type, e.occurred_at, i.subject AS title,
 			       CASE WHEN i.feed_key = '${SAVED_FEED_KEY}' THEN i.original_url END AS original_url,
-			       ${TOPIC_TEXT_SOURCE_SQL('i')}
+			       ${TOPIC_TEXT_SOURCE_SQL('i')}, NULL AS reading_seconds, NULL AS expected_seconds
 			  FROM recent_topic_events e
 			  LEFT JOIN items i ON i.id = e.item_id
 		UNION ALL
-			SELECT s.item_id, 'skip', s.occurred_at, i.subject, NULL, NULL, 0
+			SELECT s.item_id, 'skip', s.occurred_at, i.subject, NULL, NULL, 0, NULL, NULL
 			  FROM recent_skips s
 			  JOIN items i ON i.id = s.item_id
 		UNION ALL
 			SELECT v.id, 'save', v.received_at, i.subject, i.original_url,
-			       substr(i.text_content, 1, ${MAX_TOPIC_SAVE_TEXT_CHARS}), 0
+			       substr(i.text_content, 1, ${MAX_TOPIC_SAVE_TEXT_CHARS}), 0, NULL, NULL
 			  FROM recent_saves v
-			  JOIN items i ON i.id = v.id`,
+			  JOIN items i ON i.id = v.id
+		UNION ALL
+			SELECT r.item_id, 'active_reading', r.occurred_at, i.subject,
+			       CASE WHEN i.feed_key = '${SAVED_FEED_KEY}' THEN i.original_url END,
+			       ${TOPIC_TEXT_SOURCE_SQL('i')}, r.seconds,
+			       CASE WHEN i.media_kind = 'video' THEN i.duration_seconds ELSE i.word_count * 60.0 / 230 END
+			  FROM meaningful_reads r
+			  JOIN items i ON i.id = r.item_id
+			 WHERE NOT EXISTS (SELECT 1 FROM recent_topic_events e WHERE e.item_id = r.item_id)
+			   AND NOT EXISTS (SELECT 1 FROM recent_saves s WHERE s.id = r.item_id)`,
 	).all<TopicLearningRow & { original_url: string | null }>();
 
 	return results.flatMap((row): TopicLearningEvent[] => {
@@ -546,7 +560,13 @@ export async function loadTopicLearningEvents(env: Env, now: string): Promise<To
 		const title = isFallbackSavedTitle(row.title, row.original_url) ? null : row.title;
 		const text = topicText(row);
 		if (row.event_type === 'save' && !title && !text) return [];
-		return [{ itemId: row.item_id, eventType: row.event_type, occurredAt: row.occurred_at, title, text }];
+		const event = { itemId: row.item_id, eventType: row.event_type, occurredAt: row.occurred_at, title, text };
+		if (row.event_type !== 'active_reading') return [event];
+		// A substantial fraction of a short piece counts too. Unknown lengths
+		// use elapsed time alone. No amount of dwell is worth a star (8).
+		const seconds = row.reading_seconds ?? 0;
+		const substantial = row.expected_seconds && row.expected_seconds > 0 && seconds >= row.expected_seconds * 0.7;
+		return [{ ...event, readingWeight: substantial ? 4 : seconds >= 60 ? 3 : seconds >= 30 ? 2 : 1 }];
 	});
 }
 
@@ -634,42 +654,31 @@ async function loadRecommendationCandidates(
 		.bind(poolLimit)
 		.all<RecommendationCandidate>();
 
-	// The fast global slice is enough for the common case. When it fills, add a
-	// small indexed slice per active feed so a quiet publisher older than the
-	// newest 100 items can still compete for a relevant topic.
 	if (view !== 'for-you' || initial.results.length < CANDIDATE_POOL_SIZE) return datedCandidates(initial.results);
-	const feedRows = await env.DB.prepare(
-		`SELECT feed_key
-		   FROM feeds
-		  WHERE is_active = 1 AND ${notSavedFeedSql()}
-		  ORDER BY COALESCE(last_item_at, first_seen_at, '') DESC, feed_key
-		  LIMIT ?`,
-	)
-		.bind(MAX_FEED_SLICES)
-		.all<{ feed_key: string }>();
-	if (feedRows.results.length === 0) return datedCandidates(initial.results);
-	// D1 allows at most five compound SELECT terms. Eight bounded statements
-	// retain all forty indexed publisher slices within the request query budget.
-	const feedCandidatePages = await Promise.all(
-		chunkValues(feedRows.results, MAX_D1_COMPOUND_SELECT_TERMS).map((feeds) =>
-			env.DB.prepare(feeds.map(() =>
-				`SELECT * FROM (
-					SELECT ${CANDIDATE_COLUMNS}
-					   FROM items i
-					   JOIN feeds f ON f.feed_key = i.feed_key
-					  WHERE f.is_active = 1 AND i.feed_key = ? ${where}
-					  ORDER BY i.received_at DESC, i.rowid DESC
-					  LIMIT ${PER_FEED_CANDIDATE_LIMIT}
-				)`,
-			).join(' UNION ALL '))
-				.bind(...feeds.map(({ feed_key }) => feed_key))
-				.all<RecommendationCandidate>(),
-		),
-	);
+
+	// A correlated, indexed top-25 lookup per feed. Expand only rowids so even
+	// long article IDs cannot overflow a JSON cell. Round-robin before LIMIT
+	// gives quiet feeds a first pick without one D1 statement per publisher.
+	const slices = await env.DB.prepare(
+		`SELECT ${CANDIDATE_COLUMNS}, slot.key AS feed_rank
+		   FROM feeds f
+		   CROSS JOIN json_each((
+		     SELECT json_group_array(candidate_row) FROM (
+		       SELECT i.rowid AS candidate_row FROM items i
+		        WHERE i.feed_key = f.feed_key ${candidateViewWhere(view)}
+		        ORDER BY i.received_at DESC, i.rowid DESC LIMIT ${PER_FEED_CANDIDATE_LIMIT}
+		     )
+		   )) slot
+		   CROSS JOIN items i ON i.rowid = slot.value
+		  WHERE f.is_active = 1 AND ${notSavedFeedSql('f.source_type')}
+		  ORDER BY slot.key, i.received_at DESC, i.rowid DESC
+		  LIMIT ${MAX_RECOMMENDATION_CANDIDATES}`,
+	).all<RecommendationCandidate & { feed_rank: number }>();
 	const unique = new Map<string, RecommendationCandidate>();
-	for (const candidate of initial.results) unique.set(candidate.id, candidate);
-	for (const candidate of feedCandidatePages.flatMap((page) => page.results)) unique.set(candidate.id, candidate);
-	return datedCandidates([...unique.values()]);
+	for (const item of slices.results) if (item.feed_rank === 0) unique.set(item.id, item);
+	for (const item of initial.results) unique.set(item.id, item);
+	for (const item of slices.results) unique.set(item.id, item);
+	return datedCandidates([...unique.values()].slice(0, MAX_RECOMMENDATION_CANDIDATES));
 }
 
 /**
@@ -802,33 +811,13 @@ async function continueRecommendations(env: Env, sessions: RecommendationSession
 	});
 }
 
-export async function handleRecommendations(request: Request, env: Env, sessions = sessionsForEnvironment(env)): Promise<Response> {
-	const url = new URL(request.url);
-	const view = parseView(url.searchParams.get('view'));
-	const limit = parseLimit(url.searchParams.get('limit'), view === 'for-you' ? 50 : 30);
-	// content=none: For You's whole qualifying pool in one response, with each
-	// story's contentVersion and no bodies. Clients that cache bodies then fetch
-	// only new or changed ones (stream/items/contents) instead of every page.
-	const bodiless = view === 'for-you' && url.searchParams.get('content') === 'none';
-	let cursor: ReturnType<typeof parseContinuation> = null;
-	try {
-		// content=none answers with the whole pool, so it has no pages to continue.
-		if (view === 'for-you' && !bodiless) cursor = parseContinuation(url.searchParams.get('continuation'));
-	} catch {
-		return Response.json({ error: 'Invalid recommendation continuation', code: 'invalid_recommendation_continuation' }, { status: 400 });
-	}
-	if (cursor === 'legacy') return expiredContinuation();
-	if (cursor) return continueRecommendations(env, sessions, cursor, limit);
-	const now = new Date().toISOString();
-	const candidates = await loadRecommendationCandidates(env, view, limit);
-
-	if (candidates.length === 0) {
-		return Response.json({ generatedAt: now, view, ...(bodiless ? { content: 'none' } : {}),
-			...(view === 'for-you' ? { continuation: null, totalCount: 0 } : {}), items: [] });
-	}
-
-	const [signalSummary, topicProfile, monitoredTopics] = await Promise.all([
-		loadSignalsForFeeds(env, candidates.map((candidate) => candidate.feed_key)),
+// Shared with the offline evaluator, which supplies only previously observed
+// candidates and reconstructs history as of each list session.
+export async function rankCandidates(
+	env: Env, candidates: RecommendationCandidate[], view: RecommendationView, limit: number, now: string,
+) {
+	const [itemSignals, topicProfile, monitoredTopics] = await Promise.all([
+		loadItemSignals(env, candidates.map((candidate) => candidate.feed_key)),
 		loadTopicProfile(env, now),
 		loadMonitoredTopics(env),
 	]);
@@ -839,16 +828,13 @@ export async function handleRecommendations(request: Request, env: Env, sessions
 			? candidates.map((candidate) => candidate.id)
 			: candidates.slice().sort(compareCandidateRecency).slice(0, limit).map((candidate) => candidate.id);
 	const excerptsById = await loadCandidateExcerpts(env, topicItemIds);
-	const { feedSignals, itemSignals } = signalSummary;
-	const ranked = candidates.map((candidate) => {
-		const candidateFeedSignals = feedSignals.get(candidate.feed_key) ?? {};
+	const topics = scoreTopicPool(candidates.map(candidate => ({
+		itemId: candidate.id, title: candidate.title, text: excerptsById.get(candidate.id) ?? null,
+	})), monitoredTopics, topicProfile);
+	const ranked = candidates.map((candidate, index) => {
 		const candidateItemSignals = itemSignals.get(candidate.id) ?? {};
-		const topic = scoreTopics(
-			{ title: candidate.title, text: excerptsById.get(candidate.id) ?? null },
-			monitoredTopics,
-			topicProfile,
-		);
-		const feedSampleCount = candidateFeedSignals.evidenceCount ?? 0;
+		const topic = topics[index];
+		const itemSampleCount = candidateItemSignals.evidenceCount ?? 0;
 		const hasTopicEvidence = topic.monitoredMatches.length > 0
 			|| topic.learnedMatches.length > 0
 			|| topic.learnedNegativeMatches.length > 0;
@@ -856,12 +842,11 @@ export async function handleRecommendations(request: Request, env: Env, sessions
 			receivedAt: candidate.received_at,
 			now,
 			isStarred: candidate.is_starred === 1,
-			feedSignals: candidateFeedSignals,
 			itemSignals: candidateItemSignals,
 			// Each item/event kind contributes at most one confidence sample. Reading
 			// heartbeats contribute duration, not repeated evidence.
-			sampleCount: feedSampleCount > 0
-				? feedSampleCount
+			sampleCount: itemSampleCount > 0
+				? itemSampleCount
 				: hasTopicEvidence
 					? Math.min(24, topic.evidenceCount + (topic.monitoredMatches.length > 0 ? 1 : 0))
 					: 0,
@@ -892,6 +877,35 @@ export async function handleRecommendations(request: Request, env: Env, sessions
 		}
 		return compareRankedRecency(left, right);
 	});
+	return ranked;
+}
+
+export async function handleRecommendations(request: Request, env: Env, sessions = sessionsForEnvironment(env)): Promise<Response> {
+	const url = new URL(request.url);
+	const view = parseView(url.searchParams.get('view'));
+	const limit = parseLimit(url.searchParams.get('limit'), view === 'for-you' ? 50 : 30);
+	// content=none: For You's whole qualifying pool in one response, with each
+	// story's contentVersion and no bodies. Clients that cache bodies then fetch
+	// only new or changed ones (stream/items/contents) instead of every page.
+	const bodiless = view === 'for-you' && url.searchParams.get('content') === 'none';
+	let cursor: ReturnType<typeof parseContinuation> = null;
+	try {
+		// content=none answers with the whole pool, so it has no pages to continue.
+		if (view === 'for-you' && !bodiless) cursor = parseContinuation(url.searchParams.get('continuation'));
+	} catch {
+		return Response.json({ error: 'Invalid recommendation continuation', code: 'invalid_recommendation_continuation' }, { status: 400 });
+	}
+	if (cursor === 'legacy') return expiredContinuation();
+	if (cursor) return continueRecommendations(env, sessions, cursor, limit);
+	const now = new Date().toISOString();
+	const candidates = await loadRecommendationCandidates(env, view, limit);
+
+	if (candidates.length === 0) {
+		return Response.json({ generatedAt: now, view, ...(bodiless ? { content: 'none' } : {}),
+			...(view === 'for-you' ? { continuation: null, totalCount: 0 } : {}), items: [] });
+	}
+
+	const ranked = await rankCandidates(env, candidates, view, limit, now);
 
 	// Qualify before paging; never fill a page with weak exploration picks.
 	if (view === 'for-you') {

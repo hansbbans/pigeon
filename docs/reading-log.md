@@ -102,3 +102,37 @@ newer than the ranking on screen.
 Nothing prunes it yet: at a few hundred impressions a day it grows by roughly
 2 MB a month against the 500 MB D1 cap. Add pruning before leaving it on for
 more than a year.
+
+## Comparing rankings
+
+Run `npm run ranking:compare -- --remote` for the last 30 days. Add
+`--days 7` to shorten the window or `--view for-you` to isolate one list.
+Omit `--remote` to use local D1. This reads impressions, events, article
+metadata and bounded excerpts. Only SELECT statements reach D1. Replay
+uses SQLite in memory and prints aggregate counts.
+
+Each list session compares the same distinct articles in three orders.
+`displayed` uses the logged positions, including any manual sorting.
+`recency` puts the newest first. `ranked` uses the current Worker scorer,
+with history strictly before the first impression in the session. It
+reconstructs stars from events and uses saves dated before the session.
+The latest reset limits how far back replay can go. It never imports
+today's monitored topics or current starred flags as past preferences.
+
+A meaningful read is 15 seconds of active reading accumulated after
+the impression and before the next impression of that story or one hour,
+whichever comes first. A positive explicit response is a star or More Like
+This in the same window. `firstPicks` counts meaningful reads at rank one.
+`readsAt10` and `starsAt10` count both kinds of success separately in the
+first ten positions. `starsBelow20` counts explicit positives outside the
+first twenty. These metrics compare order before applying the cutoff.
+`qualified` and `readsAboveCutoff` show how many candidates and meaningful
+reads clear the actual score threshold. `missing` counts unavailable
+articles or arrivals after the session began.
+
+This is a diagnostic on previously shown stories. It cannot recover unseen
+alternatives, exact past article revisions, extraction times, past sort
+preferences or the full candidate pool used for term frequencies. Replay
+loads up to 180 days of earlier history. It omits saved lists, rejected
+stories and rows without a session or position. A short list can put every
+story in the top ten. Use a prospective comparison before claiming a lift.

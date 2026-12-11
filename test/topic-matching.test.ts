@@ -5,6 +5,7 @@ import {
 	buildTopicProfile,
 	extractTopicFeatures,
 	scoreTopics,
+	scoreTopicPool,
 	matchMonitoredTopics,
 } from '../src/topic-matching';
 
@@ -253,4 +254,26 @@ test('skips never read as topics the reader marked down', () => {
 	const score = scoreTopics({ title: 'Crypto', text: null }, [], profile);
 	assert.ok(score.learnedBoost < 0);
 	assert.deepEqual(score.learnedNegativeMatches, []);
+});
+
+test('URLs, email, tracking, and newsletter wrappers cannot teach topics', () => {
+	const features = extractTopicFeatures({ title: 'Sourdough', text:
+		'View this post on the web https://example.com/path?utm_source=crypto www.example.org me@domain.com Manage your preferences Unsubscribe' });
+	assert.deepEqual([...features], ['sourdough']);
+});
+
+test('common words are discounted across a large pool without weakening explicit topics', () => {
+	const profile = buildTopicProfile([{ itemId: 'like', eventType: 'star', occurredAt: NOW, title: 'Robot', text: null }], NOW);
+	const pool = Array.from({ length: 100 }, () => ({ title: 'Robot' }));
+	const ordinary = scoreTopics(pool[0], ['Robot'], profile);
+	const common = scoreTopicPool(pool, ['Robot'], profile)[0];
+	assert.ok(common.learnedBoost < ordinary.learnedBoost / 2);
+	assert.equal(common.monitoredBoost, 40);
+	assert.equal(scoreTopicPool([...pool.slice(0, 1), ...pool.slice(1).map(() => ({ title: 'Horses' }))], [], profile)[0].learnedBoost, ordinary.learnedBoost);
+});
+
+test('self exclusion preserves other articles contributing to saturated topics', () => {
+	const events = ['a', 'b', 'c'].map(itemId => ({ itemId, eventType: 'star', title: 'Robots', text: null, occurredAt: NOW }));
+	const score = scoreTopics({ title: 'Robots', itemId: 'a' }, [], buildTopicProfile(events, NOW));
+	assert.equal(score.learnedBoost, scoreTopics({ title: 'Robots' }, [], buildTopicProfile(events.slice(1), NOW)).learnedBoost);
 });

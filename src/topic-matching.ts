@@ -36,7 +36,7 @@ const BOILERPLATE_WORDS = new Set([
 	'email', 'forward', 'issue', 'latest', 'link', 'newsletter', 'powered', 'read', 'reply', 'roundup', 'share',
 	'sponsor', 'sponsored', 'subscribe', 'unsubscribe', 'update', 'updates', 'view', 'weekly', 'welcome',
 	'article', 'body', 'content', 'detail', 'source', 'subject',
-	'item', 'number', 'story', 'topic',
+	'item', 'number', 'story', 'topic', 'saved', 'http', 'https', 'www', 'com', 'post',
 	'best', 'guide', 'look', 'make', 'makes', 'need', 'new', 'now', 'people', 'today', 'time', 'use', 'used', 'using', 'way', 'ways', 'year', 'years',
 ]);
 
@@ -82,6 +82,7 @@ for (const group of ALIAS_GROUPS) {
 ALIAS_TOKEN_FORMS.sort((left, right) => right.tokens.length - left.tokens.length);
 
 export interface TopicArticleText {
+	itemId?: string;
 	title: string | null | undefined;
 	text?: string | null;
 }
@@ -94,6 +95,7 @@ export interface TopicMatch {
 export interface TopicLearningEvent {
 	itemId: string;
 	eventType: string;
+	readingWeight?: number;
 	occurredAt: string;
 	title: string | null;
 	text: string | null;
@@ -110,6 +112,8 @@ export interface TopicProfileEntry {
 
 export interface TopicProfile {
 	entries: Map<string, TopicProfileEntry>;
+	// Raw contributions are subtracted before caps, including for saturated topics.
+	contributions?: Map<string, { skipOnly: boolean; features: Map<string, number> }>;
 	evidenceCount: number;
 }
 
@@ -220,14 +224,29 @@ function articleText(article: TopicArticleText): string {
 	return `${title} ${text}`.trim();
 }
 
+// Keep the monitored-topic vocabulary independent of the learned filter.
+function learningTokens(article: TopicArticleText): string[] {
+	const text = articleText(article)
+		.replace(EMAIL_TOKEN_PATTERN, ' ')
+		.replace(/\b(?:https?:\/\/|www\.)\S+|\b[\w-]+\.(?:com|net|org|io|co|ai|dev|news)\b(?:\/\S*)?/giu, ' ')
+		.replace(/\b(?:utm_\w+|fbclid|gclid)=\S+/giu, ' ')
+		.replace(/\b(?:(?:view|read) (?:this )?(?:post |email )?(?:on the web|in (?:your )?browser)|manage (?:your )?(?:email )?(?:preferences|subscription)|all rights reserved)\b/giu, ' ');
+	return canonicalTokens(text);
+}
+
 function isUsefulTopicToken(token: string): boolean {
 	return token.length >= 3 && !STOP_WORDS.has(token) && !BOILERPLATE_WORDS.has(token) || SHORT_TOPIC_WORDS.has(token);
 }
 
+// Dates, time estimates and generic words often survive wrapper removal.
+// Keep them inside specific phrases (e.g. 'day trading') but not on their own.
+const GENERIC_TERMS = new Set(['one', 'two', 'three', 'four', 'five', 'first', 'day', 'week', 'month', 'minute',
+	'hour', 'morning', 'evening', 'long', 'important', 'think', 'help', 'right', 'much', 'great', 'whether']);
+
 function addNgramFeatures(tokens: string[], features: Set<string>): void {
 	for (let index = 0; index < tokens.length; index += 1) {
 		const token = tokens[index];
-		features.add(token);
+		if (!GENERIC_TERMS.has(token) && !/^\d+$/.test(token)) features.add(token);
 		if (features.size >= MAX_TOPIC_FEATURES_PER_ARTICLE) return;
 		if (index + 1 >= tokens.length) continue;
 		const pair = `${token} ${tokens[index + 1]}`;
@@ -241,7 +260,7 @@ function addNgramFeatures(tokens: string[], features: Set<string>): void {
 
 /** Return all meaningful single-token and contiguous phrase features. */
 export function extractTopicFeatures(article: TopicArticleText): Set<string> {
-	return topicFeaturesFromTokens(canonicalTokens(articleText(article)));
+	return topicFeaturesFromTokens(learningTokens(article));
 }
 
 /** Return canonical tokens without stop-word filtering for user-entered matches. */
@@ -361,7 +380,7 @@ export function buildTopicProfile(events: TopicLearningEvent[], now: string): To
 		byItem.set(event.itemId, itemEvents);
 	}
 
-	const itemContributions: Array<{ features: Map<string, number>; weight: number; skipOnly: boolean }> = [];
+	const itemContributions: Array<{ itemId: string; features: Map<string, number>; weight: number; skipOnly: boolean }> = [];
 	for (const itemEvents of byItem.values()) {
 		const first = itemEvents.values().next().value as TopicLearningEvent | undefined;
 		if (!first) continue;
@@ -376,11 +395,12 @@ export function buildTopicProfile(events: TopicLearningEvent[], now: string): To
 		if (features.size === 0) continue;
 		let itemWeight = 0;
 		for (const event of itemEvents.values()) {
-			itemWeight += eventWeight(event.eventType) * ageDecay(event.occurredAt, now);
+			const weight = event.readingWeight ?? eventWeight(event.eventType);
+			itemWeight += weight * ageDecay(event.occurredAt, now);
 		}
 		itemWeight = clamp(itemWeight, -12, 12);
 		if (itemWeight === 0) continue;
-		itemContributions.push({ features, weight: itemWeight, skipOnly });
+		itemContributions.push({ itemId: first.itemId, features, weight: itemWeight, skipOnly });
 	}
 
 	const deliberate = new Map<string, number>();
@@ -393,7 +413,8 @@ export function buildTopicProfile(events: TopicLearningEvent[], now: string): To
 		for (const [feature, featureWeight] of contribution.features) {
 			const isPhrase = feature.includes(' ');
 			const perFeatureWeight = contribution.weight * featureWeight * (isPhrase ? 1.25 : 1) / normalization;
-			totals.set(feature, clamp((totals.get(feature) ?? 0) + perFeatureWeight, -18, 18));
+			contribution.features.set(feature, perFeatureWeight);
+			totals.set(feature, (totals.get(feature) ?? 0) + perFeatureWeight);
 			if (!labels.has(feature)) labels.set(feature, topicLabel(feature));
 		}
 	}
@@ -401,7 +422,7 @@ export function buildTopicProfile(events: TopicLearningEvent[], now: string): To
 	const entries = new Map<string, TopicProfileEntry>();
 	for (const [feature, label] of labels) {
 		const weight = deliberate.get(feature) ?? 0;
-		const skipWeight = clamp(skipped.get(feature) ?? 0, -MAX_SKIP_FEATURE_PENALTY, 0);
+		const skipWeight = skipped.get(feature) ?? 0;
 		if (weight !== 0 || skipWeight !== 0) entries.set(feature, { key: feature, label, weight, skipWeight });
 	}
 
@@ -414,58 +435,71 @@ export function buildTopicProfile(events: TopicLearningEvent[], now: string): To
 		...strongest(MAX_TOPIC_PROFILE_ENTRIES, (entry) => entry.weight, (entry) => entry.weight !== 0),
 		...strongest(MAX_SKIP_PROFILE_ENTRIES, (entry) => entry.skipWeight, (entry) => entry.weight === 0),
 	]);
+	const contributions: TopicProfile['contributions'] = new Map();
+	for (const { itemId, features, skipOnly } of itemContributions) {
+		for (const key of features.keys()) if (!boundedEntries.has(key)) features.delete(key);
+		if (features.size) contributions.set(itemId, { features, skipOnly });
+	}
 	return {
 		entries: boundedEntries,
+		contributions,
 		// Skips say what to show less of, not what the reader likes.
 		evidenceCount: Math.min(itemContributions.filter((contribution) => !contribution.skipOnly).length, 24),
 	};
 }
 
-export function scoreTopics(
-	article: TopicArticleText,
-	monitoredTopics: string[],
-	profile: TopicProfile,
-): TopicScore {
-	if (monitoredTopics.length === 0 && profile.entries.size === 0) {
-		return {
-			monitoredMatches: [],
-			learnedMatches: [],
-			learnedNegativeMatches: [],
-			monitoredBoost: 0,
-			learnedBoost: 0,
-			evidenceCount: profile.evidenceCount,
-		};
-	}
-	const tokens = canonicalTokens(articleText(article));
-	const monitoredMatches = monitoredTopics.length > 0
-		? matchMonitoredTopicsFromTokens(tokens, monitoredTopics)
-		: [];
-	const features = profile.entries.size > 0 ? topicFeaturesFromTokens(tokens) : new Set<string>();
-	const learnedMatches: string[] = [];
-	const learnedNegativeMatches: string[] = [];
-	let deliberateBoost = 0;
-	let skipPenalty = 0;
-	for (const feature of features) {
-		const entry = profile.entries.get(feature);
-		if (!entry) continue;
-		// Only deliberate feedback is described back: skips were never a judgement.
-		if (entry.weight >= 0.5) {
-			learnedMatches.push(entry.label);
-		} else if (entry.weight <= -0.5) {
-			learnedNegativeMatches.push(entry.label);
-		}
-		deliberateBoost += entry.weight;
-		skipPenalty += entry.skipWeight;
-	}
-	const shield = clamp(deliberateBoost / SKIP_SHIELD_WEIGHT, 0, 1);
-	const learnedBoost = deliberateBoost + Math.max(skipPenalty, -MAX_SKIP_HEADLINE_PENALTY) * (1 - shield);
+function strongestLabels(matches: TopicProfileEntry[]): string[] {
+	return [...new Set(matches.sort((a, b) => Math.abs(b.weight) - Math.abs(a.weight)).map(entry => entry.label))].slice(0, 4);
+}
 
-	return {
-		monitoredMatches: monitoredMatches.map((match) => match.label),
-		learnedMatches: [...new Set(learnedMatches)].slice(0, 4),
-		learnedNegativeMatches: [...new Set(learnedNegativeMatches)].slice(0, 4),
-		monitoredBoost: monitoredMatches.length > 0 ? Math.min(45, 40 + (monitoredMatches.length - 1) * 5) : 0,
-		learnedBoost: clamp(learnedBoost, -32, 40),
-		evidenceCount: profile.evidenceCount,
-	};
+export function scoreTopics(article: TopicArticleText, monitoredTopics: string[], profile: TopicProfile): TopicScore {
+	return scoreTopicPool([article], monitoredTopics, profile)[0];
+}
+
+/** Count document frequency only for features that can actually affect this ranking. */
+export function scoreTopicPool(articles: TopicArticleText[], monitoredTopics: string[], profile: TopicProfile): TopicScore[] {
+	const counts = new Map<string, number>();
+	const matches = articles.map(article => {
+		if (!profile.entries.size) return [];
+		const keys = [...extractTopicFeatures(article)].filter(key => profile.entries.has(key));
+		for (const key of keys) counts.set(key, (counts.get(key) ?? 0) + 1);
+		return keys;
+	});
+	return articles.map((article, index) => {
+		const monitoredMatches = matchMonitoredTopics(article, monitoredTopics);
+		const own = article.itemId ? profile.contributions?.get(article.itemId) : undefined;
+		const learnedMatches: TopicProfileEntry[] = [];
+		const learnedNegativeMatches: TopicProfileEntry[] = [];
+		let deliberateBoost = 0;
+		let skipPenalty = 0;
+		for (const feature of matches[index]) {
+			const entry = profile.entries.get(feature);
+			if (!entry) continue;
+			const contribution = own?.features.get(feature) ?? 0;
+			// Small pools give unreliable frequencies. Above 10% prevalence taper
+			// to one tenth strength for a term shared by the entire pool.
+			const discount = articles.length < 100 ? 1 : Math.min(1, articles.length / (10 * counts.get(feature)!));
+			const weight = clamp(entry.weight - (own?.skipOnly ? 0 : contribution), -18, 18) * discount;
+			const skipped = entry.skipWeight - (own?.skipOnly ? contribution : 0);
+			// Only deliberate feedback is described back: skips were never a judgement.
+			if (weight >= 0.5) {
+				learnedMatches.push({ ...entry, weight });
+			} else if (weight <= -0.5) {
+				learnedNegativeMatches.push({ ...entry, weight });
+			}
+			deliberateBoost += weight;
+			skipPenalty += clamp(skipped, -MAX_SKIP_FEATURE_PENALTY, 0) * discount;
+		}
+		const shield = clamp(deliberateBoost / SKIP_SHIELD_WEIGHT, 0, 1);
+		const learnedBoost = deliberateBoost + Math.max(skipPenalty, -MAX_SKIP_HEADLINE_PENALTY) * (1 - shield);
+
+		return {
+			monitoredMatches: monitoredMatches.map((match) => match.label),
+			learnedMatches: strongestLabels(learnedMatches),
+			learnedNegativeMatches: strongestLabels(learnedNegativeMatches),
+			monitoredBoost: monitoredMatches.length > 0 ? Math.min(45, 40 + (monitoredMatches.length - 1) * 5) : 0,
+			learnedBoost: clamp(learnedBoost, -32, 40),
+			evidenceCount: Math.max(0, profile.evidenceCount - (own && !own.skipOnly ? 1 : 0)),
+		};
+	});
 }
