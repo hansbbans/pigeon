@@ -2,6 +2,7 @@ import type { Env } from './types';
 import { apiTimestamp } from './timestamps';
 import {
 	loadMonitoredTopics,
+	SAVE_RESET_META_KEY,
 	MONITORED_TOPICS_META_KEY,
 	normalizeMonitoredTopics,
 	readBoundedJson,
@@ -20,13 +21,13 @@ interface HistoryRow {
 
 const POLICY = {
 	plainLanguageSummary:
-		'Pigeon ranks unread stories with freshness, topics you monitor, and confirmed reading and feedback activity stored on your Pigeon server. Topic matches can transfer across sources; source history is only a small tie-breaker. Bulk read actions are neutral.',
+		'Pigeon ranks unread stories with freshness, topics you monitor, and confirmed reading and feedback activity stored on your Pigeon server. Topics transfer across publishers through feedback, saved links and at least 15 seconds of active reading. Marking stories read is neutral.',
 	confirmedSignals: [
 		{ name: 'More like this', effect: 'Strong positive' },
 		{ name: 'Not interested', effect: 'Strong negative' },
 		{ name: 'Star and continue to source', effect: 'Positive' },
 		{ name: 'Active reading and scroll depth', effect: 'Modest positive' },
-		{ name: 'Single-story read', effect: 'Very small positive' },
+		{ name: 'Single-story read', effect: 'Neutral' },
 		{ name: 'Bulk read actions', effect: 'Neutral' },
 	],
 	confirmationRule:
@@ -198,6 +199,8 @@ export async function handlePersonalization(request: Request, env: Env): Promise
 		if (url.searchParams.get('all') === '1') {
 			await env.DB.batch([
 				env.DB.prepare('DELETE FROM engagement_events'),
+				env.DB.prepare("INSERT OR REPLACE INTO _meta (key, value) VALUES (?, strftime('%Y-%m-%dT%H:%M:%fZ','now'))")
+					.bind(SAVE_RESET_META_KEY),
 				env.DB.prepare('DELETE FROM _meta WHERE key = ?').bind(MONITORED_TOPICS_META_KEY),
 			]);
 			return Response.json({ deleted: 'all' });

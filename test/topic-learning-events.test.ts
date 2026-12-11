@@ -155,3 +155,58 @@ test('a saved link is a save once extracted, dated when it was saved; link text 
 	const starredPending = events.find((event) => event.itemId === 'pending' && event.eventType === 'star');
 	assert.equal(starredPending?.title, null, 'a star on a pending save does not learn its URL as a headline');
 });
+
+test('reading aggregates before qualification and cannot evict explicit feedback', async () => {
+	const state = setup();
+	for (const id of ['short', 'long', 'liked', 'negative']) state.insertItem(id);
+	state.insertEvent('liked', 'star', { at: '2026-11-20T00:00:00.000Z' });
+	state.insertEvent('short', 'active_reading', { duration: 14.9 });
+	for (const duration of [7, 8]) state.insertEvent('long', 'active_reading', { duration });
+	for (let i = 0; i < 601; i++) state.insertEvent('liked', 'active_reading', { duration: 15 });
+	state.insertEvent('negative', 'not_interested');
+	state.insertEvent('negative', 'active_reading', { duration: 60 });
+	const events = await loadTopicLearningEvents(state.env, NOW);
+	assert.deepEqual(byType(events, 'star'), ['liked']);
+	assert.deepEqual(byType(events, 'active_reading'), ['long']);
+});
+
+test('reset forgets old saves, preserves their articles, and learns subsequent saves', async () => {
+	const state = setup();
+	const { handlePersonalization } = await import('../src/personalization-api');
+	const saved = { feed: SAVED_FEED_KEY, state: 'done' };
+	state.insertItem('old', { ...saved, receivedAt: '2025-01-01 00:00:00' });
+	const learn = async () => byType(await loadTopicLearningEvents(state.env, new Date().toISOString()), 'save');
+	assert.deepEqual(await learn(), ['old']);
+	const reset = () => handlePersonalization(new Request('https://test/api/v1/personalization?all=1', { method: 'DELETE' }), state.env);
+	await reset();
+	await reset();
+	assert.deepEqual(await learn(), []);
+	assert.ok(state.database.prepare("SELECT 1 FROM items WHERE id = 'old'").get());
+	state.insertItem('new', { ...saved, receivedAt: new Date(Date.now() + 60_000).toISOString() });
+	assert.deepEqual(await learn(), ['new']);
+});
+
+test('reading rewards duration and substantial completion, with a ceiling below a star', async () => {
+	const state = setup();
+	for (const [id, duration] of [['weak', 15], ['medium', 30], ['long', 60], ['idle', 3600], ['text', 30], ['video', 30]] as const) {
+		state.insertItem(id);
+		state.insertEvent(id, 'active_reading', { duration });
+	}
+	state.database.exec("UPDATE items SET word_count=115 WHERE id='text'; UPDATE items SET media_kind='video', duration_seconds=40 WHERE id='video'");
+	const reads = await loadTopicLearningEvents(state.env, NOW);
+	assert.deepEqual(Object.fromEntries(reads.map(e => [e.itemId, e.readingWeight])), {
+		weak: 1, medium: 2, long: 3, idle: 3, text: 4, video: 4,
+	});
+});
+
+test('rejection still vetoes positive reading after it falls outside the explicit topic window', async () => {
+	const state = setup();
+	state.insertItem('rejected');
+	state.insertItem('newer');
+	state.insertEvent('rejected', 'active_reading', { duration: 60 });
+	state.insertEvent('rejected', 'not_interested');
+	for (let i = 0; i < 600; i++) state.insertEvent('newer', 'star');
+	const events = await loadTopicLearningEvents(state.env, NOW);
+	assert.deepEqual(byType(events, 'not_interested'), []);
+	assert.deepEqual(byType(events, 'active_reading'), []);
+});

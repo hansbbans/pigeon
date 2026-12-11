@@ -336,3 +336,15 @@ Branch `claude/sticky-read`, worktree `~/code/pigeon-sticky-read`. Opening a sto
 ## Review
 - Unstarring in Starred still removes the row immediately (out of scope).
 - Not exercised on a device yet; unit tests only.
+
+# For You ranking audit follow-up (2026-12-11)
+
+- [x] Clean URL and template terms and discount common matches.
+- [x] Exclude self-matches while retaining direct feedback.
+- [x] Learn from capped, meaningful reads.
+- [x] Remove publisher affinity and its explanations.
+- [x] Reset saved-link learning without removing saved items.
+- [x] Cover quiet feeds within the existing ranking budget.
+- [x] Compare rankings using historical impressions and subsequent reading.
+
+Review. Reproduced all five initial regressions before the fix. Checked the ranking and reset against SQLite, compared recommendations on read-only production data and ran historical replay. The small For You sample cannot establish an improvement in readership.

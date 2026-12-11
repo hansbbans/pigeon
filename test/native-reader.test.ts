@@ -1690,3 +1690,31 @@ test('recommendation, GReader, and sync payloads mark paywalled newsletter tease
 	assert.equal(articles.find((change) => change.entityId === 'teaser-ai')?.payload.isPaywalled, true);
 	assert.equal(articles.find((change) => change.entityId === 'full-ai')?.payload.isPaywalled, false);
 });
+
+test('a candidate cannot teach itself or qualify an unrelated story from the same publisher', async () => {
+	const receivedAt = new Date(Date.now() + 60_000).toISOString();
+	const { env } = createFixture([
+		{ id: 'self', feedKey: 'publisher', title: 'Sourdough fermentation', receivedAt, isStarred: 1 },
+		{ id: 'unrelated', feedKey: 'publisher', title: 'Galaxies', receivedAt },
+		{ id: 'related', feedKey: 'other', title: 'Sourdough fermentation', receivedAt },
+	]);
+	await nativeRequest(env, '/api/v1/engagement', {
+		method: 'POST', headers: { 'Content-Type': 'application/json' },
+		body: JSON.stringify({ events: [{ id: 'one-star', itemId: 'self', type: 'star' }] }),
+	});
+	const response = await nativeRequest(env, '/api/v1/recommendations?content=none');
+	const { items } = await response.json() as { items: { id: string; score: number; matchedTopics: string[] }[] };
+	assert.deepEqual(items.find(i => i.id === 'self')?.matchedTopics, []);
+	assert.equal(items.find(i => i.id === 'self')?.score, 74);
+	assert.ok(items.some(i => i.id === 'related' && i.matchedTopics.includes('sourdough')));
+	assert.ok(!items.some(i => i.id === 'unrelated'));
+});
+
+test('For You includes a quiet eligible publisher beyond the forty most active', async () => {
+	const { env } = createFixture(Array.from({ length: 155 }, (_, i) => ({
+		id: 'story-' + i, feedKey: 'publisher-' + String(i).padStart(3, '0'), title: 'Story ' + i,
+		receivedAt: minutesAgo(i), isStarred: i === 154 ? 1 : 0,
+	})));
+	const response = await nativeRequest(env, '/api/v1/recommendations?content=none');
+	assert.deepEqual((await response.json() as { items: {id: string}[] }).items.map(i => i.id), ['story-154']);
+});

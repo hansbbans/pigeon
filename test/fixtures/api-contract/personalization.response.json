@@ -4,7 +4,7 @@
 		"typography"
 	],
 	"policy": {
-		"plainLanguageSummary": "Pigeon ranks unread stories with freshness, topics you monitor, and confirmed reading and feedback activity stored on your Pigeon server. Topic matches can transfer across sources; source history is only a small tie-breaker. Bulk read actions are neutral.",
+		"plainLanguageSummary": "Pigeon ranks unread stories with freshness, topics you monitor, and confirmed reading and feedback activity stored on your Pigeon server. Topics transfer across publishers through feedback, saved links and at least 15 seconds of active reading. Marking stories read is neutral.",
 		"confirmedSignals": [
 			{
 				"name": "More like this",
@@ -24,7 +24,7 @@
 			},
 			{
 				"name": "Single-story read",
-				"effect": "Very small positive"
+				"effect": "Neutral"
 			},
 			{
 				"name": "Bulk read actions",

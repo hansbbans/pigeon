@@ -4,6 +4,11 @@ All notable changes to Pigeon are documented in this file.
 
 ## Unreleased
 
+### Changed
+
+- For You learns from meaningful reading across publishers, discounts common wording and filters link noise. Quiet feeds get a chance to compete even in large libraries. Publisher history no longer adds points, and a story cannot boost its own topic match.
+- Resetting personalization also forgets earlier saves while keeping the saved articles.
+
 ## [0.1.19.0] - 2026-12-07
 
 ### Changed

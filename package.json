@@ -22,6 +22,7 @@
     "vendor:allo": "node scripts/vendor-font.mjs allo",
     "visual:check": "node scripts/visual-check.mjs",
     "reading-log:report": "node scripts/reading-log-report.mjs",
+    "ranking:compare": "tsx test/bench/ranking.ts",
     "perf:bench": "tsx test/bench/server-perf.ts"
   },
   "devDependencies": {

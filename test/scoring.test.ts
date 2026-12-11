@@ -12,7 +12,6 @@ test('scoring is deterministic and starts with a recency explanation', () => {
 		now: NOW,
 		isStarred: false,
 		sampleCount: 0,
-		feedSignals: {},
 		itemSignals: {},
 	};
 
@@ -27,7 +26,6 @@ test('strong positive feedback outweighs ordinary read state and bulk mark-all i
 		now: NOW,
 		isStarred: false,
 		sampleCount: 0,
-		feedSignals: {},
 		itemSignals: {},
 	});
 	const readState = scoreRecommendation({
@@ -35,23 +33,20 @@ test('strong positive feedback outweighs ordinary read state and bulk mark-all i
 		now: NOW,
 		isStarred: false,
 		sampleCount: 1,
-		feedSignals: { read: 1 },
-		itemSignals: {},
+		itemSignals: { read: 1 },
 	});
 	const bulk = scoreRecommendation({
 		receivedAt: RECEIVED,
 		now: NOW,
 		isStarred: false,
 		sampleCount: 1,
-		feedSignals: { bulk_mark_all_read: 1 },
-		itemSignals: {},
+		itemSignals: { bulk_mark_all_read: 1 },
 	});
 	const strongPositive = scoreRecommendation({
 		receivedAt: RECEIVED,
 		now: NOW,
 		isStarred: false,
 		sampleCount: 2,
-		feedSignals: { read: 1, star: 1 },
 		itemSignals: { active_reading: 1, outbound_link: 1, more_like_this: 1 },
 	});
 	const negative = scoreRecommendation({
@@ -59,8 +54,7 @@ test('strong positive feedback outweighs ordinary read state and bulk mark-all i
 		now: NOW,
 		isStarred: false,
 		sampleCount: 1,
-		feedSignals: { not_interested: 1 },
-		itemSignals: {},
+		itemSignals: { not_interested: 1 },
 	});
 
 	assert.equal(bulk.score, baseline.score);
@@ -76,16 +70,14 @@ test('active-reading score uses duration rather than heartbeat count', () => {
 		now: NOW,
 		isStarred: false,
 		sampleCount: 1,
-		feedSignals: { active_reading: 1, activeReadingSeconds: 120, evidenceCount: 1 },
-		itemSignals: {},
+		itemSignals: { active_reading: 1, activeReadingSeconds: 120, evidenceCount: 1 },
 	});
 	const repeated = scoreRecommendation({
 		receivedAt: RECEIVED,
 		now: NOW,
 		isStarred: false,
 		sampleCount: 1,
-		feedSignals: { active_reading: 100, activeReadingSeconds: 120, evidenceCount: 1 },
-		itemSignals: {},
+		itemSignals: { active_reading: 100, activeReadingSeconds: 120, evidenceCount: 1 },
 	});
 
 	assert.deepEqual(repeated, single);
@@ -93,7 +85,7 @@ test('active-reading score uses duration rather than heartbeat count', () => {
 
 test('a read is not a positive signal for its source or itself: skipping a sender must not favour it', () => {
 	// Received now: 15 + 35 freshness = exactly 50, so even +0.5 would round up to 51.
-	const input = { receivedAt: NOW, now: NOW, isStarred: false, sampleCount: 0, feedSignals: {}, itemSignals: {} };
+	const input = { receivedAt: NOW, now: NOW, isStarred: false, sampleCount: 0, itemSignals: {} };
 	assert.equal(scoreRecommendation(input).score, 50);
-	assert.equal(scoreRecommendation({ ...input, feedSignals: { read: 1 }, itemSignals: { read: 1 } }).score, 50);
+	assert.equal(scoreRecommendation({ ...input, itemSignals: { read: 1 } }).score, 50);
 });

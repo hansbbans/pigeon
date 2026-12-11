@@ -1,6 +1,7 @@
 import { boundedText, isRecord, PayloadTooLarge } from './shared';
 import type { Env } from './types';
 
+export const SAVE_RESET_META_KEY = 'personalization.saves_reset_at';
 export const MONITORED_TOPICS_META_KEY = 'personalization.monitored_topics.v1';
 export const MAX_MONITORED_TOPICS = 20;
 export const MIN_MONITORED_TOPIC_LENGTH = 2;

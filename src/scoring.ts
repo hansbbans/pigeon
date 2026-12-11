@@ -15,7 +15,6 @@ export interface ScoringInput {
 	now: string;
 	isStarred: boolean;
 	sampleCount: number;
-	feedSignals: SignalSummary;
 	itemSignals: SignalSummary;
 	topic?: TopicScoreInput;
 }
@@ -63,7 +62,7 @@ function totalSignalWeight(signals: SignalSummary): number {
 		0,
 	);
 	const activeReadingSeconds = signals.activeReadingSeconds ?? (signals.active_reading ?? 0) * 30;
-	const activeReadingWeight = Math.min(Math.max(activeReadingSeconds, 0), 1_800) / 30;
+	const activeReadingWeight = activeReadingSeconds < 15 ? 0 : Math.min(activeReadingSeconds / 15, 4);
 	const scrollWeight = clamp(signals.maxScrollDepth ?? (signals.scroll_depth ?? 0), 0, 1) * 5;
 	return transitionWeight + activeReadingWeight + scrollWeight;
 }
@@ -85,7 +84,6 @@ function hasSignal(signals: SignalSummary, eventType: ScoringEventType): boolean
 
 function buildExplanation(
 	input: ScoringInput,
-	sourceAffinity: number,
 	itemAffinity: number,
 	freshness: number,
 ): string {
@@ -102,10 +100,10 @@ function buildExplanation(
 	if (hasSignal(input.itemSignals, 'outbound_link')) {
 		return 'You opened this story at its original source.';
 	}
-	if (hasSignal(input.itemSignals, 'active_reading')) {
+	if ((input.itemSignals.activeReadingSeconds ?? 0) >= 15) {
 		return 'You spent time reading this story.';
 	}
-	if (hasSignal(input.itemSignals, 'star')) {
+	if (input.isStarred || hasSignal(input.itemSignals, 'star')) {
 		return 'You starred this story.';
 	}
 	const learnedMatches = input.topic?.learnedMatches ?? [];
@@ -116,26 +114,8 @@ function buildExplanation(
 	if (learnedNegativeMatches.length > 0) {
 		return `A weaker match for topics you have marked down: ${learnedNegativeMatches.join(', ')}.`;
 	}
-	if (hasSignal(input.feedSignals, 'not_interested')) {
-		return 'You marked other stories from this source as not interested.';
-	}
-	if (hasSignal(input.feedSignals, 'more_like_this')) {
-		return 'You asked for more stories from this source.';
-	}
-	if (hasSignal(input.feedSignals, 'outbound_link')) {
-		return 'You often continue to the original source for stories like this.';
-	}
-	if (hasSignal(input.feedSignals, 'active_reading')) {
-		return 'You tend to spend time reading stories from this source.';
-	}
-	if (sourceAffinity > 1.5) {
-		return 'This source matches what you have been reading and saving.';
-	}
-	if (sourceAffinity < -1.5) {
-		return 'Your recent feedback makes this source a weaker match.';
-	}
 	if (freshness > 24) {
-		return 'It is fresh, with a small boost from your reading history.';
+		return 'This story is fresh.';
 	}
 	if (itemAffinity > 0) {
 		return 'Your reading history gives this story a modest boost.';
@@ -158,16 +138,13 @@ function learningState(sampleCount: number): string {
  * deterministic, and easy to explain; this is not an external AI service.
  */
 export function scoreRecommendation(input: ScoringInput): ScoreResult {
-	// Source history is deliberately a small tie-breaker. It should never
-	// overpower a relevant topic from another publisher.
-	const sourceAffinity = clamp(totalSignalWeight(input.feedSignals) * 0.25, -3, 3);
 	const itemAffinity = clamp(totalSignalWeight(input.itemSignals) * 0.75, -24, 18);
 	const freshness = recencyScore(input.receivedAt, input.now);
 	const starBoost = input.isStarred ? 15 : 0;
 	const monitoredBoost = clamp(Number(input.topic?.monitoredBoost) || 0, 0, 45);
 	const learnedBoost = clamp(Number(input.topic?.learnedBoost) || 0, -32, 40);
 	const score = Math.round(clamp(
-		15 + freshness + sourceAffinity + itemAffinity + monitoredBoost + learnedBoost + starBoost,
+		15 + freshness + itemAffinity + monitoredBoost + learnedBoost + starBoost,
 		0,
 		100,
 	));
@@ -178,7 +155,7 @@ export function scoreRecommendation(input: ScoringInput): ScoreResult {
 		score,
 		confidence,
 		sampleCount,
-		explanation: buildExplanation(input, sourceAffinity, itemAffinity, freshness),
+		explanation: buildExplanation(input, itemAffinity, freshness),
 		learningState: learningState(sampleCount),
 	};
 }

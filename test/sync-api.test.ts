@@ -939,17 +939,11 @@ test('For You retains forty publisher slices and topic matches within one databa
 		const limits = { maxQueries: 50, queries: 3 };
 		const db = new SqliteD1(state.database, limits);
 		const prepare = db.prepare.bind(db);
-		const sliceQueries: Array<{ sql: string; bindings: unknown[] }> = [];
+		let sliceSQL = '';
 		db.prepare = (sql) => {
-			const statement = prepare(sql);
-			if (sql.includes(' UNION ALL ')) {
-				if (sql.split(' UNION ALL ').length > 5) throw new Error('D1 maximum compound SELECT terms exceeded');
-				const query = { sql, bindings: [] as unknown[] };
-				sliceQueries.push(query);
-				const bind = statement.bind.bind(statement);
-				statement.bind = (...values) => { query.bindings = values; return bind(...values); };
-			}
-			return statement;
+			if (sql.split(/\bUNION ALL\b/).length > 5) throw new Error('D1 maximum compound SELECT terms exceeded');
+			if (sql.includes('AS feed_rank')) sliceSQL = sql;
+			return prepare(sql);
 		};
 		const response = await handleRecommendations(new Request('https://pigeon.example/api/v1/recommendations?view=for-you&limit=10'), { DB: db } as never);
 		assert.equal(response.status, 200);
@@ -958,15 +952,14 @@ test('For You retains forty publisher slices and topic matches within one databa
 		assert.ok(body.items.some((item) => item.id === 'publisher-39-item-0' && item.matchedTopics.includes('Orbital astronomy')), 'an older topic match outside the global hundred still competes');
 		assert.ok(body.items.every((item) => item.html === '<p>Article body</p>'));
 		assert.ok(limits.queries <= 29, `used ${limits.queries} statements`);
-		assert.equal(sliceQueries.flatMap((query) => query.bindings).length, 40);
-		assert.ok(sliceQueries.every((query) => query.bindings.length <= 5 && new Blob([query.sql]).size < 100_000));
-		const slices = sliceQueries.flatMap((query) => state.database.prepare(query.sql).all(...query.bindings)) as { id: string; feed_key: string }[];
+		assert.ok(sliceSQL && new Blob([sliceSQL]).size < 100_000);
+		const slices = state.database.prepare(sliceSQL).all() as { id: string; feed_key: string }[];
 		assert.equal(slices.length, 1_000);
 		for (let feedIndex = 0; feedIndex < 40; feedIndex += 1) {
 			assert.equal(slices.filter((row) => row.feed_key === `publisher-${feedIndex}`).length, 25);
 		}
-		const plan = sliceQueries.flatMap((query) => state.database.prepare(`EXPLAIN QUERY PLAN ${query.sql}`).all(...query.bindings)) as { detail: string }[];
-		assert.equal(plan.filter((step) => /SEARCH i USING INDEX/.test(step.detail)).length, 40);
+		const plan = state.database.prepare(`EXPLAIN QUERY PLAN ${sliceSQL}`).all() as { detail: string }[];
+		assert.ok(plan.some(step => /SEARCH i USING (COVERING )?INDEX .*feed.*\(feed_key=/.test(step.detail)), JSON.stringify(plan));
 		assert.ok(!plan.some((step) => /SCAN i(?:$| )/.test(step.detail)), 'publisher slices retain indexed item lookups');
 
 		// Exercise the full qualifying pool, including continuation requests, under
