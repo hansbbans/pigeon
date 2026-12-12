@@ -1487,6 +1487,23 @@ struct ReaderAppModelTests {
 		#expect(model.searchResults.map(\.id) == [hit.id])
 	}
 
+	@Test func mutingOnlyRemovesThatSourceFromForYou() async throws {
+		let model = try makeModel(httpClient: MockHTTPClient())
+		let story = makeArticle(id: "first")
+		let other = makeArticle(id: "second")
+		let third = makeArticle(id: "third", feedKey: "weekly")
+		model.setArticles([story, other, third], for: .forYou)
+		model.setArticles([story, other, third], for: .unread)
+		model.select(section: .forYou)
+		model.select(article: other)
+
+		await model.recordPreference(.muteSource, for: story)
+
+		#expect(model.articles(for: .forYou).map(\.id) == [third.id])
+		#expect(model.articles(for: .unread).count == 3)
+		#expect(model.selectedArticleID == nil)
+	}
+
 	@Test func notInterestedRemovesAndClearsForYouSelectionButKeepsUnread() async throws {
 		let model = try makeModel(httpClient: MockHTTPClient())
 		let article = makeArticle(id: "shared")

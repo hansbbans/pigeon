@@ -635,6 +635,7 @@ ${dataIconRules()}
       /* Pop-over menus built on <details>. */
       .menu { position: relative; }
 
+      #article-actions-menu .menu-panel { max-height: 65dvh; overflow-y: auto; }
       .menu-panel {
         position: absolute;
         z-index: 30;

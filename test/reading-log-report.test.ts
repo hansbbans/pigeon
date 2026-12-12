@@ -113,3 +113,12 @@ test('the window starts exactly at since, and the apps are told apart by impress
 	assert.deepEqual(run('byWeek').map((row) => [row.impressions, row.items_shown, row.items_opened]), [[1, 1, 0], [1, 1, 1]]);
 	assert.throws(() => reportQueries("2026-11-01' OR 1=1 --"));
 });
+
+test('discovery impressions are measured separately and exclude manual sorts', () => {
+	const { shown, event, run } = setup();
+	shown('a', 'for-you', 4, '2026-11-02T09:00:00.000Z', 'pigeon_ios', { exploring: true });
+	shown('b', 'for-you', 4, '2026-11-02T09:00:00.000Z', 'pigeon_web', { exploring: true, sort: 'score' });
+	shown('c', 'for-you', 5, '2026-11-02T09:00:00.000Z');
+	event('a', 'explicit_open', '2026-11-02T09:00:05.000Z');
+	assert.deepEqual(run('discovery'), [{ times_shown: 1, opened_from_here: 1, of_those_read_15s: 0 }]);
+});

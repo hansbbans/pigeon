@@ -116,7 +116,7 @@ function installBrowserPersonalization(root: any): void {
 			feedback(readerId: string, type: string): Promise<any> {
 				check();
 				if (typeof readerId !== 'string' || !/^(?:[1-9]\d{0,15}|[0-9a-f]{16}|tag:google\.com,2005:reader\/item\/[0-9a-f]{16}|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$/i.test(readerId)
-					|| !['more_like_this', 'not_interested'].includes(type)) throw new Error('Invalid article feedback.');
+					|| !['more_like_this', 'not_interested', 'less_like_this', 'more_analysis', 'hide_story', 'already_known', 'mute_source'].includes(type)) throw new Error('Invalid article feedback.');
 				const key = readerId + ':' + type;
 				let request = feedbackRequests.get(key);
 				if (request?.promise) return request.promise;
@@ -181,7 +181,7 @@ function installBrowserPersonalization(root: any): void {
 					history.replaceChildren(element('h3', 'Confirmed signal history'), element('p', 'Up to 500 recent confirmed signals are shown. Export includes the full history.'));
 					if (!value.history.length) history.append(element('p', 'No confirmed signals yet.'));
 					for (const entry of value.history) {
-						const titles: Record<string, string> = { explicit_open: 'Opened story', active_reading: 'Active reading', scroll_depth: 'Reading progress', outbound_link: 'Opened source', star: 'Starred', unstar: 'Unstarred', more_like_this: 'More like this', not_interested: 'Not interested', read: 'Marked read', unread: 'Marked unread' };
+						const titles: Record<string, string> = { explicit_open: 'Opened story', active_reading: 'Active reading', scroll_depth: 'Reading progress', outbound_link: 'Opened source', star: 'Starred', unstar: 'Unstarred', more_like_this: 'More like this', not_interested: 'Not interested', less_like_this: 'Less about this topic', more_analysis: 'More long-form analysis', hide_story: 'Story hidden', already_known: 'Already known', mute_source: 'Source muted in For You', read: 'Marked read', unread: 'Marked unread' };
 						const date = new Date(entry.occurredAt);
 						const row = element('article'); row.append(element('p', (entry.title || 'Untitled story') + ' — ' + (entry.source || 'Unknown source')), element('p', (titles[entry.type] || 'Confirmed activity') + ' — ' + (Number.isFinite(date.getTime()) ? date.toLocaleString() : 'Unknown time')));
 						const confirmation = element('div');

@@ -163,6 +163,14 @@ struct ArticleRowView: View {
 				}
 			}
 
+			if article.discovery?.exploring == true || article.discovery?.coverage?.isEmpty == false {
+				HStack {
+					if article.discovery?.exploring == true { Text("Exploring") }
+					if let count = article.discovery?.coverage?.count, count > 0 { Text("Other versions (\(count))") }
+				}
+				.font(ReaderTypography.listMeta)
+				.foregroundStyle(.pigeonSecondary)
+			}
 			if (density == .comfortable || density == .imageRich), isCompact == false, shouldShowExplanation {
 				Text(article.explanation)
 					.font(ReaderTypography.listMeta)

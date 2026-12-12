@@ -10,7 +10,7 @@ compared with real behaviour. Plan: collect for about a month, then revisit
 
 | Signal | Where | Clients |
 |---|---|---|
-| Impression: a card was at least half visible in a list for one continuous second, or was picked sooner. Once per card per list session. Carries the list (`view`), the 0-based `position` as displayed, a `session_id`, and for For You the ranker's `score` (the web app adds `sort` when the list is re-sorted). | `reading_log` | web, iOS |
+| Impression: a card was at least half visible in a list for one continuous second, or was picked sooner. Once per card per list session. Carries the list (`view`), the 0-based `position` as displayed, a `session_id`, and for For You the ranker's `score` (both readers add `exploring: true` for a discovery pick and the web app adds `sort` when the list is re-sorted). | `reading_log` | web, iOS |
 | Open: the reader chose an article. | `engagement_events` `explicit_open` | web, iOS |
 | Reading time, exact to a tenth of a second, sent in 15 second chunks plus the remainder when reading stops. | `engagement_events` `active_reading` | web, iOS |
 | Scroll depth, once per quarter of the article. | `engagement_events` `scroll_depth` | web, iOS |
@@ -79,7 +79,7 @@ change.
 
 `npm run reading-log:report` (add `-- --days 7`) prints whether each app is
 still logging, weekly totals, shown versus opened per list, and whether higher
-For You positions are opened more. It only reads.
+For You positions are opened more. A separate row counts labeled discovery impressions, opens and reads in server order. Older clients do not send this marker. It only reads.
 
 An open is credited to the impression it came from: the latest impression of
 that article from an hour before the open to ten seconds after it. So an
@@ -111,7 +111,7 @@ Omit `--remote` to use local D1. This reads impressions, events, article
 metadata and bounded excerpts. Only SELECT statements reach D1. Replay
 uses SQLite in memory and prints aggregate counts.
 
-Each list session compares the same distinct articles in three orders.
+Each session starts from the same distinct articles. The Worker groups qualifying duplicates and may suppress known links, so `ranked` can have fewer entries than the two baselines.
 `displayed` uses the logged positions, including any manual sorting.
 `recency` puts the newest first. `ranked` uses the current Worker scorer,
 with history strictly before the first impression in the session. It

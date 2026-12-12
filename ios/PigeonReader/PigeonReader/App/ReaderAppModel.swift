@@ -4780,6 +4780,7 @@ final class ReaderAppModel {
 			learningState: preservingRanking
 				? existing.learningState
 				: incoming.learningState.isEmpty ? existing.learningState : incoming.learningState,
+			discovery: preservingRanking ? existing.discovery : incoming.discovery,
 			isBodyPruned: preserveBody ? existing.isBodyPruned : incoming.isBodyPruned,
 			// A preserved readable body is a deliberate superset of the server's pruned
 			// placeholder, so adopt the server's version: the next ids page then matches
@@ -4817,6 +4818,7 @@ final class ReaderAppModel {
 			sampleCount: incoming.sampleCount,
 			explanation: incoming.explanation.isEmpty ? existing.explanation : incoming.explanation,
 			learningState: incoming.learningState.isEmpty ? existing.learningState : incoming.learningState,
+			discovery: incoming.learningState.isEmpty ? existing.discovery : incoming.discovery,
 			isBodyPruned: incoming.isBodyPruned,
 			contentVersion: incoming.html.isEmpty ? existing.contentVersion : incoming.contentVersion,
 			isPaywalled: incoming.html.isEmpty ? existing.isPaywalled : incoming.isPaywalled,
@@ -4846,6 +4848,7 @@ final class ReaderAppModel {
 			sampleCount: merged.sampleCount,
 			explanation: merged.explanation,
 			learningState: merged.learningState,
+			discovery: merged.discovery,
 			isBodyPruned: merged.isBodyPruned,
 			contentVersion: merged.contentVersion,
 			isPaywalled: merged.isPaywalled,
@@ -5545,8 +5548,10 @@ final class ReaderAppModel {
 			? articleCache[ReaderSection.forYou.rawValue] ?? []
 			: []
 		for impression in impressions {
+			let recommendation = forYouArticles.first { $0.id == impression.itemId }
 			let metadata = ReadingLogMetadata(
-				score: forYouArticles.first { $0.id == impression.itemId }?.score,
+				score: recommendation?.score,
+				exploring: recommendation?.discovery?.exploring,
 				stream: list.stream,
 				row: rows[impression.itemId],
 				section: sections[impression.itemId],
@@ -6512,38 +6517,45 @@ final class ReaderAppModel {
 	}
 
 	func recordPreference(_ type: EngagementEventType, for article: Recommendation) async {
-		guard type == .moreLikeThis || type == .notInterested,
+		guard type.isPreference,
 			let context = accountContext(), Task.isCancelled == false else { return }
 		articleStateGeneration = UUID()
 		let mutation = OfflineMutation(
 			kind: .feedback,
 			itemIds: [article.readerId],
 			feedback: type.rawValue,
+			feedId: type == .muteSource ? article.feedKey : nil,
 		)
-		guard await enqueueOfflineMutation(mutation) else { return }
-		if type == .notInterested {
+		guard await enqueueOfflineMutation(mutation), isCurrentAccountOperation(context) else { return }
+		if type.excludesRecommendation {
 			nextPendingArticleStateRevision += 1
 			for alias in ReaderArticleIdentity.aliases(id: article.id, readerID: article.readerId) {
 				localRecommendationRejectionRevisions[alias] = nextPendingArticleStateRevision
 			}
+			if type == .muteSource {
+				localRecommendationRejectionRevisions["feed:" + article.feedKey] = nextPendingArticleStateRevision
+			}
 		}
-		guard type == .notInterested, articleCache[ReaderSection.forYou.rawValue] != nil else {
+		guard type.excludesRecommendation, articleCache[ReaderSection.forYou.rawValue] != nil else {
 			await replayPendingMutations()
 			return
 		}
 
 		let forYouID = ReaderSection.forYou.rawValue
 		let previousItems = articleCache[forYouID] ?? []
-		let removedArticle = previousItems.contains(where: { articlesMatch($0, article) })
-		articleCache[forYouID]?.removeAll(where: { articlesMatch($0, article) })
-		if keptArticles.collectionID == forYouID {
-			keptArticles.remove(article)
+		let removed = previousItems.filter {
+			type == .muteSource ? $0.feedKey == article.feedKey : articlesMatch($0, article)
 		}
-		if removedArticle {
+		let removedIDs = Set(removed.map(\.id))
+		articleCache[forYouID]?.removeAll { removedIDs.contains($0.id) }
+		if keptArticles.collectionID == forYouID {
+			for item in removed { keptArticles.remove(item) }
+		}
+		if !removed.isEmpty {
 			let remainingUnread = articleCache[forYouID]?.count(where: { $0.isRead == false }) ?? 0
 			updateNavigationCount(for: forYouID, to: remainingUnread)
 		}
-		if let selectedID = selectedArticleIDs[forYouID], previousItems.first(where: { $0.id == selectedID && articlesMatch($0, article) }) != nil {
+		if let selectedID = selectedArticleIDs[forYouID], removedIDs.contains(selectedID) {
 			selectedArticleIDs[forYouID] = nil
 			if selectedNavigationID == forYouID {
 				selectedArticleID = nil
@@ -8202,6 +8214,7 @@ final class ReaderAppModel {
 	/// future loads can legitimately include the story after a history reset.
 	private func excludingRecommendationsRejected(since revision: Int, from articles: [Recommendation]) -> [Recommendation] {
 		articles.filter { article in
+			(localRecommendationRejectionRevisions["feed:" + article.feedKey] ?? 0) <= revision &&
 			ReaderArticleIdentity.aliases(id: article.id, readerID: article.readerId).allSatisfy { alias in
 				(localRecommendationRejectionRevisions[alias] ?? 0) <= revision
 			}
@@ -8221,7 +8234,11 @@ final class ReaderAppModel {
 		var adjusted = articles
 		for action in pending {
 			let mutation = action.mutation
-			if excludingNotInterested, mutation.kind == .feedback, mutation.feedback == EngagementEventType.notInterested.rawValue {
+			if excludingNotInterested, mutation.kind == .feedback, let preference = mutation.feedback.flatMap(EngagementEventType.init(rawValue:)),
+				preference.excludesRecommendation {
+				if preference == .muteSource, let key = mutation.feedId {
+					adjusted.removeAll { $0.feedKey == key }
+				}
 				let rejectedIDs = Set(mutation.itemIds.map(Self.normalizedQueuedMutationItemID))
 				adjusted.removeAll { article in
 					rejectedIDs.contains(Self.normalizedQueuedMutationItemID(article.id))

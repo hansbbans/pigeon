@@ -1,3 +1,4 @@
+import { halfLifeDays, type StoryKind } from './discovery';
 import type { EngagementEventType } from './engagement';
 
 export type ScoringEventType = EngagementEventType;
@@ -17,6 +18,9 @@ export interface ScoringInput {
 	sampleCount: number;
 	itemSignals: SignalSummary;
 	topic?: TopicScoreInput;
+	kind?: StoryKind;
+	semanticBoost?: number;
+	analysisBoost?: number;
 }
 
 export interface TopicScoreInput {
@@ -67,7 +71,7 @@ function totalSignalWeight(signals: SignalSummary): number {
 	return transitionWeight + activeReadingWeight + scrollWeight;
 }
 
-function recencyScore(receivedAt: string, now: string): number {
+function recencyScore(receivedAt: string, now: string, kind: StoryKind = 'ordinary'): number {
 	const receivedMillis = Date.parse(receivedAt);
 	const nowMillis = Date.parse(now);
 	if (!Number.isFinite(receivedMillis) || !Number.isFinite(nowMillis)) {
@@ -75,7 +79,7 @@ function recencyScore(receivedAt: string, now: string): number {
 	}
 
 	const ageHours = Math.max(0, (nowMillis - receivedMillis) / 3_600_000);
-	return 35 * Math.exp(-ageHours / (24 * 7));
+	return 35 * Math.pow(0.5, ageHours / (24 * halfLifeDays[kind]));
 }
 
 function hasSignal(signals: SignalSummary, eventType: ScoringEventType): boolean {
@@ -139,12 +143,13 @@ function learningState(sampleCount: number): string {
  */
 export function scoreRecommendation(input: ScoringInput): ScoreResult {
 	const itemAffinity = clamp(totalSignalWeight(input.itemSignals) * 0.75, -24, 18);
-	const freshness = recencyScore(input.receivedAt, input.now);
+	const freshness = recencyScore(input.receivedAt, input.now, input.kind);
 	const starBoost = input.isStarred ? 15 : 0;
 	const monitoredBoost = clamp(Number(input.topic?.monitoredBoost) || 0, 0, 45);
 	const learnedBoost = clamp(Number(input.topic?.learnedBoost) || 0, -32, 40);
 	const score = Math.round(clamp(
-		15 + freshness + itemAffinity + monitoredBoost + learnedBoost + starBoost,
+		15 + freshness + itemAffinity + monitoredBoost + learnedBoost + starBoost
+			+ (input.semanticBoost ?? 0) + (input.analysisBoost ?? 0),
 		0,
 		100,
 	));

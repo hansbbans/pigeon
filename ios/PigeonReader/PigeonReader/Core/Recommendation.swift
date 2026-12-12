@@ -1,5 +1,17 @@
 import Foundation
 
+nonisolated struct RecommendationDiscovery: Codable, Hashable, Sendable {
+	nonisolated struct Coverage: Codable, Hashable, Identifiable, Sendable {
+		let id: String
+		let source: String
+		let url: String?
+	}
+
+	let coverage: [Coverage]?
+	let exploring: Bool?
+	let section: String?
+}
+
 nonisolated struct Recommendation: Codable, Equatable, Hashable, Identifiable, Sendable {
 	let id: String
 	let readerId: String
@@ -18,6 +30,7 @@ nonisolated struct Recommendation: Codable, Equatable, Hashable, Identifiable, S
 	let sampleCount: Int
 	let explanation: String
 	let learningState: String
+	let discovery: RecommendationDiscovery?
 	var isBodyPruned: Bool? = nil
 	/// Server version of the `html` currently held; nil when unknown (legacy servers or caches).
 	var contentVersion: String? = nil
@@ -48,6 +61,7 @@ nonisolated struct Recommendation: Codable, Equatable, Hashable, Identifiable, S
 		sampleCount: Int,
 		explanation: String,
 		learningState: String,
+		discovery: RecommendationDiscovery? = nil,
 		isBodyPruned: Bool? = nil,
 		contentVersion: String? = nil,
 		isPaywalled: Bool? = nil,
@@ -72,6 +86,7 @@ nonisolated struct Recommendation: Codable, Equatable, Hashable, Identifiable, S
 		self.sampleCount = sampleCount
 		self.explanation = explanation
 		self.learningState = learningState
+		self.discovery = discovery
 		self.isBodyPruned = isBodyPruned
 		self.contentVersion = contentVersion
 		self.isPaywalled = isPaywalled
@@ -82,7 +97,7 @@ nonisolated struct Recommendation: Codable, Equatable, Hashable, Identifiable, S
 
 	private enum CodingKeys: String, CodingKey {
 		case id, readerId, feedKey, source, author, title, html, text, originalURL, receivedAt
-		case isRead, isStarred, score, confidence, sampleCount, explanation, learningState
+		case isRead, isStarred, score, confidence, sampleCount, explanation, learningState, discovery
 		case isBodyPruned, contentVersion, isPaywalled, length, saved, hasTranscript
 		case wordCount, mediaKind, durationSeconds
 	}
@@ -106,6 +121,7 @@ nonisolated struct Recommendation: Codable, Equatable, Hashable, Identifiable, S
 		sampleCount = try container.decode(Int.self, forKey: .sampleCount)
 		explanation = try container.decode(String.self, forKey: .explanation)
 		learningState = try container.decode(String.self, forKey: .learningState)
+		discovery = try container.decodeIfPresent(RecommendationDiscovery.self, forKey: .discovery)
 		isBodyPruned = try container.decodeIfPresent(Bool.self, forKey: .isBodyPruned)
 		contentVersion = try container.decodeIfPresent(String.self, forKey: .contentVersion)
 		isPaywalled = try container.decodeIfPresent(Bool.self, forKey: .isPaywalled)
@@ -140,6 +156,7 @@ nonisolated struct Recommendation: Codable, Equatable, Hashable, Identifiable, S
 		try container.encode(sampleCount, forKey: .sampleCount)
 		try container.encode(explanation, forKey: .explanation)
 		try container.encode(learningState, forKey: .learningState)
+		try container.encodeIfPresent(discovery, forKey: .discovery)
 		try container.encodeIfPresent(isBodyPruned, forKey: .isBodyPruned)
 		try container.encodeIfPresent(contentVersion, forKey: .contentVersion)
 		try container.encodeIfPresent(isPaywalled, forKey: .isPaywalled)
@@ -208,6 +225,7 @@ nonisolated struct Recommendation: Codable, Equatable, Hashable, Identifiable, S
 			sampleCount: sampleCount,
 			explanation: explanation,
 			learningState: learningState,
+			discovery: discovery,
 			isBodyPruned: isBodyPruned,
 			contentVersion: contentVersion,
 			isPaywalled: isPaywalled,

@@ -1,12 +1,25 @@
 import Foundation
 
-enum EngagementEventType: String, Codable, Sendable {
+nonisolated enum EngagementEventType: String, Codable, Sendable {
 	case explicitOpen = "explicit_open"
 	case activeReading = "active_reading"
 	case scrollDepth = "scroll_depth"
 	case outboundLink = "outbound_link"
 	case moreLikeThis = "more_like_this"
 	case notInterested = "not_interested"
+	case lessLikeThis = "less_like_this"
+	case hideStory = "hide_story"
+	case alreadyKnown = "already_known"
+	case muteSource = "mute_source"
+	case moreAnalysis = "more_analysis"
+
+	var excludesRecommendation: Bool {
+		[.notInterested, .hideStory, .alreadyKnown, .muteSource].contains(self)
+	}
+
+	var isPreference: Bool {
+		excludesRecommendation || [.moreLikeThis, .lessLikeThis, .moreAnalysis].contains(self)
+	}
 }
 
 struct EngagementEvent: Codable, Equatable, Identifiable, Sendable {

@@ -79,12 +79,13 @@ nonisolated struct RecommendationMetadata: Decodable, Sendable {
 	let sampleCount: Int
 	let explanation: String
 	let learningState: String
+	let discovery: RecommendationDiscovery?
 	let contentVersion: String?
 	let length: ArticleLength?
 
 	private enum CodingKeys: String, CodingKey {
 		case id, readerId, feedKey, source, author, title, originalURL, receivedAt
-		case isRead, isStarred, score, confidence, sampleCount, explanation, learningState
+		case isRead, isStarred, score, confidence, sampleCount, explanation, learningState, discovery
 		case contentVersion, wordCount, mediaKind, durationSeconds
 	}
 
@@ -105,6 +106,7 @@ nonisolated struct RecommendationMetadata: Decodable, Sendable {
 		sampleCount = try container.decode(Int.self, forKey: .sampleCount)
 		explanation = try container.decode(String.self, forKey: .explanation)
 		learningState = try container.decode(String.self, forKey: .learningState)
+		discovery = try container.decodeIfPresent(RecommendationDiscovery.self, forKey: .discovery)
 		contentVersion = try container.decodeIfPresent(String.self, forKey: .contentVersion)
 		length = ArticleLength(
 			wordCount: try container.decodeIfPresent(Int.self, forKey: .wordCount),
@@ -136,6 +138,7 @@ nonisolated struct RecommendationMetadata: Decodable, Sendable {
 			sampleCount: sampleCount,
 			explanation: explanation,
 			learningState: learningState,
+			discovery: discovery,
 			isBodyPruned: payload.isBodyPruned,
 			contentVersion: payload.contentVersion ?? contentVersion,
 			isPaywalled: payload.isPaywalled,
@@ -166,6 +169,7 @@ nonisolated struct RecommendationMetadata: Decodable, Sendable {
 			sampleCount: sampleCount,
 			explanation: explanation,
 			learningState: learningState,
+			discovery: discovery,
 			isBodyPruned: body.isBodyPruned,
 			contentVersion: body.contentVersion,
 			isPaywalled: body.isPaywalled,

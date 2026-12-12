@@ -96,6 +96,26 @@ struct ArticleReaderHeaderView: View {
 
 			title
 
+			if article.discovery?.exploring == true {
+				Label("Exploring", systemImage: "safari")
+					.font(.subheadline)
+			}
+			if let section = article.discovery?.section {
+				Text("In this issue · \(section)").font(.subheadline)
+			}
+			if let coverage = article.discovery?.coverage, !coverage.isEmpty {
+				DisclosureGroup("Other versions (\(coverage.count))") {
+					ForEach(coverage) { story in
+						if let raw = story.url, let url = URL(string: raw)?.safeWebURL {
+							Link(story.source, destination: url)
+						} else {
+							Text(story.source)
+						}
+					}
+				}
+				.font(.subheadline)
+			}
+
 			HStack(spacing: 10) {
 				Menu {
 					ForEach(ReaderMode.allCases) { mode in

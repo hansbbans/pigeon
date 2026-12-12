@@ -1,3 +1,4 @@
+import { isFeedback, scope, scopedFeedback, type Feedback } from './recommendation-feedback';
 import { hasStoredItemId, parseGoogleReaderItemRowid } from './item-identity';
 import { SAVED_FEED_KEY } from './saved-items';
 import type { Env } from './types';
@@ -29,7 +30,7 @@ interface ClientMutation {
 	kind: MutationKind;
 	itemIds: string[];
 	value?: boolean;
-	feedback?: 'more_like_this' | 'not_interested';
+	feedback?: Feedback;
 	feedId?: string;
 	title?: string;
 	folders?: string[];
@@ -159,7 +160,7 @@ function validateMutationBatch(value: unknown): ClientMutation[] {
 		}
 		if (kind === 'feedback') {
 			if (itemIds.length !== 1) throw new Error(`mutations[${index}].itemIds must contain one item`);
-			if (raw.feedback !== 'more_like_this' && raw.feedback !== 'not_interested') {
+			if (!isFeedback(raw.feedback)) {
 				throw new Error(`mutations[${index}].feedback is invalid`);
 			}
 			mutation.feedback = raw.feedback;
@@ -319,18 +320,22 @@ async function feedbackMutationStatements(
 	appliedAt: string,
 ): Promise<D1PreparedStatement[]> {
 	const [item] = await resolveItems(env.DB, mutation.itemIds);
+	const feedback = mutation.feedback!;
+	const scoped = feedback !== 'more_like_this' && feedback !== 'not_interested';
+	const metadata = scoped ? scope(feedback) : null;
+	// One reversible preference per source or account, even on rapid repeats.
+	const unique = feedback === 'mute_source' || feedback === 'more_analysis';
+	const predicate = feedback === 'mute_source' ? ' AND feed_key = ?' : '';
 	return [
 		env.DB.prepare(
 			`INSERT INTO engagement_events
-			 (id, event_key, item_id, feed_key, event_type, client_family, occurred_at)
-			 VALUES (?, ?, ?, ?, ?, 'pigeon', ?)`,
+			 (id, event_key, item_id, feed_key, event_type, client_family, occurred_at, metadata_json)
+			 SELECT ?, ?, ?, ?, ?, 'pigeon', ?, ?
+			 ${unique ? 'WHERE NOT EXISTS (SELECT 1 FROM engagement_events WHERE metadata_json = ?' + predicate + ')' : ''}`,
 		).bind(
-			crypto.randomUUID(),
-			`mutation:${mutation.id}:feedback`,
-			item.id,
-			item.feed_key,
-			mutation.feedback,
-			appliedAt,
+			crypto.randomUUID(), `mutation:${mutation.id}:feedback`, item.id, item.feed_key,
+			scoped ? scopedFeedback[feedback] : feedback, appliedAt, metadata,
+			...(unique ? [metadata] : []), ...(predicate ? [item.feed_key] : []),
 		),
 	];
 }

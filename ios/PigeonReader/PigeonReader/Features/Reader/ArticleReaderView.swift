@@ -239,9 +239,7 @@ struct ArticleReaderView: View {
 					}
 
 					Menu("Preferences", systemImage: "hand.thumbsup") {
-						Button("Not interested", systemImage: "hand.thumbsdown") {
-							Task { await model.recordPreference(.notInterested, for: current) }
-						}
+						ArticlePreferenceActions(article: current)
 					}
 
 					Divider()
