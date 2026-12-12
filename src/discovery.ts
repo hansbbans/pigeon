@@ -148,6 +148,7 @@ export function groupCoverage<T extends Pick>(sorted: T[]): T[] {
 	const byURL = new Map<string, T>();
 	const byTerm = new Map<string, number[]>();
 	const tokens: Set<string>[] = [];
+	const hasIdentityQuery = new Set<number>();
 	for (const item of sorted) {
 		const url = storyURL(item.originalURL);
 		let lead = url ? byURL.get(url) : undefined;
@@ -156,7 +157,7 @@ export function groupCoverage<T extends Pick>(sorted: T[]): T[] {
 		if (!lead && !url?.includes('?') && words.size >= 5 && !/\b(?:roundup|digest|briefing|episode|issue)\b/i.test(item.title)) {
 			for (const word of words) for (const index of byTerm.get(word) ?? []) {
 				const other = leaders[index];
-				if (other.originalURL?.includes('?') || other.source === item.source || Math.abs(Date.parse(item.receivedAt) - Date.parse(other.receivedAt)) > 3 * 86_400_000) continue;
+				if (hasIdentityQuery.has(index) || other.source === item.source || Math.abs(Date.parse(item.receivedAt) - Date.parse(other.receivedAt)) > 3 * 86_400_000) continue;
 				const overlap = (overlaps.get(index) ?? 0) + 1;
 				overlaps.set(index, overlap);
 				if (overlap >= 5 && overlap / (words.size + tokens[index].size - overlap) >= 0.8
@@ -176,6 +177,7 @@ export function groupCoverage<T extends Pick>(sorted: T[]): T[] {
 			indexes.push(leaders.length);
 			byTerm.set(word, indexes);
 		}
+		if (url?.includes('?')) hasIdentityQuery.add(leaders.length);
 		tokens.push(words);
 		leaders.push(item);
 	}

@@ -1489,6 +1489,9 @@ struct ReaderAppModelTests {
 
 	@Test func mutingOnlyRemovesThatSourceFromForYou() async throws {
 		let model = try makeModel(httpClient: MockHTTPClient())
+		let feed = ReaderNavigationItem(id: "feed/7", title: "Daily", streamID: "feed/7", kind: .feed,
+			unreadCount: 2, parentID: nil, feedKey: "daily", iconURL: nil, smartSection: nil)
+		model.setNavigation(ReaderNavigationState(items: [feed, .smart(.forYou, unreadCount: 3), .smart(.unread, unreadCount: 3)]))
 		let story = makeArticle(id: "first")
 		let other = makeArticle(id: "second")
 		let third = makeArticle(id: "third", feedKey: "weekly")
@@ -1497,7 +1500,7 @@ struct ReaderAppModelTests {
 		model.select(section: .forYou)
 		model.select(article: other)
 
-		await model.recordPreference(.muteSource, for: story)
+		await model.recordPreference(.muteSource, for: makeArticle(id: "first", feedKey: "feed/7"))
 
 		#expect(model.articles(for: .forYou).map(\.id) == [third.id])
 		#expect(model.articles(for: .unread).count == 3)

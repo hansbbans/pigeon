@@ -1744,6 +1744,9 @@ test('an interest transfers to a related headline with no shared words, and a la
 	const { env } = createFixture([
 		{ id: 'liked', feedKey: 'tech', title: 'Apple Silicon processors', receivedAt: minutesAgo(200), isRead: 1 },
 		{ id: 'related', feedKey: 'industry', title: 'TSMC advances semiconductor fabrication', receivedAt: minutesAgo(180) },
+		{ id: 'rss-digest', feedKey: 'rssmixed', title: 'Daily digest', receivedAt: minutesAgo(70),
+			htmlContent: '<h2>Travel ideas</h2><p>' + 'Tourism '.repeat(340) + '</p><h2>Urban gardening</h2><p>Raised beds</p>',
+			textContent: 'Travel ideas ' + 'Tourism '.repeat(340) + ' Urban gardening Raised beds' },
 		{ id: 'digest', feedKey: 'mixed', title: 'Weekly roundup', receivedAt: minutesAgo(80),
 			textContent: 'Travel ideas\n' + 'Tourism '.repeat(340) + '\n\n## Backyard gardening\nRaised beds' },
 	]);
@@ -1753,6 +1756,7 @@ test('an interest transfers to a related headline with no shared words, and a la
 		body: JSON.stringify({ monitoredTopics: ['gardening'] }) });
 	const { items } = await (await nativeRequest(env, '/api/v1/recommendations?content=none')).json() as any;
 	assert.match(items.find((i: any) => i.id === 'related')?.explanation ?? '', /semiconductor/i);
+	assert.match(items.find((i: any) => i.id === 'rss-digest')?.explanation ?? '', /Urban gardening/);
 	assert.match(items.find((i: any) => i.id === 'digest')?.explanation ?? '', /Backyard gardening/);
 });
 

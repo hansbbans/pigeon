@@ -43,6 +43,11 @@ test('coverage strips tracking, preserves identity parameters, and avoids recurr
 	assert.equal(storyURL('https://example.org/redirect?to=news'), null);
 	const same = 'Lunar spacecraft completes historic polar landing';
 	assert.equal(groupCoverage([pick(1),pick(2)].map(item => ({ ...item, title: same }))).length, 1);
+	const tracked = [pick(1), pick(2)].map(item => ({
+		...item, title: same, originalURL: 'https://example.org/' + item.id + (item.id === '1' ? '?utm_source=feed' : ''),
+	}));
+	assert.equal(groupCoverage(tracked).length, 1);
+	assert.equal(groupCoverage(tracked.toReversed()).length, 1);
 	for (const title of ['Weekly roundup', same + ' episode', 'Morning Briefing']) {
 		assert.equal(groupCoverage([pick(1),pick(2)].map(item => ({ ...item, title }))).length, 2);
 	}

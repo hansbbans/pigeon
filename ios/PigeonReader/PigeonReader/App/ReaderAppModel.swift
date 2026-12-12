@@ -6516,15 +6516,23 @@ final class ReaderAppModel {
 		)
 	}
 
+	// Google Reader stream items carry feed/<rowid>. The native ranking and
+	// sync endpoints carry the subscription key, including while offline.
+	private func recommendationFeedKey(_ identifier: String) -> String {
+		guard identifier.hasPrefix("feed/") else { return identifier }
+		return feedItems(forStreamID: identifier).compactMap(\.feedKey).first ?? identifier
+	}
+
 	func recordPreference(_ type: EngagementEventType, for article: Recommendation) async {
 		guard type.isPreference,
 			let context = accountContext(), Task.isCancelled == false else { return }
 		articleStateGeneration = UUID()
+		let feedKey = recommendationFeedKey(article.feedKey)
 		let mutation = OfflineMutation(
 			kind: .feedback,
 			itemIds: [article.readerId],
 			feedback: type.rawValue,
-			feedId: type == .muteSource ? article.feedKey : nil,
+			feedId: type == .muteSource ? feedKey : nil,
 		)
 		guard await enqueueOfflineMutation(mutation), isCurrentAccountOperation(context) else { return }
 		if type.excludesRecommendation {
@@ -6533,7 +6541,7 @@ final class ReaderAppModel {
 				localRecommendationRejectionRevisions[alias] = nextPendingArticleStateRevision
 			}
 			if type == .muteSource {
-				localRecommendationRejectionRevisions["feed:" + article.feedKey] = nextPendingArticleStateRevision
+				localRecommendationRejectionRevisions["feed:" + feedKey] = nextPendingArticleStateRevision
 			}
 		}
 		guard type.excludesRecommendation, articleCache[ReaderSection.forYou.rawValue] != nil else {
@@ -6544,7 +6552,7 @@ final class ReaderAppModel {
 		let forYouID = ReaderSection.forYou.rawValue
 		let previousItems = articleCache[forYouID] ?? []
 		let removed = previousItems.filter {
-			type == .muteSource ? $0.feedKey == article.feedKey : articlesMatch($0, article)
+			articlesMatch($0, article) || (type == .muteSource && recommendationFeedKey($0.feedKey) == feedKey)
 		}
 		let removedIDs = Set(removed.map(\.id))
 		articleCache[forYouID]?.removeAll { removedIDs.contains($0.id) }
@@ -8214,7 +8222,7 @@ final class ReaderAppModel {
 	/// future loads can legitimately include the story after a history reset.
 	private func excludingRecommendationsRejected(since revision: Int, from articles: [Recommendation]) -> [Recommendation] {
 		articles.filter { article in
-			(localRecommendationRejectionRevisions["feed:" + article.feedKey] ?? 0) <= revision &&
+			(localRecommendationRejectionRevisions["feed:" + recommendationFeedKey(article.feedKey)] ?? 0) <= revision &&
 			ReaderArticleIdentity.aliases(id: article.id, readerID: article.readerId).allSatisfy { alias in
 				(localRecommendationRejectionRevisions[alias] ?? 0) <= revision
 			}
@@ -8237,7 +8245,8 @@ final class ReaderAppModel {
 			if excludingNotInterested, mutation.kind == .feedback, let preference = mutation.feedback.flatMap(EngagementEventType.init(rawValue:)),
 				preference.excludesRecommendation {
 				if preference == .muteSource, let key = mutation.feedId {
-					adjusted.removeAll { $0.feedKey == key }
+					let mutedKey = recommendationFeedKey(key)
+					adjusted.removeAll { recommendationFeedKey($0.feedKey) == mutedKey }
 				}
 				let rejectedIDs = Set(mutation.itemIds.map(Self.normalizedQueuedMutationItemID))
 				adjusted.removeAll { article in

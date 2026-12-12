@@ -5271,7 +5271,7 @@ export function renderBrowserAppRuntimeScript(): string {
       }
       if (!mergedId) continue;
       const item = articleCache.get(mergedId) || articleMetadataCache.get(mergedId);
-      recommendationDetails.set(id,{feedKey:entry.feedKey,discovery:entry.discovery,score:entry.score,explanation:entry.explanation,matchedTopics:entry.matchedTopics,published:item.published,rank:rank++});
+      recommendationDetails.set(id,{feedKey:entry.feedKey,streamId:subscription?.id,discovery:entry.discovery,score:entry.score,explanation:entry.explanation,matchedTopics:entry.matchedTopics,published:item.published,rank:rank++});
       if ((query.filter === 'unread' && getArticleState(item,'read')) ||
           (query.filter === 'read' && !getArticleState(item,'read'))) continue;
       if (!client.matchesArticleTimeBox(item, query.kind || 'all', query.length || 'any')) continue;
@@ -5334,7 +5334,7 @@ export function renderBrowserAppRuntimeScript(): string {
         const currentItem = articleCache.get(request.itemId);
         const source = recommendationDetails.get(request.itemId)?.feedKey;
         if (type === 'mute_source') for (const [id, detail] of recommendationDetails) {
-          if ((source && source === detail.feedKey) || (currentItem?.origin?.streamId && currentItem.origin.streamId === articleCache.get(id)?.origin?.streamId)) excluded.add(id);
+          if ((source && source === detail.feedKey) || (currentItem?.origin?.streamId && currentItem.origin.streamId === detail.streamId)) excluded.add(id);
         }
         for (const id of excluded) { recommendationExclusions.add(id); keptItemIds.ids.delete(id); }
         for (const state of viewStates.values()) if (state.viewId==='for-you') {

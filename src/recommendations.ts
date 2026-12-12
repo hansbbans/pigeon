@@ -584,6 +584,7 @@ export async function loadTopicLearningEvents(env: Env, now: string): Promise<To
 }
 
 interface CandidateExcerptRow {
+	digest_html?: string | null;
 	id: string;
 	text_source: string | null;
 	text_source_is_html: number;
@@ -600,6 +601,7 @@ async function loadCandidateExcerpts(env: Env, itemIds: string[], digestIds: Set
 			const placeholders = itemIdChunk.map(() => '?').join(',');
 			return env.DB.prepare(
 				`SELECT id,
+				        ${digest ? 'substr(html_content, 1, ' + MAX_TOPIC_HTML_SOURCE_SIZE + ') AS digest_html,' : ''}
 				        CASE WHEN NULLIF(TRIM(text_content), '') IS NULL
 				             THEN substr(COALESCE(html_content, ''), 1, ${MAX_TOPIC_HTML_SOURCE_SIZE})
 				             ELSE substr(text_content, 1, ${digest ? MAX_RSS_TEXT_CONTENT_SIZE : MAX_TOPIC_EXCERPT_CHARS})
@@ -614,12 +616,17 @@ async function loadCandidateExcerpts(env: Env, itemIds: string[], digestIds: Set
 	);
 	for (const row of pages.flatMap((page) => page.results)) {
 		const source = row.text_source ?? '';
-		if (!row.text_source_is_html) excerpts.set(row.id, source);
-		else if (digestIds.has(row.id)) {
-			// Preserve heading and list boundaries through whitespace flattening.
-			const marked = source.replace(/<(?:h[1-4]|li)\b/gi, ' §§§ $&');
-			excerpts.set(row.id, htmlToBoundedText(marked)?.replaceAll('§§§', '\n\n') ?? '');
-		} else excerpts.set(row.id, htmlToBoundedText(source) ?? '');
+		// RSS text is whitespace-normalized at ingestion. Prefer the original
+		// structure when available, falling back to plain-text newsletter breaks.
+		if (row.digest_html && /<(?:h[1-4]|li)\b/i.test(row.digest_html)) {
+			const marked = row.digest_html.replace(/<(?:h[1-4]|li)\b/gi, ' §§§ $&');
+			const structured = htmlToBoundedText(marked)?.replaceAll('§§§', '\n\n');
+			if (structured && digestSections(structured).length) {
+				excerpts.set(row.id, structured);
+				continue;
+			}
+		}
+		excerpts.set(row.id, row.text_source_is_html ? htmlToBoundedText(source) ?? '' : source);
 	}
 	return excerpts;
 }
