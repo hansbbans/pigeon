@@ -1718,3 +1718,117 @@ test('For You includes a quiet eligible publisher beyond the forty most active',
 	const response = await nativeRequest(env, '/api/v1/recommendations?content=none');
 	assert.deepEqual((await response.json() as { items: {id: string}[] }).items.map(i => i.id), ['story-154']);
 });
+
+test('For You groups coverage before paging without combining different issues or video IDs', async () => {
+	const { env, db } = createFixture(['a', 'b', 'c', 'd'].map((id, i) => ({
+		id, feedKey: 'publisher-' + id, title: 'Daily roundup', receivedAt: minutesAgo(i), isStarred: 1,
+	})));
+	const url = db.prepare('UPDATE items SET original_url = ? WHERE id = ?');
+	url.run('https://www.example.org/story/?utm_source=foo#section', 'b');
+	url.run('https://example.org/story', 'c');
+	url.run('https://youtube.com/watch?v=one', 'a');
+	url.run('https://youtube.com/watch?v=two', 'd');
+	const first = await (await nativeRequest(env, '/api/v1/recommendations?limit=1')).json() as any;
+	assert.equal(first.totalCount, 3);
+	const second = await (await nativeRequest(env, '/api/v1/recommendations?limit=1&continuation=' + encodeURIComponent(first.continuation))).json() as any;
+	assert.equal(second.items[0].discovery.coverage[0].source, 'publisher c');
+	const all = await (await nativeRequest(env, '/api/v1/recommendations?content=none')).json() as any;
+	assert.deepEqual(all.items.map((i: any) => i.id), ['a', 'b', 'd']);
+	assert.deepEqual(second.items[0].discovery, all.items[1].discovery);
+	db.exec("UPDATE items SET is_read=1 WHERE id='c'");
+	const refreshed = await (await nativeRequest(env, '/api/v1/recommendations?limit=1&continuation=' + encodeURIComponent(first.continuation))).json() as any;
+	assert.equal(refreshed.items[0].discovery?.coverage, undefined);
+});
+
+test('an interest transfers to a related headline with no shared words, and a late digest section can win', async () => {
+	const { env } = createFixture([
+		{ id: 'liked', feedKey: 'tech', title: 'Apple Silicon processors', receivedAt: minutesAgo(200), isRead: 1 },
+		{ id: 'related', feedKey: 'industry', title: 'TSMC advances semiconductor fabrication', receivedAt: minutesAgo(180) },
+		{ id: 'rss-digest', feedKey: 'rssmixed', title: 'Daily digest', receivedAt: minutesAgo(70),
+			htmlContent: '<h2>Travel ideas</h2><p>' + 'Tourism '.repeat(340) + '</p><h2>Urban gardening</h2><p>Raised beds</p>',
+			textContent: 'Travel ideas ' + 'Tourism '.repeat(340) + ' Urban gardening Raised beds' },
+		{ id: 'digest', feedKey: 'mixed', title: 'Weekly roundup', receivedAt: minutesAgo(80),
+			textContent: 'Travel ideas\n' + 'Tourism '.repeat(340) + '\n\n## Backyard gardening\nRaised beds' },
+	]);
+	await nativeRequest(env, '/api/v1/engagement', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+		body: JSON.stringify({ events: [{ id: 'star', itemId: 'liked', type: 'star' }] }) });
+	await nativeRequest(env, '/api/v1/personalization', { method: 'PUT', headers: { 'Content-Type': 'application/json' },
+		body: JSON.stringify({ monitoredTopics: ['gardening'] }) });
+	const { items } = await (await nativeRequest(env, '/api/v1/recommendations?content=none')).json() as any;
+	assert.match(items.find((i: any) => i.id === 'related')?.explanation ?? '', /semiconductor/i);
+	assert.match(items.find((i: any) => i.id === 'rss-digest')?.explanation ?? '', /Urban gardening/);
+	assert.match(items.find((i: any) => i.id === 'digest')?.explanation ?? '', /Backyard gardening/);
+});
+
+test('scoped feedback stays out of generic topic signals, respects continuations, and can be undone', async () => {
+	const { env } = createFixture(['a', 'b', 'c', 'd'].map((id, i) => ({
+		id, feedKey: i === 0 ? 'other' : 'muted', title: 'Volcano ' + id, receivedAt: minutesAgo(i), isStarred: 1,
+	})));
+	const get = async (query = '') => (await nativeRequest(env, '/api/v1/recommendations?limit=1' + query)).json() as Promise<any>;
+	const first = await get();
+	const feedback = async (item: string, type: string) => nativeRequest(env, '/api/v1/mutations', {
+		method: 'POST', headers: { 'Content-Type': 'application/json' },
+		body: JSON.stringify({ mutations: [{ id: 'op-' + type, kind: 'feedback', feedback: type, itemIds: [item] }] }),
+	});
+	assert.equal((await feedback('b', 'mute_source')).status, 200);
+	assert.equal((await get('&continuation=' + encodeURIComponent(first.continuation))).items.length, 0);
+	assert.equal((await get()).totalCount, 1);
+	const snapshot = await (await nativeRequest(env, '/api/v1/personalization')).json() as any;
+	assert.equal(snapshot.history[0].type, 'mute_source');
+	await nativeRequest(env, '/api/v1/personalization?id=' + snapshot.history[0].id, { method: 'DELETE' });
+	assert.equal((await get()).totalCount, 4);
+	for (const type of ['hide_story', 'already_known', 'more_analysis', 'less_like_this']) {
+		assert.equal((await feedback(type === 'hide_story' ? 'b' : 'c', type)).status, 200);
+	}
+	assert.equal((await get()).totalCount, 2);
+	const events = await (await import('../src/recommendations')).loadTopicLearningEvents(env as never, new Date().toISOString());
+	assert.deepEqual(events.map(e => e.eventType), ['less_like_this']);
+});
+
+test('For You discovery is labeled once per ten across both paging formats, only after positive history', async () => {
+	const { env, db } = createFixture(Array.from({ length: 22 }, (_, i) => ({
+		id: 'read-' + i, feedKey: 'source-' + i, title: i === 21 ? 'Barbell squat' : 'Analysis of landscape ' + i,
+		receivedAt: minutesAgo(i), isStarred: i < 18 ? 1 : 0, isRead: i === 21 ? 1 : 0,
+	})));
+	await ensureDatabaseSchema(env);
+	db.exec('UPDATE items SET word_count = 1200');
+	const get = async (query: string) => (await nativeRequest(env, '/api/v1/recommendations?' + query)).json() as Promise<any>;
+	assert.equal((await get('content=none')).items.length, 18);
+	await nativeRequest(env, '/api/v1/engagement', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+		body: JSON.stringify({ events: [{ id: 'interest', itemId: 'read-21', type: 'star' }] }) });
+	const all = (await get('content=none')).items;
+	assert.equal(all.length, 20);
+	assert.deepEqual(all.flatMap((item: any, index: number) => item.discovery?.exploring ? [index] : []), [4, 14]);
+	assert.ok(all.every((item: any) => item.score > 50));
+	const first = await get('limit=7');
+	const rest = await get('limit=50&continuation=' + encodeURIComponent(first.continuation));
+	const identity = (item: any) => [item.id, item.discovery?.exploring];
+	assert.deepEqual([...first.items, ...rest.items].map(identity), all.map(identity));
+});
+
+test('known links, single-story hides and long-form preferences have distinct effects and retries are idempotent', async () => {
+	const { env, db } = createFixture(['a', 'b', 'c'].map((id, i) => ({
+		id, feedKey: 'source-' + id, title: i === 2 ? 'Analysis of snowfall' : 'Morning briefing',
+		receivedAt: minutesAgo(i), isStarred: i < 2 ? 1 : 0,
+	})));
+	await ensureDatabaseSchema(env);
+	db.exec("UPDATE items SET original_url='https://example.com/snow?utm_source=' || id WHERE id <> 'c'; UPDATE items SET word_count=1600 WHERE id='c'");
+	const ids = async () => ((await (await nativeRequest(env, '/api/v1/recommendations?content=none')).json()) as any).items.map((item: any) => item.id);
+	const feedback = async (item: string, feedback: string, id: string) => nativeRequest(env, '/api/v1/mutations', {
+		method: 'POST', headers: { 'Content-Type': 'application/json' },
+		body: JSON.stringify({ mutations: [{ id, kind: 'feedback', feedback, itemIds: [item] }] }),
+	});
+	await feedback('a', 'hide_story', 'one');
+	assert.deepEqual(await ids(), ['b']);
+	await feedback('a', 'already_known', 'one');
+	assert.deepEqual(await ids(), ['b']);
+	await feedback('a', 'already_known', 'two');
+	assert.deepEqual(await ids(), []);
+	await feedback('a', 'more_analysis', 'three');
+	await feedback('b', 'more_analysis', 'four');
+	assert.deepEqual(await ids(), ['c']);
+	const { history } = await (await nativeRequest(env, '/api/v1/personalization')).json() as any;
+	assert.equal(history.filter((row: any) => row.type === 'more_analysis').length, 1);
+	await nativeRequest(env, '/api/v1/personalization?all=1', { method: 'DELETE' });
+	assert.deepEqual(await ids(), ['a']);
+});

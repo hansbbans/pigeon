@@ -188,7 +188,7 @@ actor OfflineMutationReplayer {
 			}
 		case .feedback:
 			guard mutation.itemIds.count == 1,
-				mutation.feedback == "more_like_this" || mutation.feedback == "not_interested" else {
+				mutation.feedback.flatMap(EngagementEventType.init(rawValue:))?.isPreference == true else {
 				return "The feedback mutation is invalid."
 			}
 		case .renameFeed:

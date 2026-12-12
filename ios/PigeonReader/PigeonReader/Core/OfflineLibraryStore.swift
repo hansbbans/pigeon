@@ -1411,7 +1411,7 @@ actor OfflineLibraryStore: OfflineLibraryStoring, OfflineLibraryBootstrapProvidi
 					originalURL: article.originalURL, receivedAt: article.receivedAt,
 					isRead: article.isRead, isStarred: article.isStarred, score: article.score,
 					confidence: article.confidence, sampleCount: article.sampleCount,
-					explanation: article.explanation, learningState: article.learningState,
+					explanation: article.explanation, learningState: article.learningState, discovery: article.discovery,
 					isPaywalled: article.isPaywalled,
 					length: article.length,
 					saved: article.saved,
@@ -1711,6 +1711,7 @@ actor OfflineLibraryStore: OfflineLibraryStoring, OfflineLibraryBootstrapProvidi
 				sampleCount: existing?.article.sampleCount ?? 0,
 				explanation: existing?.article.explanation ?? "From \(source)",
 				learningState: existing?.article.learningState ?? "Synced article",
+				discovery: existing?.article.discovery,
 				// The version and the flag describe the body, so they follow whichever
 				// body is kept. An older server sends a body without its version.
 				contentVersion: shouldPreserveBody ? existing?.article.contentVersion : payload.contentVersion,
@@ -2061,7 +2062,7 @@ actor OfflineLibraryStore: OfflineLibraryStoring, OfflineLibraryBootstrapProvidi
 			confidence: article.confidence,
 			sampleCount: article.sampleCount,
 			explanation: article.explanation,
-			learningState: article.learningState,
+			learningState: article.learningState, discovery: article.discovery,
 			isBodyPruned: article.isBodyPruned,
 			// The version names the body held here. Dropping it made every launch
 			// download each collection's first page of bodies again.
@@ -2445,7 +2446,7 @@ actor OfflineLibraryStore: OfflineLibraryStoring, OfflineLibraryBootstrapProvidi
 			confidence: article.confidence,
 			sampleCount: article.sampleCount,
 			explanation: article.explanation,
-			learningState: article.learningState,
+			learningState: article.learningState, discovery: article.discovery,
 			isBodyPruned: article.isBodyPruned,
 			// The version names the body held here. Dropping it made every launch
 			// download each collection's first page of bodies again.

@@ -349,9 +349,7 @@ struct ArticleReaderControlsBar: View {
 				}
 				.keyboardShortcut("s", modifiers: .command)
 
-				Button("Not interested", systemImage: "hand.thumbsdown") {
-					Task { await model.recordPreference(.notInterested, for: article) }
-				}
+				ArticlePreferenceActions(article: article)
 			}
 			.accessibilityHint("Trains the recommendation engine")
 			.accessibilityIdentifier("article-rec-engine")
@@ -421,6 +419,33 @@ struct ArticleReaderControlsBar: View {
 				return
 			}
 			_ = saveState.complete(request, with: error.localizedDescription)
+		}
+	}
+}
+
+struct ArticlePreferenceActions: View {
+	@Environment(ReaderAppModel.self) private var model
+	let article: Recommendation
+
+	var body: some View {
+		Button("Less about this topic", systemImage: "minus.circle") {
+			Task { await model.recordPreference(.lessLikeThis, for: article) }
+		}
+		Button("More long-form analysis", systemImage: "text.alignleft") {
+			Task { await model.recordPreference(.moreAnalysis, for: article) }
+		}
+		Divider()
+		Button("Hide this story", systemImage: "eye.slash") {
+			Task { await model.recordPreference(.hideStory, for: article) }
+		}
+		Button("I already know this", systemImage: "checkmark.circle") {
+			Task { await model.recordPreference(.alreadyKnown, for: article) }
+		}
+		Button("Not interested", systemImage: "hand.thumbsdown") {
+			Task { await model.recordPreference(.notInterested, for: article) }
+		}
+		Button("Mute source in For You", systemImage: "speaker.slash") {
+			Task { await model.recordPreference(.muteSource, for: article) }
 		}
 	}
 }

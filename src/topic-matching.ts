@@ -332,6 +332,7 @@ function eventWeight(eventType: string): number {
 		case 'save': return 8;
 		case 'active_reading': return 2;
 		case 'skip': return SKIP_WEIGHT;
+		case 'less_like_this': return -6;
 		case 'not_interested': return -10;
 		case 'unstar': return -3;
 		default: return 0;

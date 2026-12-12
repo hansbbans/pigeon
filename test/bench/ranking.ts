@@ -1,3 +1,4 @@
+import { scope } from '../../src/recommendation-feedback';
 // Compare displayed order, newest first and the Worker ranker on the same
 // impressions. Only SELECTs reach D1. All playback state is in memory.
 import { execFileSync } from 'node:child_process';
@@ -62,6 +63,7 @@ export async function compareSessions({ items, impressions, events }: Snapshot, 
 		const outcomes = Map.groupBy(ordered, event => event.item_id);
 		const stars = new Set<string>();
 		const rejected = new Set<string>();
+		const muted = new Set<string>();
 		const saves = items.filter(i => i.feed_key === SAVED_FEED_KEY && i.extraction_state === 'done');
 		const enable = database.prepare("UPDATE items SET extraction_state = 'done' WHERE id = ? AND extraction_state IS NULL");
 		let cursor = 0;
@@ -75,7 +77,10 @@ export async function compareSessions({ items, impressions, events }: Snapshot, 
 					e.duration_seconds, e.scroll_depth ?? null, e.metadata_json ?? null);
 				if (e.event_type === 'star') stars.add(e.item_id);
 				if (e.event_type === 'unstar') stars.delete(e.item_id);
-				if (e.event_type === 'not_interested') rejected.add(e.item_id);
+				if (e.event_type === 'not_interested') {
+					if (e.metadata_json === scope('mute_source')) muted.add(item.feed_key);
+					else if (e.metadata_json !== scope('less_like_this')) rejected.add(e.item_id);
+				}
 			}
 			for (const save of saves) if (Date.parse(save.received_at) < Date.parse(now)) enable.run(save.id);
 			const reads = new Set<string>();
@@ -91,7 +96,7 @@ export async function compareSessions({ items, impressions, events }: Snapshot, 
 					result.missing++;
 					return [];
 				}
-				if (item.feed_key === SAVED_FEED_KEY) return [];
+				if (item.feed_key === SAVED_FEED_KEY || muted.has(item.feed_key)) return [];
 				const start = Date.parse(row.occurred_at);
 				const end = Math.min(start + 3_600_000, nextShown.get(row) ?? Infinity);
 				let seconds = 0;
@@ -99,12 +104,12 @@ export async function compareSessions({ items, impressions, events }: Snapshot, 
 					const at = Date.parse(e.occurred_at);
 					if (at < start || at >= end) continue;
 					if (e.event_type === 'active_reading') seconds += e.duration_seconds ?? 0;
-					if (e.event_type === 'star' || e.event_type === 'more_like_this') liked.add(id);
+					if (e.event_type === 'star' || (e.event_type === 'more_like_this' && !e.metadata_json)) liked.add(id);
 				}
 				if (seconds >= 15) reads.add(id);
 				return [{ id, title: item.subject, received_at: received, feed_key: item.feed_key, is_starred: Number(stars.has(id)),
 					word_count: item.word_count ?? null, media_kind: item.media_kind ?? null, duration_seconds: item.duration_seconds ?? null,
-					rowid: seen.size, source: '', author: null, original_url: null, content_version: 0, is_read: 0 }];
+					rowid: seen.size, source: item.feed_key, author: null, original_url: item.original_url ?? null, content_version: 0, is_read: 0 }];
 			});
 			if (!candidates.length) continue;
 			const ranked = await rankCandidates({ DB: db } as never, candidates, 'for-you', 50, now);
@@ -149,7 +154,7 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
 	const events = select<Event>(`SELECT id, item_id, event_type, occurred_at, duration_seconds, scroll_depth, metadata_json
 		FROM engagement_events WHERE item_id IS NOT NULL AND occurred_at >= '${history}'`);
 	const items = select<Item>(`SELECT id, feed_key, subject, received_at, word_count, media_kind, duration_seconds, original_url,
-		extraction_state, substr(text_content,1,2000) text_content,
+		extraction_state, substr(text_content,1,8000) text_content,
 		CASE WHEN nullif(trim(text_content),'') IS NULL THEN substr(html_content,1,8000) ELSE '' END html_content
 		FROM items WHERE id IN (SELECT item_id FROM reading_log WHERE occurred_at >= '${since}')
 		OR id IN (SELECT item_id FROM engagement_events WHERE occurred_at >= '${history}')

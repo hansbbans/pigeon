@@ -1854,3 +1854,42 @@ test('a kept Unread row survives loading the next membership page at its sorted 
 	assert.deepEqual(ids, [...firstPage, ...Array.from({ length: 11 }, (_, index) => String(11 - index)), '62']);
 	assert.equal(articleRowIsRead(harness, keptId), true);
 });
+
+test('For You displays safe alternate links and removes all visible rows of a muted source', async t => {
+	const discovery = { exploring: true, coverage: [
+		{ id: 'alt', source: 'Other', url: 'https://news.example.com/story' },
+		{ id: 'bad', source: 'No link', url: 'javascript:alert(1)' },
+	] };
+	const { database, harness } = await createStatefulArticleBrowser({ fetchOverride: async (input, init, next) =>
+		input.startsWith('/api/v1/recommendations?') ? Response.json({
+			items: [{ ...recommendationFixture(1), discovery }, recommendationFixture(2)], continuation: null,
+		}) : next() });
+	t.after(() => database.close());
+	findListButtonByViewId(harness.elements.get('views-list'), 'for-you')!.dispatch('click');
+	await waitForBrowserCondition(() => harness.elements.get('reader-title')!.textContent === 'Recommended 1', 100);
+	const links = harness.elements.get('reader-coverage')!.querySelectorAll('a');
+	assert.deepEqual(links.map(link => link.textContent), ['Other']);
+	harness.elements.get('mute_source')!.dispatch('click');
+	await waitForBrowserCondition(() => harness.elements.get('reader-action-status')!.textContent === 'Source muted in For You.', 100);
+	assert.equal(harness.elements.get('articles-list')!.children.length, 0);
+	assert.equal(database.prepare("SELECT COUNT(*) AS count FROM engagement_events WHERE json_extract(metadata_json, '$.preference')='mute_source'").get()!.count, 1);
+});
+
+test('muting in All removes cached For You rows from that stream even before their bodies load', async t => {
+	const { database, harness } = await createStatefulArticleBrowser({
+		seed: seedForYouPool(205),
+		fetchOverride: async (input, init, next) => input.startsWith('/api/v1/recommendations?')
+			? Response.json({ content: 'none', continuation: null, totalCount: 205, items: forYouPoolMetadata(205) }) : next(),
+	});
+	t.after(() => database.close());
+	const select = (view: string) => findListButtonByViewId(harness.elements.get('views-list'), view)!.dispatch('click');
+	select('for-you');
+	await waitForBrowserCondition(() => harness.elements.get('articles-list')!.children.length >= 100, 400);
+	select('all');
+	await waitForBrowserCondition(() => harness.elements.get('reader-title')!.textContent.startsWith('Story '), 300);
+	harness.elements.get('mute_source')!.dispatch('click');
+	await waitForBrowserCondition(() => harness.elements.get('reader-action-status')!.textContent === 'Source muted in For You.', 200);
+	select('for-you');
+	await flushBrowserTasks();
+	assert.equal(harness.elements.get('articles-list')!.children.length, 0);
+});

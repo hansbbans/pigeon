@@ -178,3 +178,16 @@ test('recommendation sessions evict the oldest snapshot at the entry or aggregat
 	assert.equal(byteBound.create('2026-10-04T12:00:00.000Z', [snapshotEntry('x'.repeat(bytes * 2))]), null);
 	assert.ok(byteBound.get(latest), 'an oversized new snapshot preserves current sessions');
 });
+
+test('discovery survives a restart with only IDs for alternate coverage', () => {
+	const { storage } = durableSessionStorage();
+	const entry = {
+		...snapshotEntry('one'),
+		discovery: { exploring: true, coverage: [{ id: 'two', source: 'Other', url: 'https://other.example/story' }] },
+	};
+	const id = new RecommendationSessions({ storage }).create('2026-10-04T12:00:00.000Z', [entry]);
+	assert.ok(id);
+	assert.deepEqual(new RecommendationSessions({ storage }).get(id)?.entries[0].discovery, {
+		exploring: true, coverage: [{ id: 'two' }],
+	});
+});

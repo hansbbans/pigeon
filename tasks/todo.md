@@ -348,3 +348,13 @@ Branch `claude/sticky-read`, worktree `~/code/pigeon-sticky-read`. Opening a sto
 - [x] Compare rankings using historical impressions and subsequent reading.
 
 Review. Reproduced all five initial regressions before the fix. Checked the ranking and reset against SQLite, compared recommendations on read-only production data and ran historical replay. The small For You sample cannot establish an improvement in readership.
+
+# For You discovery (2026-12-12)
+
+- [x] Age individual stories by shelf life and match digest sections independently.
+- [x] Match separate interests with local semantic vectors and explicit feedback.
+- [x] Group duplicate coverage before paging and surface other versions.
+- [x] Label stable discovery picks and add scoped feedback on web and iOS.
+- [x] Verify Worker, replay, web controls and iOS locally.
+
+Review note. Checked the same ranking with and without bodies, persisted page order across restart, feedback scope and undo, and the five-run discovery tests. The existing recommendations Durable Object keeps headline vectors local. No schema change or external model is required. Review caught flattened RSS sections, feed aliases in iOS, metadata-only web rows and asymmetric tracking links. Fixed all four. The Worker suite passed with 1,397 tests, the dedicated simulator passed 1,208 unit tests and the local web check covered 39 pages plus three feedback menu screenshots. Read-only historical replay had one meaningful read across six For You sessions, too little to claim an improvement.

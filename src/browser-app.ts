@@ -313,6 +313,11 @@ ${inlineScripts}
                         <hr />
                         <button class="menu-item" id="more-like-button" type="button" disabled>More like this</button>
                         <button class="menu-item" id="not-interested-button" type="button" disabled>Not interested</button>
+                        <button class="menu-item" data-preference="less_like_this" type="button" disabled>Less about this topic</button>
+                        <button class="menu-item" data-preference="more_analysis" type="button" disabled>More long-form analysis</button>
+                        <button class="menu-item" data-preference="hide_story" type="button" disabled>Hide this story</button>
+                        <button class="menu-item" data-preference="already_known" type="button" disabled>I already know this</button>
+                        <button class="menu-item" data-preference="mute_source" type="button" disabled>Mute source in For You</button>
                       </div>
                     </details>
                   </div>
@@ -325,6 +330,7 @@ ${inlineScripts}
                     </div>
                     <strong id="reader-title" tabindex="-1">Select an article</strong>
                     <p class="panel-note" id="reader-meta"></p>
+                    <p class="panel-note hidden" id="reader-coverage"></p>
                     <p id="reader-reading-status" role="status" aria-live="polite"></p>
                     <div class="saved-extraction hidden" id="saved-extraction-panel">
                       <p id="saved-extraction-status" role="status" aria-live="polite"></p>
@@ -529,6 +535,8 @@ export function renderBrowserAppRuntimeScript(): string {
   const libraryContent = document.getElementById('library-content');
   const readerActionStatus = document.getElementById('reader-action-status');
   const readerTitle = document.getElementById('reader-title');
+  const readerCoverage = document.getElementById('reader-coverage');
+  const preferenceButtons = Array.from(document.querySelectorAll('[data-preference]'));
   const readerMeta = document.getElementById('reader-meta');
   const readerFrame = document.getElementById('reader-frame');
   const readerPlayerShell = document.getElementById('reader-player-shell');
@@ -643,7 +651,7 @@ export function renderBrowserAppRuntimeScript(): string {
   let pendingSavedRemoval = null;
   let recommendationSort = 'recommended';
   let recommendationEpoch = 0;
-  let recommendationExclusions = new Set(); let acknowledgedResetGeneration = 0;
+  let recommendationExclusions = new Set();
   let recommendationDetails = new Map();
   let personalizationService = null;
   let personalizationPanel = null;
@@ -1866,7 +1874,7 @@ export function renderBrowserAppRuntimeScript(): string {
 
     if (personalizationService) personalizationService.destroy();
     personalizationService = null; personalizationPanel = null; pendingFeedback = null;
-    recommendationEpoch++; recommendationExclusions.clear(); acknowledgedResetGeneration=0; recommendationDetails.clear(); recommendationSort = 'recommended';
+    recommendationEpoch++; recommendationExclusions.clear(); recommendationDetails.clear(); recommendationSort = 'recommended';
     closeLibraryPanel();
     accountGeneration += 1;
     keyboardRevealSelection = null;
@@ -2046,6 +2054,7 @@ export function renderBrowserAppRuntimeScript(): string {
     const metadata = {};
     if (logView.stream) metadata.stream = logView.stream;
     const recommendation = logView.view === 'for-you' ? recommendationDetails.get(card.id) : null;
+    if (recommendation?.discovery?.exploring) metadata.exploring = true;
     if (typeof recommendation?.score === 'number') metadata.score = recommendation.score;
     if (typeof recommendation?.rank === 'number') metadata.rank = recommendation.rank;
     // Position says nothing about the ranker once the reader re-sorts For You.
@@ -3525,7 +3534,7 @@ export function renderBrowserAppRuntimeScript(): string {
       copy.appendChild(createArticleTitle(entry, isStarred));
       if (!isCompact && getActiveView()?.kind === 'recommended' && recommendationDetails.has(entry.id)) {
         const detail = recommendationDetails.get(entry.id);
-        copy.appendChild(createNode('span', {classNames:['article-meta'], text: 'Score ' + Number(detail.score || 0).toFixed(1) + (detail.explanation ? ' · ' + (typeof detail.explanation === 'string' ? detail.explanation : JSON.stringify(detail.explanation)) : '')}));
+        copy.appendChild(createNode('span', {classNames:['article-meta'], text: (detail.discovery?.exploring ? 'Exploring · ' : '') + (detail.discovery?.coverage?.length ? '+' + detail.discovery.coverage.length + ' other versions · ' : '') + 'Score ' + Number(detail.score || 0).toFixed(1) + (detail.explanation ? ' · ' + (typeof detail.explanation === 'string' ? detail.explanation : JSON.stringify(detail.explanation)) : '')}));
       }
       if (articleListMode !== 'titles' && !isCompact && entry.preview) {
         copy.appendChild(createNode('span', { classNames: ['article-preview'], text: entry.preview }));
@@ -4839,6 +4848,27 @@ export function renderBrowserAppRuntimeScript(): string {
   function renderReader() {
     renderArticleActions();
     setReaderEmpty(!selectedItemId);
+    readerCoverage.textContent = '';
+    const discovery = activeViewId === 'for-you' && recommendationDetails.get(selectedItemId)?.discovery;
+    readerCoverage.classList.toggle('hidden', !discovery?.coverage?.length);
+    if (discovery?.coverage?.length) {
+      readerCoverage.textContent = 'Also covered by ';
+      discovery.coverage.forEach((story, index) => {
+        if (index) readerCoverage.appendChild(document.createTextNode(', '));
+        let url;
+        try { url = new URL(story.url); } catch (_) {}
+        if (!url || !['http:', 'https:'].includes(url.protocol) || url.username || url.password) {
+          readerCoverage.appendChild(document.createTextNode(story.source));
+          return;
+        }
+        const link = document.createElement('a');
+        link.textContent = story.source;
+        link.href = url.href;
+        link.target = '_blank';
+        link.rel = 'noopener noreferrer';
+        readerCoverage.appendChild(link);
+      });
+    }
     savedExtractionPanel.classList.add('hidden');
     if (!selectedItemId) {
       readerSourceLabel.textContent = '';
@@ -5241,7 +5271,7 @@ export function renderBrowserAppRuntimeScript(): string {
       }
       if (!mergedId) continue;
       const item = articleCache.get(mergedId) || articleMetadataCache.get(mergedId);
-      recommendationDetails.set(id,{score:entry.score,explanation:entry.explanation,matchedTopics:entry.matchedTopics,published:item.published,rank:rank++});
+      recommendationDetails.set(id,{feedKey:entry.feedKey,streamId:subscription?.id,discovery:entry.discovery,score:entry.score,explanation:entry.explanation,matchedTopics:entry.matchedTopics,published:item.published,rank:rank++});
       if ((query.filter === 'unread' && getArticleState(item,'read')) ||
           (query.filter === 'read' && !getArticleState(item,'read'))) continue;
       if (!client.matchesArticleTimeBox(item, query.kind || 'all', query.length || 'any')) continue;
@@ -5283,7 +5313,7 @@ export function renderBrowserAppRuntimeScript(): string {
     if (service && !personalizationPanel) personalizationPanel = service.mount({container:personalizationContent,
       onChanged:async()=>{
         recommendationEpoch++;
-        if(service.getResetGeneration()!==acknowledgedResetGeneration){acknowledgedResetGeneration=service.getResetGeneration();recommendationExclusions.clear();}
+        recommendationExclusions.clear();
         for(const key of inFlightMembershipRequests.keys()) if(key.includes('for-you'))inFlightMembershipRequests.delete(key);
         for (const [key,state] of viewStates) if (state.viewId === 'for-you') viewStates.delete(key);
         if (activeViewId === 'for-you') await loadActiveView();
@@ -5299,20 +5329,38 @@ export function renderBrowserAppRuntimeScript(): string {
     try {
       await service.feedback(request.itemId,type);
       if (!current()) return;
-      if (type === 'not_interested') {
-        recommendationExclusions.add(request.itemId);
-        keptItemIds.ids.delete(request.itemId);
+      if (['not_interested', 'hide_story', 'already_known', 'mute_source'].includes(type)) {
+        const excluded = new Set([request.itemId]);
+        const currentItem = articleCache.get(request.itemId);
+        const source = recommendationDetails.get(request.itemId)?.feedKey;
+        if (type === 'mute_source') for (const [id, detail] of recommendationDetails) {
+          if ((source && source === detail.feedKey) || (currentItem?.origin?.streamId && currentItem.origin.streamId === detail.streamId)) excluded.add(id);
+        }
+        for (const id of excluded) { recommendationExclusions.add(id); keptItemIds.ids.delete(id); }
         for (const state of viewStates.values()) if (state.viewId==='for-you') {
-          state.itemIds=state.itemIds.filter(id=>id!==request.itemId); state.confirmedItemIds.delete(request.itemId);
+          state.itemIds=state.itemIds.filter(id=>!excluded.has(id));
+          for (const id of excluded) state.confirmedItemIds.delete(id);
           state.hasMembership=true; state.continuation=''; state.membershipEpoch++; state.rootRequestId=++membershipRootRequestId;
         }
-        if (activeViewId==='for-you') { heldReaderArticle={itemId:request.itemId,viewId:activeViewId,queryKey:getViewQueryKey(activeViewId)}; itemIds=itemIds.filter(id=>id!==request.itemId); renderArticles(); }
+        if (activeViewId==='for-you') {
+          if (excluded.has(selectedItemId)) heldReaderArticle={itemId:selectedItemId,viewId:activeViewId,queryKey:getViewQueryKey(activeViewId)};
+          itemIds=itemIds.filter(id=>!excluded.has(id));
+          renderArticles();
+        }
       }
-      if (request.selectionId===readerActionSelectionId) readerActionMessage=type==='more_like_this'?'Preference saved: more like this.':'Preference saved: not interested.';
+      if (request.selectionId===readerActionSelectionId) readerActionMessage={
+        more_like_this:'Preference saved: more like this.', not_interested:'Preference saved: not interested.',
+        mute_source:'Source muted in For You.', less_like_this:'You’ll see less about this topic.',
+        more_analysis:'You’ll see more long-form analysis.', hide_story:'Hidden from For You.', already_known:'Marked as already known.'
+      }[type];
     } catch (error) {
       if (current() && error?.code!=='personalization_superseded' && request.selectionId===readerActionSelectionId) readerActionMessage='Could not save preference. Try again.';
     } finally { if (pendingFeedback===request) {pendingFeedback=null; renderArticleActions();} }
   }
+  for (const button of preferenceButtons) button.addEventListener('click', () => {
+    document.getElementById('article-actions-menu').open = false;
+    void sendArticleFeedback(button.dataset.preference);
+  });
   moreLikeButton.addEventListener('click',()=>{void sendArticleFeedback('more_like_this');});
   notInterestedButton.addEventListener('click',()=>{void sendArticleFeedback('not_interested');});
 
@@ -5767,6 +5815,7 @@ export function renderBrowserAppRuntimeScript(): string {
       !articleCache.has(selectedItemId) || Boolean(pendingArticleMutation);
     moreLikeButton.disabled = disabled || isOfflineReading() || Boolean(pendingFeedback) || Boolean(personalizationService?.isResetting());
     notInterestedButton.disabled = moreLikeButton.disabled;
+    for (const button of preferenceButtons) button.disabled = moreLikeButton.disabled;
     markUnreadButton.disabled = disabled;
     markUnreadButton.setAttribute('aria-disabled', disabled ? 'true' : 'false');
     markUnreadButton.setAttribute('aria-busy', isPending && pendingArticleMutation.field === 'read' ? 'true' : 'false');

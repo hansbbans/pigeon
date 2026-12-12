@@ -136,6 +136,11 @@ nonisolated struct PersonalizationHistoryEntry: Codable, Equatable, Identifiable
 	var eventTitle: String {
 		switch type {
 		case "more_like_this": "More like this"
+		case "mute_source": "Source muted in For You"
+		case "already_known": "Already known"
+		case "hide_story": "Story hidden"
+		case "less_like_this": "Less about this topic"
+		case "more_analysis": "More long-form analysis"
 		case "not_interested": "Not interested"
 		case "explicit_open": "Opened story"
 		case "active_reading": "Active reading"

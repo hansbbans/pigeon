@@ -444,6 +444,7 @@ export async function createBrowserHarness(options?: {
 		['library-content', createElement('', [], 'div', registerFocus)],
 		['reader-action-status', createElement('', [], 'p', registerFocus)],
 		['reader-title', createElement('', [], 'strong', registerFocus)],
+		['reader-coverage', createElement('', ['hidden'], 'p', registerFocus)],
 		['reader-meta', createElement('', [], 'p', registerFocus)],
 		['reader-player-shell', createElement('', ['hidden'], 'section', registerFocus)],
 		['reader-player-container', createElement('', [], 'div', registerFocus)],
@@ -457,6 +458,11 @@ export async function createBrowserHarness(options?: {
 		['articles-panel', createElement('', [], 'section', registerFocus)],
 		['reader-panel', createElement('', [], 'article', registerFocus)],
 	]);
+	for (const type of ['hide_story', 'already_known', 'mute_source', 'less_like_this', 'more_analysis']) {
+		const button = createElement('', [], 'button', registerFocus);
+		button.dataset.preference = type;
+		elements.set(type, button);
+	}
 	// The three panels hold the elements focus can be in, so code can tell which panel has it.
 	for (const [panel, ids] of [
 		['feeds-panel', ['sidebar-unread-filter-button', 'home-list', 'views-list', 'folders-list', 'feeds-list', 'sidebar-show-all-button']],
@@ -648,6 +654,9 @@ export async function createBrowserHarness(options?: {
 			},
 			implementation: { createHTMLDocument: () => ({ documentElement: null }) },
 			createTextNode(text: string) { const node = createElement(); node.textContent = text; return node; },
+			querySelectorAll(selector: string) {
+				return selector === '[data-preference]' ? [...elements.values()].filter(element => element.dataset.preference) : [];
+			},
 			getElementById(id: string) {
 				const element = elements.get(id);
 				if (!element) {

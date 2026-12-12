@@ -44,6 +44,7 @@ nonisolated struct ReadingLogEvent: Codable, Equatable, Identifiable, Sendable {
 nonisolated struct ReadingLogMetadata: Codable, Equatable, Sendable {
 	/// The recommendation score of a For You row.
 	var score: Int? = nil
+	var exploring: Bool? = nil
 	/// The stream id of a feed or folder list.
 	var stream: String? = nil
 	/// The kind of row that showed the story where a list has more than one
@@ -55,7 +56,7 @@ nonisolated struct ReadingLogMetadata: Codable, Equatable, Sendable {
 	/// read rows set `row` to `compact`, also as on the web.
 	var section: String? = nil
 
-	var isEmpty: Bool { score == nil && stream == nil && row == nil && section == nil }
+	var isEmpty: Bool { score == nil && exploring == nil && stream == nil && row == nil && section == nil }
 }
 
 /// Which list an impression came from, in the reading log's terms.

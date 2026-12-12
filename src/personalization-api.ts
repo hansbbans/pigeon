@@ -1,3 +1,4 @@
+import { scope } from './recommendation-feedback';
 import type { Env } from './types';
 import { apiTimestamp } from './timestamps';
 import {
@@ -64,15 +65,21 @@ interface HistoryPage {
 }
 
 async function loadHistoryPage(env: Env, limit: number, cursor?: HistoryCursor): Promise<HistoryPage> {
+	// Keep ongoing controls reachable for undo. Export must stay in cursor order.
+	const priority = limit === HISTORY_SCREEN_LIMIT
+		? `CASE WHEN e.metadata_json IN ('${scope('mute_source')}', '${scope('more_analysis')}') THEN 0 ELSE 1 END,`
+		: '';
 	const statement = env.DB.prepare(
-		`SELECT e.id, e.item_id, e.event_type, e.feed_key, e.occurred_at,
+		`SELECT e.id, e.item_id,
+		        COALESCE(CASE WHEN json_valid(e.metadata_json) THEN json_extract(e.metadata_json, '$.preference') END, e.event_type) AS event_type,
+		        e.feed_key, e.occurred_at,
 		        i.subject AS title, COALESCE(f.custom_title, f.display_name) AS source
 		   FROM engagement_events e
 		   LEFT JOIN items i ON i.id = e.item_id
 		   LEFT JOIN feeds f ON f.feed_key = e.feed_key
 		  WHERE e.event_type <> 'bulk_mark_all_read'
 		  ${cursor ? 'AND (e.occurred_at, e.id) < (?, ?)' : ''}
-		  ORDER BY e.occurred_at DESC, e.id DESC
+		  ORDER BY ${priority} e.occurred_at DESC, e.id DESC
 		  LIMIT ?`,
 	);
 	const { results } = await (cursor

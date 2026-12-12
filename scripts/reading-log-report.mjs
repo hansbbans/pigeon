@@ -39,18 +39,19 @@ export function reportQueries(since) {
 	     WHERE event_type = 'active_reading' AND occurred_at > '${since}'
 	     GROUP BY item_id HAVING SUM(duration_seconds) >= 15
 	   ), shown AS (
-	     SELECT id, item_id, view, position, json_extract(metadata_json, '$.sort') AS sort
+	     SELECT id, item_id, view, position, json_extract(metadata_json, '$.sort') AS sort,
+	            json_extract(metadata_json, '$.exploring') AS exploring
 	     FROM reading_log WHERE event_type = 'impression' AND occurred_at > '${since}'
 	   )`;
 	return {
 		impressionsByClient: `SELECT client_family AS client, COUNT(*) AS impressions, MAX(occurred_at) AS latest
 		   FROM reading_log WHERE event_type = 'impression' AND occurred_at > '${since}'
 		   GROUP BY client_family ORDER BY client_family`,
-		engagementByKind: `SELECT client_family AS client, event_type AS kind, COUNT(*) AS events, MAX(occurred_at) AS latest
+		engagementByKind: `SELECT client_family AS client, COALESCE(json_extract(metadata_json, '$.preference'), event_type) AS kind, COUNT(*) AS events, MAX(occurred_at) AS latest
 		   FROM engagement_events
 		   WHERE occurred_at > '${since}'
 		     AND event_type IN ('explicit_open', 'active_reading', 'scroll_depth', 'outbound_link', 'star', 'more_like_this', 'not_interested')
-		   GROUP BY client_family, event_type ORDER BY client_family, events DESC`,
+		   GROUP BY client_family, kind ORDER BY client_family, events DESC`,
 		byWeek: `SELECT week,
 		        SUM(kind = 'impression') AS impressions,
 		        COUNT(DISTINCT CASE WHEN kind = 'impression' THEN item_id END) AS items_shown,
@@ -85,6 +86,14 @@ export function reportQueries(since) {
 		   LEFT JOIN reads ON reads.item_id = opens.item_id
 		   WHERE shown.view = 'for-you' AND shown.sort IS NULL
 		   GROUP BY 1 ORDER BY MIN(shown.position)`,
+		discovery: `${attributed}
+		   SELECT COUNT(DISTINCT shown.id) AS times_shown,
+		          COUNT(DISTINCT CASE WHEN opens.item_id IS NOT NULL THEN shown.id END) AS opened_from_here,
+		          COUNT(DISTINCT CASE WHEN reads.item_id IS NOT NULL THEN shown.id END) AS of_those_read_15s
+		   FROM shown
+		   LEFT JOIN opens ON opens.impression_id = shown.id
+		   LEFT JOIN reads ON reads.item_id = opens.item_id
+		   WHERE shown.view = 'for-you' AND shown.sort IS NULL AND shown.exploring = 1`,
 		totals: `${attributed}
 		   SELECT (SELECT COUNT(DISTINCT item_id) FROM shown) AS items_shown,
 		          (SELECT COUNT(DISTINCT item_id) FROM opens) AS items_opened,
@@ -137,6 +146,7 @@ function main() {
 	table('By week', query(queries.byWeek));
 	table('Shown versus opened, by the list the open came from', query(queries.byView));
 	table('For You in its ranked order: are higher positions opened more?', query(queries.forYouByPosition));
+	table('Labeled Exploring picks in server order', query(queries.discovery));
 	const [totals] = query(queries.totals);
 	console.log(`\nTotals: ${totals.items_shown} articles shown, ${totals.items_opened} opened, ${totals.items_read_15s} read for 15 seconds or more.`);
 	if (totals.opened_without_impression > 0) {

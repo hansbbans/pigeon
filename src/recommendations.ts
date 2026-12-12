@@ -1,3 +1,5 @@
+import { digestSections, groupCoverage, placeDiscovery, semanticInterests, storyKind, storyURL, type Discovery } from './discovery';
+import { scope } from './recommendation-feedback';
 import { ENGAGEMENT_EVENT_TYPES, READER_OPENED_READ_METADATA } from './engagement';
 import { scoreRecommendation, type ScoringEventType, type SignalSummary } from './scoring';
 import { googleReaderItemId } from './item-identity';
@@ -6,6 +8,7 @@ import {
 	buildTopicProfile,
 	MAX_TOPIC_EXCERPT_CHARS,
 	scoreTopicPool,
+	scoreTopics,
 	type TopicLearningEvent,
 } from './topic-matching';
 import { loadMonitoredTopics, SAVE_RESET_META_KEY } from './topic-preferences';
@@ -116,6 +119,7 @@ function parseLimit(raw: string | null, defaultLimit = 30): number {
 }
 
 interface RecommendationSnapshotEntry {
+	discovery?: Pick<Discovery, 'exploring' | 'section'> & { coverage?: { id: string }[] };
 	id: string;
 	score: number;
 	confidence: number;
@@ -162,7 +166,12 @@ function validSnapshotEntry(value: unknown): value is RecommendationSnapshotEntr
 		&& [entry.score, entry.confidence, entry.sampleCount, entry.topicStrength]
 			.every((number) => typeof number === 'number' && Number.isFinite(number))
 		&& Array.isArray(entry.matchedTopics) && entry.matchedTopics.every((topic) => typeof topic === 'string')
-		&& Object.keys(entry).length === 8;
+		&& (entry.discovery === undefined || (entry.discovery && typeof entry.discovery === 'object'
+			&& (entry.discovery.section === undefined || typeof entry.discovery.section === 'string')
+			&& (entry.discovery.exploring === undefined || entry.discovery.exploring === true)
+			&& (entry.discovery.coverage === undefined || (Array.isArray(entry.discovery.coverage) && entry.discovery.coverage.length <= 4
+				&& entry.discovery.coverage.every(row => typeof row?.id === 'string' && Object.keys(row).length === 1)))))
+		&& Object.keys(entry).length === (entry.discovery === undefined ? 8 : 9);
 }
 
 /** Per-object, bounded metadata only. Article bodies never enter this store. */
@@ -276,8 +285,9 @@ export class RecommendationSessions {
 	create(now: string, ranked: RecommendationSnapshotEntry[]): string | null {
 		this.prune();
 		if (ranked.length > MAX_RECOMMENDATION_CANDIDATES) return null;
-		const entries = ranked.map(({ id, score, confidence, sampleCount, explanation, learningState, matchedTopics, topicStrength }) =>
-			({ id, score, confidence, sampleCount, explanation, learningState, matchedTopics, topicStrength }));
+		const entries = ranked.map(({ id, score, confidence, sampleCount, explanation, learningState, matchedTopics, topicStrength, discovery }) =>
+			({ id, score, confidence, sampleCount, explanation, learningState, matchedTopics, topicStrength,
+				...(discovery ? { discovery: { ...discovery, coverage: discovery.coverage?.map(({ id }) => ({ id })) } } : {}) }));
 		const bytes = new TextEncoder().encode(snapshotPayload({ now, entries })).byteLength;
 		if (bytes > this.maxBytes || this.maxSessions < 1) return null;
 		const next = new Map(this.snapshots);
@@ -402,6 +412,7 @@ async function loadItemSignals(
 					SELECT item_id, feed_key, event_type, duration_seconds, scroll_depth
 					  FROM engagement_events
 					 WHERE event_type <> 'bulk_mark_all_read'
+					   AND (event_type NOT IN ('not_interested','more_like_this') OR metadata_json IS NULL)
 					   AND feed_key IN (${placeholders})
 					 ORDER BY occurred_at DESC, id DESC
 					 LIMIT ${MAX_SIGNAL_HISTORY_ROWS}
@@ -488,9 +499,10 @@ export async function loadTopicLearningEvents(env: Env, now: string): Promise<To
 	// per-request query budget. Every value here is a constant, so nothing is bound.
 	const { results } = await env.DB.prepare(
 		`WITH recent_topic_events AS (
-			SELECT e.item_id, e.event_type, e.occurred_at
+			SELECT e.item_id, CASE WHEN e.metadata_json = '${scope('less_like_this')}' THEN 'less_like_this' ELSE e.event_type END AS event_type, e.occurred_at
 			  FROM engagement_events e
 			 WHERE e.event_type IN (${eventTypes})
+			   AND (e.metadata_json IS NULL OR e.metadata_json = '${scope('less_like_this')}')
 			 ORDER BY e.occurred_at DESC, e.id DESC
 			 LIMIT ${MAX_TOPIC_HISTORY_ROWS}
 		), recent_skips AS (
@@ -521,7 +533,7 @@ export async function loadTopicLearningEvents(env: Env, now: string): Promise<To
 			SELECT r.item_id, MAX(r.occurred_at) AS occurred_at, SUM(r.duration_seconds) AS seconds
 			  FROM engagement_events r
 			 WHERE r.event_type = 'active_reading' AND r.occurred_at >= '${windowStart}'
-			   AND NOT EXISTS (SELECT 1 FROM engagement_events x WHERE x.item_id = r.item_id AND x.event_type = 'not_interested')
+			   AND NOT EXISTS (SELECT 1 FROM engagement_events x WHERE x.item_id = r.item_id AND x.event_type = 'not_interested' AND (x.metadata_json IS NULL OR x.metadata_json = '${scope('less_like_this')}'))
 			   AND NOT EXISTS (SELECT 1 FROM recent_topic_events e WHERE e.item_id = r.item_id)
 			   AND NOT EXISTS (SELECT 1 FROM recent_saves s WHERE s.id = r.item_id)
 			 GROUP BY r.item_id
@@ -571,29 +583,28 @@ export async function loadTopicLearningEvents(env: Env, now: string): Promise<To
 	});
 }
 
-async function loadTopicProfile(env: Env, now: string) {
-	return buildTopicProfile(await loadTopicLearningEvents(env, now), now);
-}
-
 interface CandidateExcerptRow {
+	digest_html?: string | null;
 	id: string;
 	text_source: string | null;
 	text_source_is_html: number;
 }
 
-async function loadCandidateExcerpts(env: Env, itemIds: string[]): Promise<Map<string, string>> {
+async function loadCandidateExcerpts(env: Env, itemIds: string[], digestIds: Set<string>): Promise<Map<string, string>> {
 	const excerpts = new Map<string, string>();
 	const uniqueItemIds = [...new Set(itemIds)];
 	if (uniqueItemIds.length === 0) return excerpts;
 
 	const pages = await Promise.all(
-		chunkValues(uniqueItemIds, MAX_IN_QUERY_BIND_PARAMS).map((itemIdChunk) => {
+		[false, true].flatMap(digest => chunkValues(uniqueItemIds.filter(id => digestIds.has(id) === digest), MAX_IN_QUERY_BIND_PARAMS)
+			.map(itemIdChunk => ({ itemIdChunk, digest }))).map(({ itemIdChunk, digest }) => {
 			const placeholders = itemIdChunk.map(() => '?').join(',');
 			return env.DB.prepare(
 				`SELECT id,
+				        ${digest ? 'substr(html_content, 1, ' + MAX_TOPIC_HTML_SOURCE_SIZE + ') AS digest_html,' : ''}
 				        CASE WHEN NULLIF(TRIM(text_content), '') IS NULL
 				             THEN substr(COALESCE(html_content, ''), 1, ${MAX_TOPIC_HTML_SOURCE_SIZE})
-				             ELSE substr(text_content, 1, ${MAX_TOPIC_EXCERPT_CHARS})
+				             ELSE substr(text_content, 1, ${digest ? MAX_RSS_TEXT_CONTENT_SIZE : MAX_TOPIC_EXCERPT_CHARS})
 				        END AS text_source,
 				        CASE WHEN NULLIF(TRIM(text_content), '') IS NULL THEN 1 ELSE 0 END AS text_source_is_html
 				   FROM items
@@ -604,12 +615,18 @@ async function loadCandidateExcerpts(env: Env, itemIds: string[]): Promise<Map<s
 		}),
 	);
 	for (const row of pages.flatMap((page) => page.results)) {
-		excerpts.set(
-			row.id,
-			(row.text_source_is_html === 1
-				? htmlToBoundedText(row.text_source ?? '')
-				: boundPlainText(row.text_source)) ?? '',
-		);
+		const source = row.text_source ?? '';
+		// RSS text is whitespace-normalized at ingestion. Prefer the original
+		// structure when available, falling back to plain-text newsletter breaks.
+		if (row.digest_html && /<(?:h[1-4]|li)\b/i.test(row.digest_html)) {
+			const marked = row.digest_html.replace(/<(?:h[1-4]|li)\b/gi, ' §§§ $&');
+			const structured = htmlToBoundedText(marked)?.replaceAll('§§§', '\n\n');
+			if (structured && digestSections(structured).length) {
+				excerpts.set(row.id, structured);
+				continue;
+			}
+		}
+		excerpts.set(row.id, row.text_source_is_html ? htmlToBoundedText(source) ?? '' : source);
 	}
 	return excerpts;
 }
@@ -625,6 +642,12 @@ function candidateViewWhere(view: RecommendationView): string {
 		   AND NOT EXISTS (
 		     SELECT 1 FROM engagement_events excluded
 		      WHERE excluded.item_id = i.id AND excluded.event_type = 'not_interested'
+			        AND COALESCE(excluded.metadata_json,'') NOT IN ('${scope('less_like_this')}', '${scope('mute_source')}')
+			   )
+			   AND NOT EXISTS (
+			     SELECT 1 FROM engagement_events muted
+			      WHERE muted.feed_key = i.feed_key AND muted.event_type = 'not_interested'
+			        AND muted.metadata_json = '${scope('mute_source')}'
 		   )`
 		: view === 'unread'
 			? 'AND i.is_read = 0'
@@ -788,6 +811,27 @@ async function loadForYouPage(env: Env, entries: RecommendationSnapshotEntry[], 
 		}
 		nextOffset = page.offset + page.length;
 	}
+	// Only IDs survive in the snapshot. Re-check alternate coverage too, so
+	// a read, deletion or source mute on an earlier page takes effect here.
+	const ids = items.flatMap(item => item.discovery?.coverage?.map(row => row.id) ?? []);
+	if (ids.length) {
+		const alternatives = new Map<string, NonNullable<Discovery['coverage']>[number]>();
+		for (const { json } of batchJsonArrayByBytes(ids, { errorMessage: 'Coverage identifier exceeds database parameter limit' })) {
+			const { results } = await env.DB.prepare(
+				`SELECT i.id, COALESCE(f.custom_title, f.display_name) AS source, i.original_url AS url
+				   FROM json_each(?) requested JOIN items i ON i.id = requested.value
+				   JOIN feeds f ON f.feed_key = i.feed_key
+				  WHERE f.is_active = 1 ${candidateWhere('for-you')}`,
+			).bind(json).all<{ id: string; source: string; url: string | null }>();
+			for (const row of results) alternatives.set(row.id, {
+				id: row.id, source: row.source.slice(0, 120), url: storyURL(row.url) ? row.url : null,
+			});
+		}
+		for (const item of items) if (item.discovery?.coverage) {
+			const coverage = item.discovery.coverage.flatMap(({ id }) => alternatives.get(id) ?? []);
+			item.discovery = { ...item.discovery, coverage: coverage.length ? coverage : undefined };
+		}
+	}
 	return { items, nextOffset, hasMore };
 }
 
@@ -817,26 +861,66 @@ async function continueRecommendations(env: Env, sessions: RecommendationSession
 export async function rankCandidates(
 	env: Env, candidates: RecommendationCandidate[], view: RecommendationView, limit: number, now: string,
 ) {
-	const [itemSignals, topicProfile, monitoredTopics] = await Promise.all([
+	const [itemSignals, history, monitoredTopics, preferences] = await Promise.all([
 		loadItemSignals(env, candidates.map((candidate) => candidate.feed_key)),
-		loadTopicProfile(env, now),
+		loadTopicLearningEvents(env, now),
 		loadMonitoredTopics(env),
+		env.DB.prepare(
+			`SELECT e.metadata_json AS preference, i.original_url AS url
+			   FROM engagement_events e LEFT JOIN items i ON i.id = e.item_id
+			  WHERE e.metadata_json IN (?, ?)
+			  ORDER BY e.event_type, e.occurred_at DESC LIMIT 101`,
+		).bind(scope('more_analysis'), scope('already_known')).all<{ preference: string; url: string | null }>(),
 	]);
+	const longForm = preferences.results.some(row => row.preference === scope('more_analysis'));
+	const known = new Set(preferences.results.filter(row => row.preference === scope('already_known')).map(row => storyURL(row.url)).filter(Boolean));
+	if (view === 'for-you' && known.size) candidates = candidates.filter(item => !known.has(storyURL(item.original_url)));
+	const topicProfile = buildTopicProfile(history, now);
 	const hasTopicSignals = monitoredTopics.length > 0 || topicProfile.entries.size > 0;
 	const topicItemIds = !hasTopicSignals
 		? []
 		: view === 'for-you'
 			? candidates.map((candidate) => candidate.id)
 			: candidates.slice().sort(compareCandidateRecency).slice(0, limit).map((candidate) => candidate.id);
-	const excerptsById = await loadCandidateExcerpts(env, topicItemIds);
-	const topics = scoreTopicPool(candidates.map(candidate => ({
-		itemId: candidate.id, title: candidate.title, text: excerptsById.get(candidate.id) ?? null,
-	})), monitoredTopics, topicProfile);
+	const digestIds = new Set(candidates.filter(candidate =>
+		/\b(?:digest|roundup|briefing|newsletter|weekly|links|highlights)\b/i.test(candidate.title)).map(c => c.id));
+	const excerptsById = await loadCandidateExcerpts(env, topicItemIds, digestIds);
+	const articles = candidates.map(candidate => {
+		const text = excerptsById.get(candidate.id) ?? null;
+		const sections = text && digestIds.has(candidate.id) ? digestSections(text) : [];
+		// Avoid mixing unrelated sections into a single, inflated topic score.
+		return { itemId: candidate.id, title: candidate.title, text: sections.length ? null : text, sections };
+	});
+	const topics = scoreTopicPool(articles, monitoredTopics, topicProfile);
+	const semantic = history.length ? semanticInterests(articles, history, now) : undefined;
+	const explore = new Set<string>();
+	const hasInterests = [...topicProfile.entries.values()].some(entry => entry.weight > 0);
 	const ranked = candidates.map((candidate, index) => {
 		const candidateItemSignals = itemSignals.get(candidate.id) ?? {};
-		const topic = topics[index];
+		const article = articles[index];
+		let topic = topics[index];
+		let affinity = semantic?.(article);
+		let section: string | undefined;
+		if (article.sections.length) {
+			let best = Math.max(0, topic.learnedBoost + topic.monitoredBoost + (affinity?.boost ?? 0));
+			for (const part of article.sections) {
+				const unit = { ...part, itemId: candidate.id };
+				const match = scoreTopics(unit, monitoredTopics, topicProfile);
+				const similar = semantic?.(unit);
+				const strength = match.learnedBoost + match.monitoredBoost + (similar?.boost ?? 0);
+				if (strength <= best || match.monitoredBoost < topics[index].monitoredBoost) continue;
+				best = strength;
+				topic = match;
+				affinity = similar;
+				section = part.title ?? undefined;
+			}
+		}
+		const kind = storyKind(section ?? candidate.title, candidate.word_count);
+		const analysis = kind === 'analysis' || kind === 'research';
+		const analysisBoost = longForm && analysis && (candidate.word_count ?? 0) >= 800 ? 12 : 0;
+		const semanticBoost = affinity?.boost ?? 0;
 		const itemSampleCount = candidateItemSignals.evidenceCount ?? 0;
-		const hasTopicEvidence = topic.monitoredMatches.length > 0
+		const hasTopicEvidence = semanticBoost !== 0 || topic.monitoredMatches.length > 0
 			|| topic.learnedMatches.length > 0
 			|| topic.learnedNegativeMatches.length > 0;
 		const scoring = scoreRecommendation({
@@ -844,15 +928,30 @@ export async function rankCandidates(
 			now,
 			isStarred: candidate.is_starred === 1,
 			itemSignals: candidateItemSignals,
+			kind, semanticBoost, analysisBoost,
 			// Each item/event kind contributes at most one confidence sample. Reading
 			// heartbeats contribute duration, not repeated evidence.
 			sampleCount: itemSampleCount > 0
 				? itemSampleCount
 				: hasTopicEvidence
 					? Math.min(24, topic.evidenceCount + (topic.monitoredMatches.length > 0 ? 1 : 0))
-					: 0,
+					: analysisBoost ? 1 : 0,
 			topic,
 		});
+
+		if (semanticBoost > 0 && !topic.learnedMatches.length && !topic.monitoredMatches.length && !candidate.is_starred && !itemSampleCount) {
+			scoring.explanation = `Related to your interest in ${affinity!.label}.`;
+		} else if (analysisBoost && !hasTopicEvidence) {
+			scoring.explanation = 'You asked for more long-form analysis.';
+		}
+		if (section) scoring.explanation = `In this issue, “${section}”. ${scoring.explanation}`;
+		if (view === 'for-you' && !section && scoring.score + 6 > FOR_YOU_SCORE_THRESHOLD && hasInterests && !candidate.is_starred && !itemSampleCount
+			&& !topic.monitoredMatches.length && topic.learnedBoost >= 0 && topic.learnedBoost < 4
+			&& semanticBoost === 0 && (candidate.word_count ?? 0) >= 800 && kind !== 'flash' && kind !== 'news'
+			&& !topic.learnedNegativeMatches.length && !topic.learnedMatches.length) {
+			explore.add(candidate.id);
+		}
+		const discovery: Discovery | undefined = section ? { section } : undefined;
 
 		return {
 			id: candidate.id,
@@ -869,6 +968,7 @@ export async function rankCandidates(
 			matchedTopics: [...new Set([...topic.monitoredMatches, ...topic.learnedMatches])],
 			topicStrength: topic.monitoredBoost + Math.max(topic.learnedBoost, 0),
 			...scoring,
+			...(discovery ? { discovery } : {}),
 		};
 	});
 
@@ -878,7 +978,12 @@ export async function rankCandidates(
 		}
 		return compareRankedRecency(left, right);
 	});
-	return ranked;
+	if (view !== 'for-you') return ranked;
+	const grouped = groupCoverage(ranked.filter(item => item.score > FOR_YOU_SCORE_THRESHOLD || explore.has(item.id)));
+	const qualified = grouped.filter(item => item.score > FOR_YOU_SCORE_THRESHOLD);
+	const reserve = grouped.filter(item => item.score <= FOR_YOU_SCORE_THRESHOLD);
+	placeDiscovery(qualified, explore, now, reserve);
+	return [...qualified, ...ranked.filter(item => item.score <= FOR_YOU_SCORE_THRESHOLD)];
 }
 
 export async function handleRecommendations(request: Request, env: Env, sessions = sessionsForEnvironment(env)): Promise<Response> {

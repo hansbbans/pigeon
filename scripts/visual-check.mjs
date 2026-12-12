@@ -5,7 +5,8 @@
 //   npm run visual:check -- --base-url <url>   # checks an already-running server
 //
 // Takes full-page screenshots at 375, 768 and 1280 px into visual-check/ and exits 1
-// on any console error, page error, failed request or non-2xx response. The
+// on unexpected errors or non-2xx responses. A fresh session has no cookie,
+// so its initial restore POST is expected to return 401. The
 // cards-* pages repeat the reader in the Cards look (pigeon.browser.look), in
 // light and dark: Home, a folder's cards, the Front Page of a smart view, a
 // feed's day cards and an open story. Seeded stories' pictures are made-up SVGs
@@ -148,7 +149,7 @@ async function main() {
 		for (const failure of failures) console.error(`  ${failure}`);
 		return 1;
 	}
-	console.log('[visual-check] OK: no console errors, failed requests or non-2xx responses.');
+	console.log('[visual-check] OK: no unexpected console errors, failed requests or HTTP responses.');
 	return 0;
 }
 
@@ -165,7 +166,23 @@ async function checkPage(browser, baseUrl, spec, width, password) {
 		status: 200, contentType: 'image/svg+xml', body: storyImageSvg(new URL(route.request().url()).pathname),
 	}));
 	const page = await context.newPage();
+	// Every check starts with a clean browser context. Only the initial
+	// cookie probe can legitimately fail, never login or any later request.
+	const restore = origin + '/app/session/restore';
+	let initialProbe = true;
+	const signedOutProbes = new Set();
+	page.on('request', (request) => {
+		if (initialProbe && request.url() === restore && request.method() === 'POST') {
+			initialProbe = false;
+			signedOutProbes.add(request);
+		}
+	});
+	let expectedConsoleError = false;
 	page.on('console', (msg) => {
+		if (expectedConsoleError && msg.location().url === restore && /^Failed to load resource: .*401/.test(msg.text())) {
+			expectedConsoleError = false;
+			return;
+		}
 		if (msg.type() === 'error') failures.push(`console error: ${msg.text()}`);
 	});
 	page.on('pageerror', (error) => failures.push(`page error: ${error.message}`));
@@ -176,6 +193,10 @@ async function checkPage(browser, baseUrl, spec, width, password) {
 	});
 	page.on('response', (response) => {
 		const status = response.status();
+		if (signedOutProbes.delete(response.request()) && status === 401) {
+			expectedConsoleError = true;
+			return;
+		}
 		// Redirects are followed and reported by their final response.
 		if ((status < 200 || status >= 300) && !(status >= 301 && status <= 308)) {
 			const url = response.url();
@@ -189,13 +210,16 @@ async function checkPage(browser, baseUrl, spec, width, password) {
 		if (!response?.ok()) throw new Error(`GET / returned ${response?.status()}`);
 		if (spec.auth) {
 			await page.locator('#login-screen:not(.hidden)').waitFor({ timeout: 15000 });
+			initialProbe = false;
 			await page.fill('#password-input', password);
 			await page.click('#login-button');
 			await page.locator('#reader-shell:not(.hidden)').waitFor({ timeout: 15000 });
 		}
 		if (spec.open) await spec.open(page);
 		await page.locator(spec.ready).first().waitFor({ timeout: 15000 });
-		await page.waitForLoadState('networkidle', { timeout: 15000 }).catch(() => {});
+		// Reading heartbeats keep signed-in pages active. The ready selector
+		// above is required, network quiet is only a courtesy for late images.
+		await page.waitForLoadState('networkidle', { timeout: 2500 }).catch(() => {});
 		if (spec.settle) await spec.settle(page);
 		// The pointer last clicked the login button; park it so no row shows its
 		// hover fill, and let the buttons' background transition finish.
@@ -203,6 +227,14 @@ async function checkPage(browser, baseUrl, spec, width, password) {
 		await page.waitForTimeout(400);
 		file = join(OUT_DIR, `${spec.name}-${width}.png`);
 		await page.screenshot({ path: file, fullPage: true });
+		if (spec.name === 'cards-story' && !args['base-url']) {
+			await page.locator('#article-actions-menu summary').click({ timeout: 5000 });
+			const actions = page.locator('#article-actions-menu [data-preference]');
+			if (await actions.count() !== 5) throw new Error('Missing recommendation controls');
+			await actions.last().scrollIntoViewIfNeeded({ timeout: 5000 });
+			if (!await actions.last().isEnabled()) throw new Error('Feedback is disabled on a loaded story');
+			await page.screenshot({ path: join(OUT_DIR, 'feedback-' + width + '.png'), fullPage: true });
+		}
 	} catch (error) {
 		failures.push(`did not render: ${error.message.split('\n')[0]}`);
 	} finally {

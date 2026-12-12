@@ -38,6 +38,7 @@ struct ForYouBodilessTests {
 		#expect(items.map(\.title) == ["Ranked 1", "Ranked 2", "Ranked 3", "Ranked 4"])
 		#expect(items.allSatisfy { $0.feedKey == "daily" && $0.readerId.hasPrefix("tag:google.com,2005:reader/item/") })
 
+		#expect(items.allSatisfy { $0.discovery?.exploring == true && $0.discovery?.coverage?.first?.source == "Other" })
 		let requests = await mock.requests()
 		let recommendationRequests = requests.filter { $0.url.path == "/api/v1/recommendations" }
 		#expect(recommendationRequests.count == 1)
@@ -223,7 +224,7 @@ private actor BodilessForYouHTTPClient: HTTPClient {
 				{"id":"story-\(item.index)","readerId":"\(ForYouBodilessTests.readerID(item.index))","feedKey":"daily","source":"Daily",\
 				"title":"Ranked \(item.index)","originalURL":"https://example.com/\(item.index)","receivedAt":"2026-08-09T11:00:00.000Z",\
 				"isRead":false,"isStarred":false,"wordCount":1200,"matchedTopics":[],"topicStrength":0,"score":\(90 + item.index),\
-				"confidence":0.5,"sampleCount":3,"explanation":"Because","learningState":"Learning","contentVersion":"\(item.version)"}
+				"confidence":0.5,"sampleCount":3,"explanation":"Because","discovery":{"exploring":true,"coverage":[{"id":"alt","source":"Other"}]},"learningState":"Learning","contentVersion":"\(item.version)"}
 				"""
 			}.joined(separator: ",")
 			let body = #"{"generatedAt":"2026-08-09T12:00:00.000Z","view":"for-you","content":"none","continuation":null,"totalCount":\#(metadata.count),"items":[\#(items)]}"#
