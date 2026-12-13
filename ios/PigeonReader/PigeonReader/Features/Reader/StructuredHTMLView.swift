@@ -221,9 +221,15 @@ struct StructuredHTMLView: UIViewRepresentable {
 					let url = StructuredHTMLSanitizer.safeWebURL(rawURL, relativeTo: nil) else { return }
 				onLink(url)
 			case "image":
+				let linkURL = (payload["linkURL"] as? String).flatMap { StructuredHTMLSanitizer.safeWebURL($0, relativeTo: nil) }
+				// A picture button, badge or logo is its link. One whose link
+				// cannot be opened is still a picture.
+				if payload["actsAsLink"] as? Bool == true, let linkURL, OutboundDestination(url: linkURL) != nil {
+					onLink(linkURL)
+					return
+				}
 				guard let rawImageURL = payload["imageURL"] as? String,
 					let imageURL = StructuredHTMLSanitizer.safeWebURL(rawImageURL, relativeTo: nil) else { return }
-				let linkURL = (payload["linkURL"] as? String).flatMap { StructuredHTMLSanitizer.safeWebURL($0, relativeTo: nil) }
 				onImage(imageURL, linkURL)
 			case "image-error":
 				var sourceURLs: [URL] = []

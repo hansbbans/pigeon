@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+import UIKit
 import WebKit
 @testable import PigeonReader
 
@@ -621,6 +622,157 @@ struct StructuredHTMLSanitizerTests {
 		#expect(values["imageSrc"] == "https://cdn.example/hero.jpg")
 		#expect(values["linkPosts"] == "0")
 	}
+
+	/// The Infatuation's "The Best Restaurants In Queens" (2026-12-13) ends its
+	/// intro with a "Read guide" button: a 360 by 96 picture inside a link. A
+	/// tap on it must open the link like any other link, not offer the picture.
+	/// The web reader has the same rule; test/browser-linked-image-click.test.ts
+	/// covers the same kinds of picture.
+	@MainActor
+	@Test(.timeLimit(.minutes(1)))
+	func aPictureButtonInsideALinkOpensItsLinkWhileAPhotoKeepsTheImageChoice() async throws {
+		let taps = ReaderTapLog()
+		let coordinator = StructuredHTMLView.Coordinator(
+			onLink: { taps.entries.append("link \($0.absoluteString)") },
+			onImage: { image, link in
+				taps.entries.append("image \(image.lastPathComponent) with \(link?.absoluteString ?? "no link")")
+			},
+			onImageFailure: { _ in },
+			onLayout: { _ in },
+			onHeight: { _ in },
+		)
+		let configuration = WKWebViewConfiguration()
+		configuration.websiteDataStore = .nonPersistent()
+		configuration.setURLSchemeHandler(SizedImageSchemeHandler(), forURLScheme: "pigeon-image")
+		configuration.userContentController.add(coordinator, name: "pigeonEvent")
+		let webView = WKWebView(frame: CGRect(x: 0, y: 0, width: 744, height: 1133), configuration: configuration)
+		coordinator.webView = webView
+		let navigationWaiter = StructuredHTMLNavigationWaiter()
+		webView.navigationDelegate = navigationWaiter
+		try await navigationWaiter.load(StructuredHTMLJavaScript.renderingShell, in: webView)
+
+		// Each picture is served at the size its file name states, so the page
+		// lays it out as the reader would. "pending" never arrives.
+		let pictures = [
+			#"<p><a href="https://clicks.theinfatuation.com/f/a/guide"><img id="button" src="https://cdn.example/360x96.png" alt=""></a></p>"#,
+			#"<p><a href="https://example.com/app"><img id="icon" src="https://cdn.example/64x64.png" alt="App"></a></p>"#,
+			#"<p><a href="https://example.com/limit"><img id="limit" src="https://cdn.example/300x120.png" alt="Sponsor"></a></p>"#,
+			#"<p><a href="https://example.com/over"><img id="over" src="https://cdn.example/300x121.png" alt="Thumbnail"></a></p>"#,
+			#"<p><a href="https://substack.com/redirect/photo"><img id="photo" src="https://cdn.example/1100x733.png" alt="Chart"></a></p>"#,
+			#"<p><a href="https://substack.com/redirect/strip"><img id="strip" src="https://cdn.example/4000x480.png" alt="Wide chart"></a></p>"#,
+			#"<p><img id="label" src="https://cdn.example/134x8.png" alt="The catch-up"></p>"#,
+			#"<p><a href="https://bad_host.example.com/x"><img id="unopenable" src="https://cdn.example/120x40.png" alt="Badge"></a></p>"#,
+			#"<p><a href="https://example.com/later"><img id="pending" src="https://cdn.example/pending.png" alt="Not here yet"></a></p>"#,
+		]
+		let payload: [String: Any] = [
+			"html": pictures.joined(),
+			"baseURL": "https://example.com/story",
+			"textScale": 1,
+			"lineHeight": 1.55,
+			"theme": "system",
+			"remoteImagePolicy": "privacy-proxied",
+		]
+		let result = try await webView.callAsyncJavaScript("""
+			window.__pigeonRender(payload);
+			const loaded = ["button", "icon", "limit", "over", "photo", "strip", "label", "unopenable"];
+			await Promise.all(loaded.map((id) => new Promise((resolve, reject) => {
+				const image = document.getElementById(id);
+				if (image.complete && image.naturalWidth > 0) {
+					resolve();
+					return;
+				}
+				image.addEventListener("load", () => resolve(), { once: true });
+				image.addEventListener("error", () => reject(new Error(id + " did not load")), { once: true });
+			})));
+			for (const id of [...loaded, "pending"]) {
+				document.getElementById(id).dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
+			}
+			const height = (id) => document.getElementById(id).getBoundingClientRect().height;
+			const stub = (srcset) => ({
+				closest: () => ({}),
+				complete: true,
+				hasAttribute: (name) => srcset && name === "srcset",
+				naturalHeight: 96,
+				getBoundingClientRect: () => ({ height: 96 }),
+			});
+			return JSON.stringify({
+				buttonHeight: String(Math.round(height("button"))),
+				stripIsDrawnSmall: String(height("strip") > 0 && height("strip") <= 120),
+				withoutSrcset: String(__pigeonLinkedImageActsAsLink(stub(false))),
+				withSrcset: String(__pigeonLinkedImageActsAsLink(stub(true))),
+			});
+			""", arguments: ["payload": payload], in: nil, contentWorld: .page)
+		let json = try #require(result as? String)
+		let data = try #require(json.data(using: .utf8))
+		let values = try #require(JSONSerialization.jsonObject(with: data) as? [String: String])
+
+		// The taps reach the coordinator after the script returns.
+		while taps.entries.count < pictures.count {
+			try await Task.sleep(for: .milliseconds(10))
+		}
+
+		#expect(values["buttonHeight"] == "96")
+		#expect(taps.entries == [
+			"link https://clicks.theinfatuation.com/f/a/guide",
+			"link https://example.com/app",
+			// The limits: drawn 120 px tall is a control, 121 is a picture.
+			"link https://example.com/limit",
+			"image 300x121.png with https://example.com/over",
+			// Photos and charts keep the choice between viewing and following,
+			"image 1100x733.png with https://substack.com/redirect/photo",
+			// even when a large file is squeezed as small as a button.
+			"image 4000x480.png with https://substack.com/redirect/strip",
+			"image 134x8.png with no link",
+			// A link the app will not open leaves a small picture a picture.
+			"image 120x40.png with https://bad_host.example.com/x",
+			// A picture still loading has no size to judge.
+			"image pending.png with https://example.com/later",
+		])
+		#expect(values["stripIsDrawnSmall"] == "true")
+		// A srcset makes the reported size follow the screen, not the file.
+		#expect(values["withoutSrcset"] == "true")
+		#expect(values["withSrcset"] == "false")
+	}
+}
+
+@MainActor
+private final class ReaderTapLog {
+	var entries: [String] = []
+}
+
+/// Answers the reader's private image scheme with a blank PNG of the size named
+/// by the original file ("360x96.png"). Any other name is never answered, which
+/// leaves that picture loading.
+@MainActor
+private final class SizedImageSchemeHandler: NSObject, WKURLSchemeHandler {
+	func webView(_ webView: WKWebView, start urlSchemeTask: any WKURLSchemeTask) {
+		guard let requestURL = urlSchemeTask.request.url,
+			let original = URLComponents(url: requestURL, resolvingAgainstBaseURL: false)?
+				.queryItems?.first(where: { $0.name == "url" })?.value,
+			let name = URL(string: original)?.deletingPathExtension().lastPathComponent else {
+			return
+		}
+		let size = name.split(separator: "x").compactMap { Int($0) }
+		guard size.count == 2 else { return }
+
+		let format = UIGraphicsImageRendererFormat()
+		format.scale = 1
+		let bounds = CGRect(x: 0, y: 0, width: size[0], height: size[1])
+		let png = UIGraphicsImageRenderer(bounds: bounds, format: format).pngData { context in
+			UIColor.systemBlue.setFill()
+			context.fill(bounds)
+		}
+		urlSchemeTask.didReceive(URLResponse(
+			url: requestURL,
+			mimeType: "image/png",
+			expectedContentLength: png.count,
+			textEncodingName: nil,
+		))
+		urlSchemeTask.didReceive(png)
+		urlSchemeTask.didFinish()
+	}
+
+	func webView(_ webView: WKWebView, stop urlSchemeTask: any WKURLSchemeTask) { }
 }
 
 @MainActor
