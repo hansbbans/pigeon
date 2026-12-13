@@ -217,6 +217,22 @@ enum StructuredHTMLJavaScript {
 		}
 	}
 
+	// A small picture inside a link is a control: a "Read guide" button, an app
+	// badge, a logo, a social icon. A tap on it follows the link. Small means
+	// drawn no taller than 120 px from a file no taller than 240 px, so a chart
+	// or photo squeezed into a narrow column keeps the choice between viewing
+	// and following. Two kinds of picture are never judged: one that has not
+	// loaded has no size, and one with a srcset reports a size scaled to the
+	// screen, not its file's. The web reader applies the same rule in
+	// linkedImageActsAsLink (src/browser-app-client.ts).
+	function __pigeonLinkedImageActsAsLink(image) {
+		if (!image.closest("a[href]")) return false;
+		if (!image.complete || image.hasAttribute("srcset")) return false;
+		const fileHeight = image.naturalHeight;
+		const shownHeight = image.getBoundingClientRect().height;
+		return fileHeight > 0 && fileHeight <= 240 && shownHeight > 0 && shownHeight <= 120;
+	}
+
 	function __pigeonOriginalImageSource(image) {
 		return image.dataset.pigeonOriginalSrc || image.getAttribute("src") || image.currentSrc || null;
 	}
@@ -450,6 +466,7 @@ enum StructuredHTMLJavaScript {
 						kind: "image",
 						imageURL: image.dataset.pigeonOriginalSrc || image.currentSrc || image.src,
 						linkURL: image.closest("a")?.href || null,
+						actsAsLink: __pigeonLinkedImageActsAsLink(image),
 					});
 					return;
 				}

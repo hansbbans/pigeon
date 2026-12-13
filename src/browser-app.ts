@@ -4704,6 +4704,8 @@ export function renderBrowserAppRuntimeScript(): string {
   }
   function zoomReadingImage(event) {
     if(event.target?.tagName?.toLowerCase()!=='img')return;
+    // A picture button, badge or logo inside a link is only a link.
+    if(client.linkedImageActsAsLink(event.target))return;
     const src=event.target.getAttribute('src');if(!src)return;
     if(readingPreferences?.imagePolicy==='ask'&&consentItemId!==selectedItemId)return;
     if(readingPreferences?.imagePolicy==='proxy'&&!src.startsWith('blob:')&&!src.startsWith('data:image/'))return;
