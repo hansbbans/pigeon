@@ -4,7 +4,7 @@ import { ARTICLE_AUTHOR_SQL } from './article-author';
 import type { Env } from './types';
 import { subscribeToFeed } from './subscribe';
 import { createRenderedContent } from './rendered-content';
-import { isPaywalledHtml } from './paywall';
+import { paywallFlag } from './paywall';
 import { generateApiToken, presentedApiToken, requireApiAuth } from './api-auth';
 import {
 	buildStateTransitionEventStatements,
@@ -753,6 +753,7 @@ interface ResponseItemRow {
 	image_url?: string | null;
 	site_name?: string | null;
 	extraction_state?: string | null;
+	is_paywalled?: number | null;
 	has_transcript?: number;
 }
 
@@ -806,7 +807,7 @@ async function loadResponseItems(
 		};
 		const statements = (originalUrlExpression: string) => [
 			env.DB.prepare(
-				`SELECT i.rowid, i.id, i.feed_key, ${ARTICLE_AUTHOR_SQL} AS from_name, i.subject, i.html_content, i.text_content, i.content_pruned_at, ${originalUrlExpression} AS original_url, i.received_at, i.is_read, i.is_starred, i.content_version, i.word_count, i.media_kind, i.duration_seconds, i.published_at, i.image_url, i.site_name, i.extraction_state,
+				`SELECT i.rowid, i.id, i.feed_key, ${ARTICLE_AUTHOR_SQL} AS from_name, i.subject, i.html_content, i.text_content, i.content_pruned_at, ${originalUrlExpression} AS original_url, i.received_at, i.is_read, i.is_starred, i.content_version, i.word_count, i.media_kind, i.duration_seconds, i.published_at, i.image_url, i.site_name, i.extraction_state, i.is_paywalled,
 				        EXISTS (SELECT 1 FROM item_transcripts t WHERE t.item_id = i.id) AS has_transcript
 				 FROM items i LEFT JOIN feeds f ON f.feed_key = i.feed_key WHERE i.rowid IN (SELECT value FROM json_each(?))`,
 			).bind(rowidPage),
@@ -875,7 +876,7 @@ async function loadResponseItems(
 					content: body,
 					contentVersion: String(item.content_version),
 					isBodyPruned: item.content_pruned_at != null,
-					isPaywalled: isPaywalledHtml(item.html_content),
+					isPaywalled: paywallFlag(item.is_paywalled, item.html_content),
 					...readingLengthFields(item),
 					...savedMetadataFields(item, 'imageUrl'),
 					// Removing a saved item takes its UUID, never the reusable reader id.

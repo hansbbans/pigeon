@@ -8,6 +8,7 @@
 
 import { fetchBoundedFeedResource } from './feed-network';
 import { ensureDatabaseSchema } from './migrations';
+import { storedPaywallFlag } from './paywall';
 import {
 	computeNextFetchAt,
 	parseCacheControlMaxAge,
@@ -140,8 +141,8 @@ class RefreshFailure extends Error {
 
 const MAX_ITEMS_PER_FETCH = 50;
 const MAX_CONTENT_SIZE = 900_000;
-// Ten item columns plus two ownership bindings stay below D1's 100-parameter limit.
-const MAX_ITEMS_PER_INSERT = 9;
+// Eleven item columns plus two ownership bindings stay below D1's 100-parameter limit.
+const MAX_ITEMS_PER_INSERT = 8;
 const PERSISTENCE_LEASE_MINUTES = 3;
 // `items.created_at` is D1's clock and the attempt time is the Worker's. The margin only decides
 // whether to recount, so erring wide costs one extra count and never a stale one.
@@ -202,13 +203,13 @@ export async function buildRssItemStatements(
 	let bufferedSql = '';
 	const flushRows = () => {
 		if (bufferedRows.length === 0) return;
-		const placeholders = bufferedRows.map(() => '(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)').join(', ');
+		const placeholders = bufferedRows.map(() => '(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)').join(', ');
 		const source = options.leaseToken
-			? `SELECT column1, column2, column3, column4, column5, column6, column7, column8, column9, column10
+			? `SELECT column1, column2, column3, column4, column5, column6, column7, column8, column9, column10, column11
 			   FROM (VALUES ${placeholders})
 			   WHERE EXISTS (SELECT 1 FROM feeds WHERE feed_key = ? AND refresh_lease_token = ?)`
 			: `VALUES ${placeholders}`;
-		const sql = bufferedSql.replace('VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)', source);
+		const sql = bufferedSql.replace('VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)', source);
 		const values = bufferedRows.flat();
 		if (options.leaseToken) values.push(feedKey, options.leaseToken);
 		statements.push(db.prepare(sql).bind(...values));
@@ -241,13 +242,17 @@ export async function buildRssItemStatements(
 			? `INSERT INTO items (
 					id, message_id, feed_key, subject,
 					from_name, received_at, html_content, text_content, original_url,
-					media_kind
-				) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+					media_kind, is_paywalled
+				) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 				ON CONFLICT(message_id) DO UPDATE SET
 						from_name = excluded.from_name,
 						from_email = NULL,
 						html_content = excluded.html_content,
 						text_content = excluded.text_content,
+						-- The flag belongs to the body, so it is written with it. It is
+						-- left out of the WHERE below on purpose: filling it in for an
+						-- unchanged body is the cron backfill's job, without a sync event.
+						is_paywalled = excluded.is_paywalled,
 						content_pruned_at = NULL,
 						content_version = items.content_version + 1,
 						-- A body change drops a client-reported count so clients
@@ -287,8 +292,8 @@ export async function buildRssItemStatements(
 			: `INSERT OR IGNORE INTO items (
 					id, message_id, feed_key, subject,
 					from_name, received_at, html_content, text_content, original_url,
-					media_kind
-				) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`;
+					media_kind, is_paywalled
+				) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`;
 
 		const values = [
 			identity.id,
@@ -301,6 +306,7 @@ export async function buildRssItemStatements(
 			textContent,
 			boundedStoredUrl(originalUrl),
 			mediaKindForFeedItem(parsed.sourceUrl, originalUrl),
+			storedPaywallFlag(content),
 		];
 		if (bufferedRows.length === MAX_ITEMS_PER_INSERT) flushRows();
 		bufferedSql = insertSql;

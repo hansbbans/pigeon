@@ -12,6 +12,11 @@ All notable changes to Pigeon are documented in this file.
 - For You learns from meaningful reading across publishers, discounts common wording and filters link noise. Quiet feeds get a chance to compete even in large libraries. Publisher history no longer adds points, and a story cannot boost its own topic match.
 - Resetting personalization also forgets earlier saves while keeping the saved articles.
 
+### Fixed
+
+- The Paywall label no longer needs the article's text to be in hand. The server now records whether an article is a paywalled teaser when it stores it, and sends that with every list: the library listing and For You without bodies (neither carries article text), and articles whose stored text has been pruned. Before, those answers said nothing about paywalls, so a story listed without its text had no label. Articles stored earlier are filled in by a background pass, newest first, over about a week. Database schema 19.
+- Web: For You rows show the Paywall label as soon as the list appears instead of after each article's text loads, and a row keeps its label when the text is dropped from memory.
+
 ## [0.1.19.0] - 2026-12-07
 
 ### Changed

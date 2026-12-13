@@ -425,7 +425,7 @@ test('native engagement is authenticated, validated, migrated, and idempotent', 
 	);
 	assert.equal(
 		(db.prepare("SELECT value FROM _meta WHERE key = 'schema_version'").get() as { value: string }).value,
-		'18',
+		'19',
 	);
 	const eventColumns = db
 		.prepare('PRAGMA table_info(engagement_events)')
@@ -1689,6 +1689,36 @@ test('recommendation, GReader, and sync payloads mark paywalled newsletter tease
 		.filter((change) => change.entityType === 'article');
 	assert.equal(articles.find((change) => change.entityId === 'teaser-ai')?.payload.isPaywalled, true);
 	assert.equal(articles.find((change) => change.entityId === 'full-ai')?.payload.isPaywalled, false);
+});
+
+test('For You without bodies sends the stored paywall flag and leaves an unknown one out', async () => {
+	const teaser = '<p>The first few paragraphs...</p><div class="paywall" data-component-name="Paywall"><h2>Keep reading</h2></div>';
+	const { env, db } = createFixture([
+		{ id: 'teaser-ai', feedKey: 'paid', title: 'AI teaser', receivedAt: minutesAgo(3), isStarred: 1 },
+		{ id: 'full-ai', feedKey: 'complete', title: 'AI healthcare', receivedAt: minutesAgo(2), isStarred: 1 },
+		{ id: 'older-ai', feedKey: 'paid', title: 'AI chips', receivedAt: minutesAgo(1), isStarred: 1 },
+	]);
+	await nativeRequest(env, '/api/v1/personalization', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ monitoredTopics: ['AI'] }) });
+	db.prepare("UPDATE items SET html_content = ?, is_paywalled = 1 WHERE id = 'teaser-ai'").run(teaser);
+	db.prepare("UPDATE items SET is_paywalled = 0 WHERE id = 'full-ai'").run();
+	// Stored before the flag existed, and not yet reached by the backfill.
+	db.prepare("UPDATE items SET html_content = ?, is_paywalled = NULL WHERE id = 'older-ai'").run(teaser);
+
+	const response = await nativeRequest(env, '/api/v1/recommendations?view=for-you&content=none');
+	const body = await response.json() as { content: string; items: Array<Record<string, unknown> & { id: string }> };
+	assert.equal(body.content, 'none');
+	const items = new Map(body.items.map((item) => [item.id, item]));
+	assert.equal(items.get('teaser-ai')?.html, undefined, 'still no body');
+	assert.equal(items.get('teaser-ai')?.isPaywalled, true);
+	assert.equal(items.get('full-ai')?.isPaywalled, false);
+	assert.equal('isPaywalled' in items.get('older-ai')!, false, 'unknown is left out, never guessed as false');
+
+	// With bodies, the unknown one is read from its body, as before.
+	const withBodies = await nativeRequest(env, '/api/v1/recommendations?view=for-you');
+	const full = (await withBodies.json() as { items: Array<{ id: string; isPaywalled?: boolean }> }).items;
+	assert.equal(full.find((item) => item.id === 'older-ai')?.isPaywalled, true);
+	assert.equal(full.find((item) => item.id === 'teaser-ai')?.isPaywalled, true);
+	assert.equal(full.find((item) => item.id === 'full-ai')?.isPaywalled, false);
 });
 
 test('a candidate cannot teach itself or qualify an unrelated story from the same publisher', async () => {

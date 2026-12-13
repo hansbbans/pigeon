@@ -182,6 +182,7 @@ class SqliteD1Database {
 				is_starred INTEGER DEFAULT 0,
 				content_pruned_at TEXT,
 				content_version INTEGER NOT NULL DEFAULT 0,
+				is_paywalled INTEGER,
 				created_at TEXT NOT NULL DEFAULT (datetime('now'))
 			);
 		`);

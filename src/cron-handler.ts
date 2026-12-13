@@ -1,6 +1,7 @@
 /** Durable, fair, bounded scheduler for external feed refreshes. */
 
 import { runYouTubeDurationBackfill } from './item-metadata-backfill';
+import { runPaywallFlagBackfill } from './paywall-backfill';
 import { fetchAndStoreRssFeed, RefreshQueryBudget, type FeedToFetch } from './rss-fetcher';
 import { safeHost, selectFeedsFairly } from './refresh-policy';
 import { notSavedFeedSql } from './saved-items';
@@ -208,6 +209,12 @@ export async function handleCronTrigger(env: Env): Promise<void> {
 		if (timed) console.log(`[Cron] Filled durations for ${timed} videos`);
 	} catch (error) {
 		console.error('[Cron] YouTube duration backfill failed', error instanceof Error ? error.message : String(error));
+	}
+	try {
+		const flagged = await runPaywallFlagBackfill(env.DB, budget);
+		if (flagged) console.log(`[Cron] Stored paywall flags for ${flagged} articles`);
+	} catch (error) {
+		console.error('[Cron] Paywall flag backfill failed', error instanceof Error ? error.message : String(error));
 	}
 }
 

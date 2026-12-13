@@ -16,7 +16,7 @@ import { htmlToBoundedText, MAX_RSS_TEXT_CONTENT_SIZE } from './preview-text';
 import { batchJsonArrayByBytes, chunkValues, clampedLimit } from './shared';
 import type { Env } from './types';
 import { ARTICLE_AUTHOR_SQL } from './article-author';
-import { isPaywalledHtml } from './paywall';
+import { paywallFlag } from './paywall';
 import { readingLengthFields, type ReadingLengthFields } from './reading-length';
 import { apiTimestamp } from './timestamps';
 
@@ -37,6 +37,7 @@ interface RecommendationCandidate {
 	media_kind: string | null;
 	duration_seconds: number | null;
 	content_version: number;
+	is_paywalled: number | null;
 }
 
 interface RecommendationContentRow {
@@ -658,7 +659,7 @@ const CANDIDATE_COLUMNS = `i.rowid, i.id, i.feed_key,
 	COALESCE(f.custom_title, f.display_name) AS source,
 	${ARTICLE_AUTHOR_SQL} AS author, i.subject AS title, i.original_url,
 	i.received_at, i.is_read, i.is_starred,
-	i.word_count, i.media_kind, i.duration_seconds, i.content_version`;
+	i.word_count, i.media_kind, i.duration_seconds, i.content_version, i.is_paywalled`;
 
 async function loadRecommendationCandidates(
 	env: Env,
@@ -799,7 +800,7 @@ async function loadForYouPage(env: Env, entries: RecommendationSnapshotEntry[], 
 				author: row.author, title: row.title, originalURL: row.original_url, receivedAt,
 				isRead: row.is_read === 1, isStarred: row.is_starred === 1,
 				html: row.html_content, text: row.text_content, isBodyPruned: row.content_pruned_at != null,
-				isPaywalled: isPaywalledHtml(row.html_content),
+				isPaywalled: paywallFlag(row.is_paywalled, row.html_content),
 				...readingLengthFields(row) });
 		}
 		if (results.length === capacity) {
@@ -991,8 +992,9 @@ export async function handleRecommendations(request: Request, env: Env, sessions
 	const view = parseView(url.searchParams.get('view'));
 	const limit = parseLimit(url.searchParams.get('limit'), view === 'for-you' ? 50 : 30);
 	// content=none: For You's whole qualifying pool in one response, with each
-	// story's contentVersion and no bodies. Clients that cache bodies then fetch
-	// only new or changed ones (stream/items/contents) instead of every page.
+	// story's contentVersion and stored paywall flag, and no bodies. Clients
+	// that cache bodies then fetch only new or changed ones
+	// (stream/items/contents) instead of every page.
 	const bodiless = view === 'for-you' && url.searchParams.get('content') === 'none';
 	let cursor: ReturnType<typeof parseContinuation> = null;
 	try {
@@ -1012,6 +1014,7 @@ export async function handleRecommendations(request: Request, env: Env, sessions
 	}
 
 	const ranked = await rankCandidates(env, candidates, view, limit, now);
+	const storedPaywallFlags = new Map(candidates.map((candidate) => [candidate.id, candidate.is_paywalled]));
 
 	// Qualify before paging; never fill a page with weak exploration picks.
 	if (view === 'for-you') {
@@ -1022,7 +1025,15 @@ export async function handleRecommendations(request: Request, env: Env, sessions
 			const versions = new Map(candidates.map((candidate) => [candidate.id, String(candidate.content_version)]));
 			return Response.json({
 				generatedAt: now, view, content: 'none', continuation: null, totalCount: qualified.length,
-				items: qualified.map((item) => ({ ...item, contentVersion: versions.get(item.id)! })),
+				items: qualified.map((item) => {
+					// Left out while unknown, so a client keeps the flag of a body it holds.
+					const stored = storedPaywallFlags.get(item.id);
+					return {
+						...item,
+						contentVersion: versions.get(item.id)!,
+						...(stored == null ? {} : { isPaywalled: stored === 1 }),
+					};
+				}),
 			});
 		}
 		const page = await loadForYouPage(env, qualified, 0, limit);
@@ -1052,7 +1063,7 @@ export async function handleRecommendations(request: Request, env: Env, sessions
 				html: content?.html ?? '',
 				text: content?.text ?? null,
 				isBodyPruned: content?.isBodyPruned ?? false,
-				isPaywalled: isPaywalledHtml(content?.html),
+				isPaywalled: paywallFlag(storedPaywallFlags.get(item.id), content?.html),
 			};
 		}),
 	});

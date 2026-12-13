@@ -3,7 +3,7 @@ import { googleReaderItemId } from './item-identity';
 import { savedMetadataFields } from './saved-items';
 import type { Env } from './types';
 import { ARTICLE_AUTHOR_SQL } from './article-author';
-import { isPaywalledHtml } from './paywall';
+import { paywallFlag } from './paywall';
 import { toISO8601 } from './timestamps';
 import { chunkValues, clampedLimit, errorMessage } from './shared';
 
@@ -61,6 +61,8 @@ export interface ArticleSyncRow {
 	image_url: string | null;
 	site_name: string | null;
 	extraction_state: string | null;
+	/** `items.is_paywalled`; null until a writer or the backfill has set it. */
+	is_paywalled: number | null;
 	has_transcript: number;
 }
 
@@ -271,7 +273,7 @@ const ARTICLE_METADATA_COLUMNS = `i.rowid, i.id, i.feed_key,
         i.original_url, i.received_at,
         i.is_read, i.is_starred, i.content_pruned_at, i.content_version,
         i.word_count, i.media_kind, i.duration_seconds,
-        i.published_at, i.image_url, i.site_name, i.extraction_state,
+        i.published_at, i.image_url, i.site_name, i.extraction_state, i.is_paywalled,
         EXISTS (SELECT 1 FROM item_transcripts t WHERE t.item_id = i.id) AS has_transcript`;
 
 /**
@@ -287,8 +289,9 @@ export function articleSelectSQL(options: { includeBody: boolean }): string {
 
 /**
  * Article payloads keyed by item id. Without the body the query never reads
- * `html_content`, so it stays cheap, and the payload leaves out every field
- * derived from the body (`html`, `text`, `isPaywalled`, `contentVersion`).
+ * `html_content`, so it stays cheap, and the payload leaves out the body and
+ * its version (`html`, `text`, `contentVersion`). `isPaywalled` comes from the
+ * stored flag, so it is sent either way.
  */
 export async function loadArticlePayloads(
 	env: Env,
@@ -305,7 +308,9 @@ export async function loadArticlePayloads(
 }
 
 /** Builds one article payload. Field order matches the sync contract. Without
- * `body` the payload leaves out `html`, `text`, `isPaywalled` and `contentVersion`. */
+ * `body` the payload leaves out `html`, `text` and `contentVersion`, and
+ * `isPaywalled` too for a row whose flag is not stored yet: a client must not
+ * take "unknown" for "not paywalled". */
 export function articlePayload(
 	article: ArticleSyncRow,
 	body?: Pick<ArticleBodySyncRow, 'html_content' | 'text_content'>,
@@ -323,7 +328,9 @@ export function articlePayload(
 		isRead: article.is_read === 1,
 		isStarred: article.is_starred === 1,
 		isBodyPruned: article.content_pruned_at !== null,
-		...(body ? { isPaywalled: isPaywalledHtml(body.html_content) } : {}),
+		...(body
+			? { isPaywalled: paywallFlag(article.is_paywalled, body.html_content) }
+			: article.is_paywalled == null ? {} : { isPaywalled: article.is_paywalled === 1 }),
 		// The version of the body above, as For You and the greader routes report
 		// it: a client holding this copy need not download it again for For You.
 		...(body ? { contentVersion: String(article.content_version) } : {}),
