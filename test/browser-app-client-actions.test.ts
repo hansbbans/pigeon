@@ -450,15 +450,18 @@ test('reading positions for two quickly visited articles survive the shared pers
  harness.elements.get('logout-button')!.dispatch('click');
 });
 
-// A picture inside the article frame, as the frame's click listeners see it.
-function framePicture(shown: { width: number; height: number }, href: string | null) {
+// A loaded picture inside the article frame, drawn at its file's own size, as
+// the frame's click listeners see it.
+function framePicture(file: { width: number; height: number }, href: string | null) {
 	const link = href ? { getAttribute: (name: string) => (name === 'href' ? href : null) } : null;
 	return {
 		tagName: 'IMG',
 		complete: true,
-		naturalWidth: shown.width,
+		naturalWidth: file.width,
+		naturalHeight: file.height,
+		hasAttribute: () => false,
 		getAttribute: (name: string) => (name === 'src' ? 'https://cdn.example/picture.png' : name === 'alt' ? '' : null),
-		getBoundingClientRect: () => shown,
+		getBoundingClientRect: () => file,
 		closest: (selector: string) => (selector === 'a[href]' ? link : null),
 	};
 }

@@ -14,7 +14,7 @@ All notable changes to Pigeon are documented in this file.
 
 ### Fixed
 
-- A picture that works as a button in a newsletter, such as The Infatuation's "Read guide", now opens its link in both readers. The same goes for linked app badges, logos and social icons. Before, iOS asked whether to view the image or open the link, and the web reader opened the image zoom on top of the link. Linked photos and charts behave as before.
+- A small picture that works as a button in a newsletter, such as The Infatuation's "Read guide", is now treated as a link in both readers, like linked app badges, logos and social icons. Tapping one on iOS goes straight to the usual Open in Browser / Read It Later choice, and clicking one on the web just opens the link. Before, iOS first asked whether to view the image, and the web reader opened the image zoom on top of the link. Larger linked pictures, such as photos and charts, behave as before.
 
 ## [0.1.19.0] - 2026-12-07
 
