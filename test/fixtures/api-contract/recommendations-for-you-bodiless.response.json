@@ -27,7 +27,8 @@
 			"sampleCount": 1,
 			"explanation": "Matches your monitored topic: typography.",
 			"learningState": "Learning from 1 signal",
-			"contentVersion": "2"
+			"contentVersion": "2",
+			"isPaywalled": false
 		}
 	]
 }

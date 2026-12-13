@@ -53,6 +53,7 @@
 			"isRead": false,
 			"isStarred": false,
 			"isBodyPruned": false,
+			"isPaywalled": false,
 			"wordCount": 2380,
 			"mediaKind": "text"
 		},
@@ -83,7 +84,8 @@
 			"receivedAt": "2026-11-01T06:30:00.000Z",
 			"isRead": false,
 			"isStarred": false,
-			"isBodyPruned": false
+			"isBodyPruned": false,
+			"isPaywalled": true
 		}
 	]
 }

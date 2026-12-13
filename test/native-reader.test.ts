@@ -1691,6 +1691,30 @@ test('recommendation, GReader, and sync payloads mark paywalled newsletter tease
 	assert.equal(articles.find((change) => change.entityId === 'full-ai')?.payload.isPaywalled, false);
 });
 
+test('recommendation and GReader answers with bodies report the stored paywall flag over the body', async () => {
+	const { env, db } = createFixture([
+		{ id: 'pruned-teaser', feedKey: 'paid', title: 'AI teaser', receivedAt: minutesAgo(2), isStarred: 1 },
+		{ id: 'full-ai', feedKey: 'complete', title: 'AI healthcare', receivedAt: minutesAgo(1), isStarred: 1 },
+	]);
+	await nativeRequest(env, '/api/v1/personalization', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ monitoredTopics: ['AI'] }) });
+	// A teaser whose body was pruned: the stub says nothing, the stored flag still does.
+	db.prepare("UPDATE items SET html_content = '<p>This older read article is no longer stored offline.</p>', content_pruned_at = ?, is_paywalled = 1 WHERE id = 'pruned-teaser'")
+		.run(minutesAgo(1));
+	db.prepare("UPDATE items SET is_paywalled = 0 WHERE id = 'full-ai'").run();
+	for (const view of ['for-you', 'unread', 'starred']) {
+		const response = await nativeRequest(env, `/api/v1/recommendations?view=${view}`);
+		const items = (await response.json() as { items: { id: string; isPaywalled: boolean }[] }).items;
+		assert.equal(items.find((item) => item.id === 'pruned-teaser')?.isPaywalled, true, view);
+		assert.equal(items.find((item) => item.id === 'full-ai')?.isPaywalled, false, view);
+	}
+	const contents = await greaderRequest(env, '/reader/api/0/stream/items/contents', new URLSearchParams([['i', '1'], ['i', '2']]), 'Pigeon');
+	const readerItems = (await contents.json() as { items: { title: string; isPaywalled: boolean; isBodyPruned: boolean }[] }).items;
+	assert.deepEqual(
+		readerItems.map((item) => [item.title, item.isPaywalled, item.isBodyPruned]).sort(),
+		[['AI healthcare', false, false], ['AI teaser', true, true]],
+	);
+});
+
 test('For You without bodies sends the stored paywall flag and leaves an unknown one out', async () => {
 	const teaser = '<p>The first few paragraphs...</p><div class="paywall" data-component-name="Paywall"><h2>Keep reading</h2></div>';
 	const { env, db } = createFixture([

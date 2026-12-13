@@ -596,6 +596,33 @@ test('For You without bodies shows the Paywall label before the article text has
  assert.equal(harness.elements.get('articles-list')!.children.filter((row)=>/Paywall/.test(row.textContent)).length,1);
 });
 
+test('For You keeps a known Paywall label when the server has not stored the flag yet', async (t) => {
+ let release!: () => void; const gate=new Promise<void>((resolve)=>{release=resolve;});
+ let recommendationRequests=0; let hold=false;
+ const seed=(database: import('node:sqlite').DatabaseSync)=>{
+  seedForYouPool(100)(database);
+  database.prepare("UPDATE items SET html_content=? WHERE id='pool-90'").run('<p>Pool body 90</p><div class="paywall" data-component-name="Paywall"><h2>Keep reading</h2></div>');
+ };
+ const {database,harness}=await createStatefulArticleBrowser({seed,fetchOverride:async(input,_init,next)=>{
+  // As for an article the backfill has not reached: no flag without its body.
+  if(input.startsWith('/api/v1/recommendations?')){recommendationRequests+=1;return Response.json({content:'none',continuation:null,totalCount:100,items:forYouPoolMetadata(100)});}
+  if(hold && input.endsWith('/stream/items/contents'))await gate;
+  return next();
+ }});t.after(()=>{release();database.close();});
+ findListButtonByViewId(harness.elements.get('views-list'),'for-you')!.dispatch('click');
+ await waitForBrowserCondition(()=>poolRowsWithBodies(harness,100)===100,800);
+ await flushBrowserTasks();
+ assert.match(rowByTitle(harness,'Pool 90')!.textContent,/Paywall/,'read from its body');
+ // The body leaves memory, then the list reloads at the same body version.
+ harness.dropCachedArticleBody('1090'); hold=true;
+ harness.elements.get('refresh-view-button')!.dispatch('click');
+ await waitForBrowserCondition(()=>recommendationRequests===2 && harness.elements.get('articles-list')!.children.length===100,400);
+ await flushBrowserTasks();
+ assert.deepEqual(harness.getCachedPaywallFlags('1090'),{metadata:true},'only the list fields are held, and they kept the flag');
+ assert.match(rowByTitle(harness,'Pool 90')!.textContent,/Paywall/);
+ assert.equal(harness.elements.get('articles-list')!.children.filter((row)=>/Paywall/.test(row.textContent)).length,1);
+});
+
 test('For You without bodies opens with the bodies of its first window loaded', async (t) => {
  const contentRequests: string[][] = []; let recommendationRequests=0;
  const {database,harness}=await createStatefulArticleBrowser({seed:seedForYouPool(100),fetchOverride:async(input,init,next)=>{

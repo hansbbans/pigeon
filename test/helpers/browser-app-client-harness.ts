@@ -623,6 +623,7 @@ export async function createBrowserHarness(options?: {
 			setInterval(handler: () => void, milliseconds: number) { intervals.push({ handler, milliseconds }); return intervals.length; },
 			__readyReaderItemId: undefined as (() => string | null) | undefined,
 			__readPaywallFlags: undefined as ((id: string) => { body?: boolean; metadata?: boolean }) | undefined,
+			__dropArticleBody: undefined as ((id: string) => void) | undefined,
 			__readCacheSizes: undefined as (() => { bodies: number; metadata: number; active: number; queued: number; pending: number; paging: boolean; membership: number }) | undefined,
 			open() {},
 			addEventListener(type: string, handler: (event: Record<string, unknown>) => unknown) {
@@ -701,6 +702,8 @@ export async function createBrowserHarness(options?: {
   window.__readArticleState = (id) => ({ body: articleCache.get(id)?.categories || [], metadata: articleMetadataCache.get(id)?.categories || [] });
   window.__readyReaderItemId = () => readyReaderItemId;
   window.__readPaywallFlags = (id) => ({ body: articleCache.get(id)?.isPaywalled, metadata: articleMetadataCache.get(id)?.isPaywalled });
+  // What trimArticleCache does to one article once more than MAX_CACHED_ARTICLES bodies are held.
+  window.__dropArticleBody = (id) => { articleCache.delete(id); loadedItemsById[id] = articleMetadataCache.get(id); };
 })();`);
 	vm.runInNewContext(runtime, context);
 	await flushBrowserTasks();
@@ -811,6 +814,7 @@ export async function createBrowserHarness(options?: {
 		getCacheSizes: () => context.window.__readCacheSizes!(),
 		getCachedArticleState: (id: string) => JSON.parse(JSON.stringify(context.window.__readArticleState!(id))) as { body: string[]; metadata: string[] },
 		getCachedPaywallFlags: (id: string) => JSON.parse(JSON.stringify(context.window.__readPaywallFlags!(id))) as { body?: boolean; metadata?: boolean },
+		dropCachedArticleBody: (id: string) => context.window.__dropArticleBody!(id),
 		revealCalls,
 		storage,
 		localStorageState,

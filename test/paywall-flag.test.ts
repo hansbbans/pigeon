@@ -1,6 +1,7 @@
 import * as assert from 'node:assert/strict';
 import { test } from 'node:test';
 
+import { handleCronTrigger } from '../src/cron-handler';
 import { handleIncomingEmail } from '../src/email-handler';
 import { handleLibraryListing } from '../src/library-api';
 import { PAYWALL_BACKFILL_BODY_BUDGET, runPaywallFlagBackfill } from '../src/paywall-backfill';
@@ -8,7 +9,7 @@ import { paywallFlag } from '../src/paywall';
 import { buildRssItemStatements, RefreshQueryBudget } from '../src/rss-fetcher';
 import type { ParsedItem } from '../src/rss-parser';
 import { handleIncrementalSync } from '../src/sync-api';
-import { articleSyncChanges, createSchemaDatabase } from './helpers/sqlite-d1';
+import { articleSyncChanges, createSchemaDatabase, SqliteD1 } from './helpers/sqlite-d1';
 
 const TEASER = '<p>The first few paragraphs.</p><div class="paywall" data-component-name="Paywall"><h2>Keep reading</h2></div>';
 const FULL = '<p>The whole story, start to finish.</p>';
@@ -206,6 +207,37 @@ test('the backfill reads bodies within a byte budget and always makes progress',
 	assert.equal(await runPaywallFlagBackfill(state.db as never, new RefreshQueryBudget(50)), 2);
 	assert.equal(storedFlag(state, "id = 'small-older'"), 1);
 	assert.equal(storedFlag(state, "id = 'small-oldest'"), 0);
+	state.database.close();
+});
+
+test('the backfill issues exactly the three queries it reserves, however many rows it fills', async () => {
+	const state = setup();
+	for (let index = 0; index < 30; index += 1) {
+		insertItem(state, `item-${index}`, index % 2 ? TEASER : FULL, { receivedAt: new Date(Date.UTC(2026, 11, 1, 0, index)).toISOString() });
+	}
+	const limits = { maxQueries: 3, queries: 0 };
+	const budget = new RefreshQueryBudget(3);
+
+	const filled = await runPaywallFlagBackfill(new SqliteD1(state.database, limits) as never, budget);
+	assert.equal(filled, 25);
+	assert.equal(limits.queries, 3);
+	assert.equal(budget.reserve(1), false, 'all three reserved queries were spent');
+	assert.deepEqual(
+		state.database.prepare('SELECT is_paywalled, COUNT(*) AS count FROM items GROUP BY is_paywalled ORDER BY is_paywalled').all().map((row) => ({ ...row })),
+		[{ is_paywalled: null, count: 5 }, { is_paywalled: 0, count: 12 }, { is_paywalled: 1, count: 13 }],
+	);
+	state.database.close();
+});
+
+test('the cron runs the backfill', async (context) => {
+	context.mock.method(console, 'log', () => undefined);
+	const state = setup();
+	insertItem(state, 'teaser', TEASER);
+	insertItem(state, 'full', FULL);
+
+	await handleCronTrigger({ DB: state.db } as never);
+	assert.equal(storedFlag(state, "id = 'teaser'"), 1);
+	assert.equal(storedFlag(state, "id = 'full'"), 0);
 	state.database.close();
 });
 

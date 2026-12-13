@@ -52,11 +52,16 @@ export async function runPaywallFlagBackfill(db: D1Database, budget: RefreshQuer
 		return 0;
 	}
 
-	// A writer that changed the body since the read also stored its flag, and
-	// the prune replaced the body: either way this leaves the row alone.
-	const written = await db.batch(rows.map((row) => db.prepare(
-		`UPDATE items SET is_paywalled = ?
-		 WHERE id = ? AND is_paywalled IS NULL AND content_pruned_at IS NULL`,
-	).bind(storedPaywallFlag(row.html_content), row.id)));
-	return written.reduce((count, result) => count + (result.meta.changes ?? 0), 0);
+	// One statement, so the run costs the three queries it reserved. A writer
+	// that changed the body since the read also stored its flag, and the prune
+	// replaced the body: either way this leaves the row alone.
+	const flags = rows.map((row) => ({ id: row.id, f: storedPaywallFlag(row.html_content) }));
+	const result = await db.prepare(
+		`UPDATE items
+		 SET is_paywalled = json_extract(u.value, '$.f')
+		 FROM json_each(?) AS u
+		 WHERE items.id = json_extract(u.value, '$.id')
+		   AND items.is_paywalled IS NULL AND items.content_pruned_at IS NULL`,
+	).bind(JSON.stringify(flags)).run();
+	return result.meta?.changes ?? 0;
 }

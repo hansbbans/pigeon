@@ -140,13 +140,15 @@ test('content retention preserves the newest 200 items plus old unread and starr
 	insert.run('old-read', 'Old read', '<p>Old read body</p>', 'old-read', '2025-01-01T00:00:00.000Z', 1, 0);
 	insert.run('old-unread', 'Old unread', '<p>Old unread body</p>', 'old-unread', '2024-12-31T00:00:00.000Z', 0, 0);
 	insert.run('old-starred', 'Old starred', '<p>Old starred body</p>', 'old-starred', '2024-12-30T00:00:00.000Z', 1, 1);
+	database.exec("UPDATE items SET is_paywalled = 1 WHERE id = 'old-read'");
 
 	runBodyRetention(database, 'feed');
 
 	const row = (id: string) => database.prepare(
-		'SELECT html_content, content_pruned_at, content_version FROM items WHERE id = ?',
-	).get(id) as { html_content: string; content_pruned_at: string | null; content_version: number };
+		'SELECT html_content, content_pruned_at, content_version, is_paywalled FROM items WHERE id = ?',
+	).get(id) as { html_content: string; content_pruned_at: string | null; content_version: number; is_paywalled: number | null };
 	assert.match(row('old-read').html_content, /no longer stored offline/);
+	assert.equal(row('old-read').is_paywalled, 1, 'the paywall flag outlives the body it was read from');
 	assert.equal(row('old-read').content_pruned_at, '2026-08-15T12:00:00.000Z');
 	assert.equal(row('old-read').content_version, 1);
 	assert.equal(row('old-unread').content_pruned_at, null);

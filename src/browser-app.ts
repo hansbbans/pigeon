@@ -1792,11 +1792,11 @@ export function renderBrowserAppRuntimeScript(): string {
     const known = articleMetadataCache.get(itemId);
     if (known) {
       const carried = {};
-      // The preview, picture and site name come from the body: keep them while
-      // the server still reports the version they were read from.
+      // The preview, picture, site name and paywall flag come from the body:
+      // keep them while the server still reports the version they were read from.
       const sameBody = known.contentVersion != null && String(known.contentVersion) === String(item.contentVersion);
       const fields = ['wordCount', 'estimatedWordCount', 'mediaKind', 'durationSeconds', 'nativeId',
-        ...(sameBody ? ['summary', 'imageUrl', 'siteName', 'extractionState'] : [])];
+        ...(sameBody ? ['summary', 'imageUrl', 'siteName', 'extractionState', 'isPaywalled'] : [])];
       for (const field of fields) {
         if (item[field] === undefined && known[field] !== undefined) carried[field] = known[field];
       }
