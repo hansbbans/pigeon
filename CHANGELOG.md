@@ -12,6 +12,10 @@ All notable changes to Pigeon are documented in this file.
 - For You learns from meaningful reading across publishers, discounts common wording and filters link noise. Quiet feeds get a chance to compete even in large libraries. Publisher history no longer adds points, and a story cannot boost its own topic match.
 - Resetting personalization also forgets earlier saves while keeping the saved articles.
 
+### Fixed
+
+- A picture that works as a button in a newsletter, such as The Infatuation's "Read guide", now opens its link in both readers. The same goes for linked app badges, logos and social icons. Before, iOS asked whether to view the image or open the link, and the web reader opened the image zoom on top of the link. Linked photos and charts behave as before.
+
 ## [0.1.19.0] - 2026-12-07
 
 ### Changed

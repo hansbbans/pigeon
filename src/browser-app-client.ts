@@ -1289,6 +1289,21 @@ export function followInPageLink(event: any): boolean {
 	return true;
 }
 
+// A small or strip-shaped picture inside a link is a control: a "Read guide"
+// button, an app badge, a logo, a social icon. A click on it only follows the
+// link. Photos and charts are larger and still open the zoom view. A picture
+// that has not loaded is not judged, because its box is not its real size.
+// The iOS reader applies the same rule in StructuredHTMLJavaScript.swift.
+export function linkedImageActsAsLink(image: any): boolean {
+	if (!image?.closest?.('a[href]')) return false;
+	if (!image.complete || !(image.naturalWidth > 0)) return false;
+	const shown = image.getBoundingClientRect?.();
+	const width = Number(shown?.width);
+	const height = Number(shown?.height);
+	if (!(width > 0) || !(height > 0)) return false;
+	return height <= 120 || width / height >= 3;
+}
+
 // Loads a classic script for callers that can carry on without it (reader
 // mode falls back to Readability). Each call waits at most timeoutMs. A slow
 // script keeps loading in the background and later calls see it; a failed one
@@ -1530,6 +1545,7 @@ ${rootAppAddress.toString()}
 ${ensureRootServiceWorker.toString()}
 ${createScriptLoader.toString()}
 ${followInPageLink.toString()}
+${linkedImageActsAsLink.toString()}
 ${advanceImpressions.toString()}
 ${isHalfVisible.toString()}
 ${readingLogView.toString()}
@@ -1546,6 +1562,7 @@ window.__PIGEON_BROWSER_CLIENT__ = {
   ensureRootServiceWorker,
   createScriptLoader,
   followInPageLink,
+  linkedImageActsAsLink,
   createLoggedOutSession,
   createSessionFromToken,
   normalizeBrowserTheme,

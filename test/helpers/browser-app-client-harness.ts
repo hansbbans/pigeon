@@ -475,6 +475,9 @@ export async function createBrowserHarness(options?: {
 		}
 	}
 	const frameDocumentHandlers = new Map<string, (event: Record<string, unknown>) => unknown>();
+	// A real document keeps every listener of a type. The map above keeps only
+	// the newest one, which is enough where the app registers a single listener.
+	const frameClickListeners = new Set<(event: Record<string, unknown>) => unknown>();
 	const frameBody = createElement('', [], 'body', registerFocus);
 	const frameDocumentElement = createElement('', [], 'html', registerFocus);
 	frameDocumentElement.scrollHeight = options?.frameScrollHeight ?? 0;
@@ -485,9 +488,11 @@ export async function createBrowserHarness(options?: {
 		activeElement: frameBody,
 		addEventListener(type: string, handler: (event: Record<string, unknown>) => unknown) {
 			frameDocumentHandlers.set(type, handler);
+			if (type === 'click') frameClickListeners.add(handler);
 		},
-		removeEventListener(type: string) {
+		removeEventListener(type: string, handler?: (event: Record<string, unknown>) => unknown) {
 			frameDocumentHandlers.delete(type);
+			if (type === 'click' && handler) frameClickListeners.delete(handler);
 		},
 		createElement(tagName?: string) {
 			return createElement('', [], tagName, registerFocus, (id, options) => revealCalls.push({ id, ...options }));
@@ -567,6 +572,7 @@ export async function createBrowserHarness(options?: {
 			currentSrcdoc = value;
 			readerFrameWindow.scrollTo(0, 0);
 			frameDocumentHandlers.clear();
+			frameClickListeners.clear();
 			void setTimeout(() => {
 				readerFrame.dispatch('load');
 			}, 0);
@@ -783,6 +789,13 @@ export async function createBrowserHarness(options?: {
 		return prevented;
 	}
 
+	/** A click inside the article frame, delivered to every click listener in the order it was added. */
+	function dispatchFrameClick(target: Record<string, unknown>) {
+		let prevented = false;
+		for (const listener of [...frameClickListeners]) listener({ target, button: 0, preventDefault() { prevented = true; } });
+		return prevented;
+	}
+
 	function dispatchReaderFrameScroll(scrollTop: number) {
 		readerFrameWindow.scrollTo(0, scrollTop);
 		frameDocumentHandlers.get('scroll')?.({});
@@ -819,6 +832,7 @@ export async function createBrowserHarness(options?: {
 		dispatchWindowEvent,
 		dispatchReaderFrameScroll,
 		dispatchFrameEvent,
+		dispatchFrameClick,
 		window: context.window as Record<string, any>,
 		frameDocumentElement,
 		getReaderFrameScrollTop() {

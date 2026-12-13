@@ -217,6 +217,20 @@ enum StructuredHTMLJavaScript {
 		}
 	}
 
+	// A small or strip-shaped picture inside a link is a control: a "Read guide"
+	// button, an app badge, a logo, a social icon. A tap on it opens the link.
+	// Photos and charts are larger and keep the choice between viewing and
+	// following. A picture that has not loaded is not judged, because its box
+	// is not its real size. The web reader applies the same rule in
+	// linkedImageActsAsLink (src/browser-app-client.ts).
+	function __pigeonLinkedImageActsAsLink(image) {
+		if (!image.closest("a[href]")) return false;
+		if (!image.complete || !(image.naturalWidth > 0)) return false;
+		const shown = image.getBoundingClientRect();
+		if (!(shown.width > 0) || !(shown.height > 0)) return false;
+		return shown.height <= 120 || shown.width / shown.height >= 3;
+	}
+
 	function __pigeonOriginalImageSource(image) {
 		return image.dataset.pigeonOriginalSrc || image.getAttribute("src") || image.currentSrc || null;
 	}
@@ -446,6 +460,10 @@ enum StructuredHTMLJavaScript {
 				if (image) {
 					event.preventDefault();
 					event.stopPropagation();
+					if (__pigeonLinkedImageActsAsLink(image)) {
+						window.webkit.messageHandlers.pigeonEvent.postMessage({ kind: "link", url: image.closest("a[href]").href });
+						return;
+					}
 					window.webkit.messageHandlers.pigeonEvent.postMessage({
 						kind: "image",
 						imageURL: image.dataset.pigeonOriginalSrc || image.currentSrc || image.src,

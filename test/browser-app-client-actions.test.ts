@@ -450,6 +450,40 @@ test('reading positions for two quickly visited articles survive the shared pers
  harness.elements.get('logout-button')!.dispatch('click');
 });
 
+// A picture inside the article frame, as the frame's click listeners see it.
+function framePicture(shown: { width: number; height: number }, href: string | null) {
+	const link = href ? { getAttribute: (name: string) => (name === 'href' ? href : null) } : null;
+	return {
+		tagName: 'IMG',
+		complete: true,
+		naturalWidth: shown.width,
+		getAttribute: (name: string) => (name === 'src' ? 'https://cdn.example/picture.png' : name === 'alt' ? '' : null),
+		getBoundingClientRect: () => shown,
+		closest: (selector: string) => (selector === 'a[href]' ? link : null),
+	};
+}
+
+test('clicking a picture button in a newsletter follows its link without opening the zoom view', async (t) => {
+	const { database, harness } = await createStatefulArticleBrowser({ readingTools: readingIntegrationTools('load') });
+	t.after(() => database.close());
+	await flushBrowserTasks();
+	const zoom = harness.elements.get('image-zoom-panel')!;
+
+	// The Infatuation's "Read guide" button: a 360 by 96 picture wrapped in a link.
+	const prevented = harness.dispatchFrameClick(framePicture({ width: 360, height: 96 }, 'https://clicks.theinfatuation.com/f/a/guide'));
+	assert.equal(zoom.classList.contains('hidden'), true, 'the button must not open the zoom view');
+	assert.equal(prevented, false, 'the link itself must be left to open');
+
+	harness.dispatchFrameClick(framePicture({ width: 600, height: 400 }, 'https://substack.com/redirect/photo'));
+	assert.equal(zoom.classList.contains('hidden'), false, 'a linked photo still zooms');
+	harness.elements.get('close-image-zoom')!.dispatch('click');
+	assert.equal(zoom.classList.contains('hidden'), true);
+
+	harness.dispatchFrameClick(framePicture({ width: 134, height: 8 }, null));
+	assert.equal(zoom.classList.contains('hidden'), false, 'a small picture without a link still zooms');
+	harness.elements.get('logout-button')!.dispatch('click');
+});
+
 test('switching to Proxy clears direct-image zoom while the new private frame is pending',async(t)=>{
  const held=createDeferred<any>();const tools=readingIntegrationTools('load');const normalApply=tools.applyImagePolicy;
  tools.applyImagePolicy=async(html,options)=>options.policy==='proxy'?held.promise:normalApply(html,options);

@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+import UIKit
 import WebKit
 @testable import PigeonReader
 
@@ -621,6 +622,131 @@ struct StructuredHTMLSanitizerTests {
 		#expect(values["imageSrc"] == "https://cdn.example/hero.jpg")
 		#expect(values["linkPosts"] == "0")
 	}
+
+	/// The Infatuation's "The Best Restaurants In Queens" (2026-12-13) ends its
+	/// intro with a "Read guide" button: a 360 by 96 picture inside a link. A
+	/// tap on it must open the link like any other link, not offer the picture.
+	@MainActor
+	@Test
+	func aPictureButtonInsideALinkOpensItsLinkWhileAPhotoKeepsTheImageChoice() async throws {
+		let configuration = WKWebViewConfiguration()
+		configuration.websiteDataStore = .nonPersistent()
+		configuration.setURLSchemeHandler(SizedImageSchemeHandler(), forURLScheme: "pigeon-image")
+		// An iPad-width column: wide enough that the large banner asset is drawn
+		// taller than a button, so its shape has to mark it as a link.
+		let webView = WKWebView(frame: CGRect(x: 0, y: 0, width: 744, height: 1133), configuration: configuration)
+		let navigationWaiter = StructuredHTMLNavigationWaiter()
+		webView.navigationDelegate = navigationWaiter
+		try await navigationWaiter.load(StructuredHTMLJavaScript.renderingShell, in: webView)
+
+		// Each picture is served at the size its file name states, so the page
+		// lays it out as the reader would. "pending" never arrives.
+		let result = try await webView.callAsyncJavaScript("""
+			window.__pigeonPosts = [];
+			window.webkit = {
+				messageHandlers: {
+					pigeonEvent: {
+						postMessage: (message) => window.__pigeonPosts.push(message),
+					},
+				},
+			};
+			window.__pigeonRender({
+				html: [
+					'<p><a href="https://clicks.theinfatuation.com/f/a/guide"><img id="button" src="https://cdn.example/360x96.png" alt=""></a></p>',
+					'<p><a href="https://example.com/app"><img id="icon" src="https://cdn.example/36x36.png" alt="App"></a></p>',
+					'<p><a href="https://example.com/sponsor"><img id="banner" src="https://cdn.example/1080x288.png" alt="Sponsor"></a></p>',
+					'<p><a href="https://substack.com/redirect/photo"><img id="photo" src="https://cdn.example/1100x733.png" alt="Chart"></a></p>',
+					'<p><img id="label" src="https://cdn.example/134x8.png" alt="The catch-up"></p>',
+					'<p><a href="https://example.com/later"><img id="pending" src="https://cdn.example/pending.png" alt="Not here yet"></a></p>',
+				].join(""),
+				baseURL: "https://example.com/story",
+				textScale: 1,
+				lineHeight: 1.55,
+				theme: "system",
+				remoteImagePolicy: "privacy-proxied",
+			});
+			await Promise.all(["button", "icon", "banner", "photo", "label"].map((id) => new Promise((resolve) => {
+				const image = document.getElementById(id);
+				if (image.complete && image.naturalWidth > 0) {
+					resolve();
+					return;
+				}
+				image.addEventListener("load", () => resolve(), { once: true });
+			})));
+			const tap = (id) => {
+				window.__pigeonPosts = [];
+				document.getElementById(id).dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
+				return window.__pigeonPosts
+					.filter((post) => post.kind === "link" || post.kind === "image")
+					.map((post) => post.kind + " " + (post.url || post.linkURL || "without link"))
+					.join(" | ");
+			};
+			const height = (id) => String(Math.round(document.getElementById(id).getBoundingClientRect().height));
+			const taller = (id, limit) => String(document.getElementById(id).getBoundingClientRect().height > limit);
+			return JSON.stringify({
+				button: tap("button"),
+				icon: tap("icon"),
+				banner: tap("banner"),
+				photo: tap("photo"),
+				label: tap("label"),
+				pending: tap("pending"),
+				buttonHeight: height("button"),
+				bannerIsTallerThanAButton: taller("banner", 120),
+				photoIsTallerThanAButton: taller("photo", 120),
+			});
+			""", arguments: [:], in: nil, contentWorld: .page)
+		let json = try #require(result as? String)
+		let data = try #require(json.data(using: .utf8))
+		let values = try #require(JSONSerialization.jsonObject(with: data) as? [String: String])
+
+		#expect(values["buttonHeight"] == "96")
+		#expect(values["button"] == "link https://clicks.theinfatuation.com/f/a/guide")
+		#expect(values["icon"] == "link https://example.com/app")
+		// A large asset is drawn tall here, but it is still a wide, short strip.
+		#expect(values["bannerIsTallerThanAButton"] == "true")
+		#expect(values["banner"] == "link https://example.com/sponsor")
+		// Photos and charts keep the choice between viewing and following.
+		#expect(values["photoIsTallerThanAButton"] == "true")
+		#expect(values["photo"] == "image https://substack.com/redirect/photo")
+		#expect(values["label"] == "image without link")
+		// A picture still loading has no size to judge, so nothing changes for it.
+		#expect(values["pending"] == "image https://example.com/later")
+	}
+}
+
+/// Answers the reader's private image scheme with a blank PNG of the size named
+/// by the original file ("360x96.png"). Any other name is never answered, which
+/// leaves that picture loading.
+@MainActor
+private final class SizedImageSchemeHandler: NSObject, WKURLSchemeHandler {
+	func webView(_ webView: WKWebView, start urlSchemeTask: any WKURLSchemeTask) {
+		guard let requestURL = urlSchemeTask.request.url,
+			let original = URLComponents(url: requestURL, resolvingAgainstBaseURL: false)?
+				.queryItems?.first(where: { $0.name == "url" })?.value,
+			let name = URL(string: original)?.deletingPathExtension().lastPathComponent else {
+			return
+		}
+		let size = name.split(separator: "x").compactMap { Int($0) }
+		guard size.count == 2 else { return }
+
+		let format = UIGraphicsImageRendererFormat()
+		format.scale = 1
+		let bounds = CGRect(x: 0, y: 0, width: size[0], height: size[1])
+		let png = UIGraphicsImageRenderer(bounds: bounds, format: format).pngData { context in
+			UIColor.systemBlue.setFill()
+			context.fill(bounds)
+		}
+		urlSchemeTask.didReceive(URLResponse(
+			url: requestURL,
+			mimeType: "image/png",
+			expectedContentLength: png.count,
+			textEncodingName: nil,
+		))
+		urlSchemeTask.didReceive(png)
+		urlSchemeTask.didFinish()
+	}
+
+	func webView(_ webView: WKWebView, stop urlSchemeTask: any WKURLSchemeTask) { }
 }
 
 @MainActor
