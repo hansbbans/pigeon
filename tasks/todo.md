@@ -1,3 +1,14 @@
+# Paywall label on every list (2026-12-13)
+
+Branch `claude/paywall-flag`, worktree `~/code/pigeon-paywall-flag`. Report: a Knicks Film School teaser ("Untenable") showed no Paywall label.
+
+- [x] Live check: production detects this article and flags it in every answer that carries its text. The gap is answers without text (library listing, For You `content=none`, pruned articles), which said nothing about paywalls.
+- [x] Schema 19: `items.is_paywalled` (NULL = not computed) and a partial index for the backfill. Not part of the article sync trigger, so filling it in creates no sync events.
+- [x] Every writer of an article body stores the flag (email, RSS, saved articles); a flag-only difference never rewrites a row or raises `content_version`.
+- [x] Every answer reports the stored flag when there is one and reads the body otherwise; answers without a body send it only when it is stored.
+- [x] Cron backfill for older articles, newest first, 25 rows or 192 KB of bodies per run.
+- [x] Web: For You rows and list fields keep the flag.
+
 # Performance loop: app and feed speed (2026-12-05, until 15:00)
 
 Goal: make the apps and feeds much faster, measured on production-shaped data. One PR per outcome.

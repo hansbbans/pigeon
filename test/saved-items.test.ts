@@ -381,6 +381,54 @@ test('a re-save with identical content moves the item up without bumping content
 	assert.equal(state.item(id)!.content_version, (version as number) + 1);
 });
 
+const PAYWALLED_HTML = '<article><p>The opening paragraphs.</p><div class="paywall" data-component-name="Paywall"><h2>Keep reading</h2></div></article>';
+
+test('a saved article stores its paywall flag, and the flag follows the extracted body', async () => {
+	const state = await setup();
+	const saved = await state.save({ url: 'https://example.com/teaser', content: { html: PAYWALLED_HTML, title: 'Teaser' } });
+	const id = saved.body.id as string;
+	assert.equal(state.item(id)!.is_paywalled, 1);
+
+	// The extension later captures the whole article.
+	await state.putContent(id, { html: ARTICLE_HTML });
+	assert.equal(state.item(id)!.is_paywalled, 0);
+
+	// A bare save has no body to read; the flag arrives with the extraction.
+	const bare = await state.save({ url: 'https://example.com/bare' });
+	assert.equal(state.item(bare.body.id as string)!.is_paywalled, 0);
+	await state.putContent(bare.body.id as string, { html: PAYWALLED_HTML });
+	assert.equal(state.item(bare.body.id as string)!.is_paywalled, 1);
+
+	const listed = await (await state.request('/api/v1/library')).json() as { articles: Array<{ id: string; isPaywalled?: boolean }> };
+	assert.equal(listed.articles.find((article) => article.id === id)?.isPaywalled, false);
+	assert.equal(listed.articles.find((article) => article.id === bare.body.id)?.isPaywalled, true);
+});
+
+test('an identical upload does not rewrite an older saved article just to fill in its paywall flag', async (t) => {
+	const state = await setup();
+	t.mock.timers.enable({ apis: ['Date'], now: Date.parse('2026-11-01T10:00:00.000Z') });
+	const content = { html: PAYWALLED_HTML, title: 'Teaser', wordCount: 10 };
+	const saved = await state.save({ url: 'https://example.com/old-teaser', content });
+	const id = saved.body.id as string;
+	// A row saved before the flag was stored.
+	state.database.exec('UPDATE items SET is_paywalled = NULL');
+	const version = state.item(id)!.content_version;
+	const events = state.syncCount();
+
+	const repeat = await state.putContent(id, content);
+	assert.equal(repeat.body.updated, false);
+	assert.equal(state.syncCount(), events, 'no sync event for a flag-only difference');
+	assert.equal(state.item(id)!.content_version, version);
+	assert.equal(state.item(id)!.is_paywalled, null, 'left for the backfill');
+
+	// A write that happens anyway (the re-save moves the article up) carries the flag along.
+	t.mock.timers.setTime(Date.parse('2026-11-02T10:00:00.000Z'));
+	await state.save({ url: 'https://example.com/old-teaser', content });
+	assert.equal(state.item(id)!.received_at, '2026-11-02T10:00:00.000Z');
+	assert.equal(state.item(id)!.is_paywalled, 1);
+	assert.equal(state.item(id)!.content_version, version, 'filling the flag in is not a new body version');
+});
+
 test('a re-save with content updates the stored extraction', async () => {
 	const state = await setup();
 	const saved = await state.save({ url: 'https://example.com/x' });

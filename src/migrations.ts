@@ -1,7 +1,7 @@
 import { errorMessage } from './shared';
 import type { Env } from './types';
 
-const REQUIRED_SCHEMA_VERSION = '18';
+const REQUIRED_SCHEMA_VERSION = '19';
 const REQUIRED_SCHEMA_VERSION_NUMBER = Number(REQUIRED_SCHEMA_VERSION);
 const LEGACY_SYNC_SCHEMA_VERSION = 12;
 const RETENTION_INDEX_SCHEMA_VERSION = 13;
@@ -9,6 +9,14 @@ const STATUS_TRIGGER_SCHEMA_VERSION = 14;
 const CONTENT_VERSION_SCHEMA_VERSION = 15;
 const ITEM_METADATA_SCHEMA_VERSION = 16;
 const READING_LOG_SCHEMA_VERSION = 17;
+const UNREAD_STREAM_SCHEMA_VERSION = 18;
+
+// v19: items.is_paywalled, set by every writer of a body, so payloads without
+// a body (the library listing, For You's content=none) can still say which
+// articles are paywalled. This index finds the rows stored before v19 for the
+// cron backfill (src/paywall-backfill.ts) and empties as it works.
+export const PAYWALL_PENDING_INDEX_SQL =
+	'CREATE INDEX IF NOT EXISTS idx_items_paywall_pending ON items(received_at DESC) WHERE is_paywalled IS NULL AND content_pruned_at IS NULL';
 
 // v18: the unread reading list reads every column it lists (date, feed, read,
 // star, body version) from this index alone. Those columns sit after the body
@@ -555,7 +563,19 @@ async function runDatabaseMigrations(db: D1Database): Promise<void> {
 			.prepare(
 				"UPDATE _meta SET value = ? WHERE key = 'schema_version' AND value = ?",
 			)
-			.bind(REQUIRED_SCHEMA_VERSION, String(READING_LOG_SCHEMA_VERSION)),
+			.bind(String(UNREAD_STREAM_SCHEMA_VERSION), String(READING_LOG_SCHEMA_VERSION)),
+	]);
+
+	// The column is not in the article sync trigger, so neither this nor the
+	// backfill that fills it adds sync events.
+	await addColumnIfMissing(db, itemColumns, 'items', 'is_paywalled INTEGER');
+	await db.batch([
+		db.prepare(PAYWALL_PENDING_INDEX_SQL),
+		db
+			.prepare(
+				"UPDATE _meta SET value = ? WHERE key = 'schema_version' AND value = ?",
+			)
+			.bind(REQUIRED_SCHEMA_VERSION, String(UNREAD_STREAM_SCHEMA_VERSION)),
 	]);
 }
 

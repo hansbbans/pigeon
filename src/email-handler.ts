@@ -5,6 +5,7 @@ import { applyRoutingRules } from './routing-rules';
 import { getFaviconForEmail } from './favicon';
 import { extractOriginalUrlFromEmail } from './original-url';
 import { ensureDatabaseSchema } from './migrations';
+import { storedPaywallFlag } from './paywall';
 import { assertBoundedIdentifier, boundedStoredUrl, MAX_TEXT_METADATA_BYTES, truncateUtf8 } from './content-size';
 
 const MAX_CONTENT_SIZE = 900_000; // 900KB — stay under D1's 1MB row limit
@@ -217,9 +218,10 @@ export async function handleIncomingEmail(
 			env.DB.prepare(
 				`INSERT INTO items (
 					id, feed_key, from_name, from_email, subject,
-					html_content, text_content, original_url, message_id, received_at, content_size
+					html_content, text_content, original_url, message_id, received_at, content_size,
+					is_paywalled
 				 )
-				 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+				 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 				 ON CONFLICT(message_id) DO UPDATE SET
 				   original_url = excluded.original_url,
 				   content_version = items.content_version + 1
@@ -236,6 +238,8 @@ export async function handleIncomingEmail(
 				messageId,
 				receivedAt,
 				contentSize,
+				// Read from the body as stored, so the flag describes what clients get.
+				storedPaywallFlag(storedHtml),
 			),
 			env.DB.prepare(
 				`UPDATE feeds

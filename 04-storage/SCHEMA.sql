@@ -1,12 +1,12 @@
 -- Pigeon: Newsletter-to-RSS
--- D1 Schema v18
+-- D1 Schema v19
 
 -- Schema version tracking
 CREATE TABLE IF NOT EXISTS _meta (
   key TEXT PRIMARY KEY,
   value TEXT
 );
-INSERT OR IGNORE INTO _meta (key, value) VALUES ('schema_version', '18');
+INSERT OR IGNORE INTO _meta (key, value) VALUES ('schema_version', '19');
 
 -- Feeds metadata
 CREATE TABLE IF NOT EXISTS feeds (
@@ -101,8 +101,19 @@ CREATE TABLE IF NOT EXISTS items (
   image_url TEXT,
   site_name TEXT,
   extraction_state TEXT,
+  -- v19: whether html_content is a teaser that stops at the publisher's
+  -- paywall (src/paywall.ts). Set by every writer of html_content and kept
+  -- when the body is pruned. NULL: a row from before v19 that the cron
+  -- backfill has not reached. Not in the article sync trigger: every payload
+  -- reports it, so it never needs an event of its own.
+  is_paywalled INTEGER,
   FOREIGN KEY (feed_key) REFERENCES feeds(feed_key)
 );
+
+-- Bodies still waiting for the v19 cron paywall-flag backfill.
+CREATE INDEX IF NOT EXISTS idx_items_paywall_pending
+  ON items(received_at DESC)
+  WHERE is_paywalled IS NULL AND content_pruned_at IS NULL;
 
 -- Videos still waiting for the v16 cron duration backfill.
 CREATE INDEX IF NOT EXISTS idx_items_video_duration_pending

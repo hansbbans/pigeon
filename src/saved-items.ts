@@ -8,6 +8,7 @@
 
 import { boundedStoredUrl, truncateUtf8 } from './content-size';
 import { createCanonicalItemUuid, findItemByAnyId, googleReaderItemId } from './item-identity';
+import { storedPaywallFlag } from './paywall';
 import { boundedText, errorMessage, isRecord, methodError, PayloadTooLarge, sha256Hex } from './shared';
 import type { Env } from './types';
 import { extractYouTubeVideoId, type MediaKind } from './youtube';
@@ -258,15 +259,15 @@ async function handleSave(request: Request, env: Env): Promise<Response> {
 				`INSERT OR IGNORE INTO items
 				 (id, feed_key, subject, html_content, text_content, original_url, message_id, received_at,
 				  is_read, is_starred, content_size, content_version, word_count, media_kind, duration_seconds,
-				  author, published_at, image_url, site_name, extraction_state)
-				 VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?)
+				  author, published_at, image_url, site_name, extraction_state, is_paywalled)
+				 VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 				 RETURNING rowid`,
 			).bind(
 				id, SAVED_FEED_KEY, content?.title ?? givenTitle ?? fallbackSavedTitle(url), content?.html ?? '',
 				content?.text ?? null, url,
 				messageId, receivedAt, content?.htmlBytes ?? 0, content?.wordCount ?? null, mediaKind,
 				content?.durationSeconds ?? null, content?.author ?? null, content?.publishedAt ?? null,
-				content?.imageUrl ?? null, content?.siteName ?? null, state,
+				content?.imageUrl ?? null, content?.siteName ?? null, state, storedPaywallFlag(content?.html),
 			),
 		]);
 		const inserted = results[1]?.results?.[0] as { rowid: number } | undefined;
@@ -332,6 +333,7 @@ function applyContent(changes: ColumnChanges, row: SavedRow, content: SavedConte
 	let state: ExtractionState;
 	if (content.html !== null) {
 		changes.set('html_content', content.html);
+		changes.setFollowing('is_paywalled', storedPaywallFlag(content.html));
 		changes.set('text_content', content.text ?? null);
 		changes.set('content_size', content.htmlBytes);
 		state = 'done';
@@ -362,23 +364,35 @@ function applyContent(changes: ColumnChanges, row: SavedRow, content: SavedConte
  */
 class ColumnChanges {
 	private readonly values = new Map<string, string | number | null>();
+	private readonly following = new Map<string, string | number | null>();
 
 	set(column: string, value: string | number | null): void {
 		this.values.set(column, value);
+	}
+
+	/**
+	 * A column derived from another one (the paywall flag of the body): written
+	 * whenever the update writes, but never a reason to write or to raise
+	 * content_version. Filling it in on a row stored before the column existed
+	 * must not look like a change to the item.
+	 */
+	setFollowing(column: string, value: string | number | null): void {
+		this.following.set(column, value);
 	}
 
 	statement(db: D1Database, id: string): D1PreparedStatement {
 		const entries = [...this.values.entries()];
 		const bodyEntries = entries.filter(([column]) => column !== 'received_at' && column !== 'is_read');
 		const differs = (list: typeof entries) => list.map(([column]) => `${column} IS NOT ?`).join(' OR ');
-		const assignments = entries.map(([column]) => `${column} = ?`);
+		const followers = [...this.following.entries()];
+		const assignments = [...entries, ...followers].map(([column]) => `${column} = ?`);
 		// SET expressions read the row as it was before the update.
 		if (bodyEntries.length > 0) {
 			assignments.push(`content_version = content_version + CASE WHEN ${differs(bodyEntries)} THEN 1 ELSE 0 END`);
 		}
 		const values = (list: typeof entries) => list.map(([, value]) => value);
 		return db.prepare(`UPDATE items SET ${assignments.join(', ')} WHERE id = ? AND feed_key = ? AND (${differs(entries)})`)
-			.bind(...values(entries), ...values(bodyEntries), id, SAVED_FEED_KEY, ...values(entries));
+			.bind(...values(entries), ...values(followers), ...values(bodyEntries), id, SAVED_FEED_KEY, ...values(entries));
 	}
 }
 

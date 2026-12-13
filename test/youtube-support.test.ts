@@ -246,7 +246,8 @@ class SqliteD1Database {
 				original_url TEXT,
 				word_count INTEGER,
 				media_kind TEXT,
-				content_pruned_at TEXT
+				content_pruned_at TEXT,
+				is_paywalled INTEGER
 			);
 			CREATE TABLE feed_url_aliases (
 				alias_url TEXT PRIMARY KEY,

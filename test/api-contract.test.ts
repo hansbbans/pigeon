@@ -161,6 +161,11 @@ async function library(t: TestContext): Promise<Library> {
 	insertItem.run(5, ITEM.removed, 'morning-brief', null, null, 'Retracted', '<p>Gone</p>', null, null, 'email-gone',
 		'2026-10-31T06:30:00.000Z', 0, 0, null, 0, null, null, null);
 	database.prepare('DELETE FROM items WHERE id = ?').run(ITEM.removed);
+	// As the writers store them. "Notes on margins" stands for an article stored
+	// before the flag existed: answers without its body say nothing about it.
+	const storeFlag = database.prepare('UPDATE items SET is_paywalled = ? WHERE id = ?');
+	storeFlag.run(0, ITEM.durable);
+	storeFlag.run(1, ITEM.brief);
 
 	const db = new SqliteD1(database);
 	const sessions = new RecommendationSessions();

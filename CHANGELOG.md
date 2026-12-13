@@ -15,6 +15,8 @@ All notable changes to Pigeon are documented in this file.
 ### Fixed
 
 - A small picture that works as a button in a newsletter, such as The Infatuation's "Read guide", is now treated as a link in both readers, like linked app badges, logos and social icons. Tapping one on iOS goes straight to the usual Open in Browser / Read It Later choice, and clicking one on the web just opens the link. Before, iOS first asked whether to view the image, and the web reader opened the image zoom on top of the link. Larger linked pictures, such as photos and charts, behave as before.
+- The Paywall label no longer needs the article's text to be in hand. The server now records whether an article is a paywalled teaser when it stores it, and sends that with every list: the library listing and For You without bodies (neither carries article text), and articles whose stored text has been pruned. Before, those answers said nothing about paywalls, so a story listed without its text had no label. Articles stored earlier are filled in by a background pass, newest first, over about a week. Database schema 19.
+- Web: For You rows show the Paywall label as soon as the list appears instead of after each article's text loads, and a row keeps its label when the text is dropped from memory.
 
 ## [0.1.19.0] - 2026-12-07
 

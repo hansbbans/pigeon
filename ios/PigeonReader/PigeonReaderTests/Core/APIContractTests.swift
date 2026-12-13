@@ -75,6 +75,13 @@ struct APIContractTests {
 		#expect(article.readerId == "tag:google.com,2005:reader/item/0000000000000001")
 		#expect(article.receivedAt == Self.date("2026-11-01T09:00:00Z"))
 		#expect(article.isRead == false)
+		// No bodies, but the listing still says which articles are paywalled
+		// teasers. An article stored before the server kept the flag has none.
+		#expect(article.isPaywalled == false)
+		let teaser = try #require(page.articles.first { $0.feedKey == "morning-brief" })
+		#expect(teaser.isPaywalled == true)
+		let older = try #require(page.articles.first { $0.id == "1c4d8b63-6e2f-4a9f-8b62-2a3e4d5c6b72" })
+		#expect(older.isPaywalled == nil)
 	}
 
 	@Test func libraryArticlesRequestAndResponseMatchTheContract() async throws {

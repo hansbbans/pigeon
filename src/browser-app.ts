@@ -1679,6 +1679,9 @@ export function renderBrowserAppRuntimeScript(): string {
       author: item.author,
       nativeId: item.nativeId,
       contentVersion: item.contentVersion,
+      // Read from the body by the server; kept here so the row keeps its
+      // Paywall label while the body is not in memory.
+      isPaywalled: item.isPaywalled,
     };
   }
 
@@ -1789,11 +1792,11 @@ export function renderBrowserAppRuntimeScript(): string {
     const known = articleMetadataCache.get(itemId);
     if (known) {
       const carried = {};
-      // The preview, picture and site name come from the body: keep them while
-      // the server still reports the version they were read from.
+      // The preview, picture, site name and paywall flag come from the body:
+      // keep them while the server still reports the version they were read from.
       const sameBody = known.contentVersion != null && String(known.contentVersion) === String(item.contentVersion);
       const fields = ['wordCount', 'estimatedWordCount', 'mediaKind', 'durationSeconds', 'nativeId',
-        ...(sameBody ? ['summary', 'imageUrl', 'siteName', 'extractionState'] : [])];
+        ...(sameBody ? ['summary', 'imageUrl', 'siteName', 'extractionState', 'isPaywalled'] : [])];
       for (const field of fields) {
         if (item[field] === undefined && known[field] !== undefined) carried[field] = known[field];
       }
@@ -5254,7 +5257,9 @@ export function renderBrowserAppRuntimeScript(): string {
         published: Math.floor(Date.parse(entry.receivedAt)/1000), categories,
         origin:{title:entry.source,streamId:subscription?.id},
         alternate:entry.originalURL ? [{href:entry.originalURL}] : [],
-        wordCount: entry.wordCount, mediaKind: entry.mediaKind, durationSeconds: entry.durationSeconds};
+        wordCount: entry.wordCount, mediaKind: entry.mediaKind, durationSeconds: entry.durationSeconds,
+        // Sent with bodies always, and without them once the server has stored it.
+        ...(typeof entry.isPaywalled === 'boolean' ? {isPaywalled: entry.isPaywalled} : {})};
       let mergedId;
       if (!bodiless) {
         mergedId = mergeArticleIntoCache({...fields, summary:{content:entry.text || entry.html || ''},content:{content:entry.html || ''}}, generation, stateVersion);
