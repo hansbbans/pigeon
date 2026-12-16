@@ -113,6 +113,15 @@ test('buildFeedViews lists Last 7 Days after Today with its unread count', () =>
 	assert.equal(buildFeedViews([], unread, 4).find((view) => view.kind === 'last-7-days')!.unreadCount, 0);
 });
 
+test('buildFeedViews gives For You its pool count, and no number (-1) until the pool is known', () => {
+	const unread = [{ id: 'user/-/state/com.google/reading-list', count: 9 }];
+	const forYou = (views: ReturnType<typeof buildFeedViews>) => views.find((view) => view.kind === 'recommended')!.unreadCount;
+	assert.equal(forYou(buildFeedViews([], unread, 4, 7, 12)), 12);
+	assert.equal(forYou(buildFeedViews([], unread, 4, 7, 0)), 0);
+	assert.equal(forYou(buildFeedViews([], unread, 4, 7)), -1);
+	assert.equal(forYou(buildFeedViews([], unread, 4, 7, null)), -1);
+});
+
 test('Today and Last 7 Days are time-window views over one and seven local days', () => {
 	const now = new Date(2026, 10, 3, 12).getTime();
 	assert.equal(isTimeWindowView({ kind: 'today' }), true);
@@ -192,7 +201,7 @@ test('buildFeedViews returns built-in views plus sorted uncategorized feeds', ()
 				unreadCount: 0, kind: 'starred', section: 'views',
 			},
 			{ id: 'saved', title: 'Read It Later', streamId: 'saved', unreadCount: 0, kind: 'saved', section: 'views' },
-			{ id:'for-you',title:'For You',streamId:'for-you',unreadCount:0,kind:'recommended',section:'views' },
+			{ id:'for-you',title:'For You',streamId:'for-you',unreadCount:-1,kind:'recommended',section:'views' },
 			{
 				id: 'feed/1',
 				title: 'Alpha',
@@ -281,7 +290,7 @@ test('buildFeedViews groups categorized feeds into folder views and keeps uncate
 				unreadCount: 0, kind: 'starred', section: 'views',
 			},
 			{ id: 'saved', title: 'Read It Later', streamId: 'saved', unreadCount: 0, kind: 'saved', section: 'views' },
-			{ id:'for-you',title:'For You',streamId:'for-you',unreadCount:0,kind:'recommended',section:'views' },
+			{ id:'for-you',title:'For You',streamId:'for-you',unreadCount:-1,kind:'recommended',section:'views' },
 			{
 				id: 'user/-/label/Newsletters',
 				title: 'Newsletters',

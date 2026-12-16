@@ -564,6 +564,27 @@ export function renderBrowserAppRuntimeScript(): string {
   let unreadCountRequestId = 0;
   // Today's and Last 7 Days' unread counts, each from its own request (see refreshWindowUnreadCount).
   const windowUnreadCounts = { today: { stored: null, inFlight: null, stale: false }, 'last-7-days': { stored: null, inFlight: null, stale: false } };
+  // For You's sidebar number, as on iOS: the unread stories of its ranked pool.
+  // The pool comes from For You's own list, or, so the number shows without
+  // opening it, from one body-less request a few seconds after the first list
+  // loads. Read state then follows local changes and list refreshes; the pool
+  // is fetched again when For You opens, when its topics change, or when the
+  // tab comes back after FOR_YOU_POOL_MAX_AGE_MS (each fetch ranks the pool on
+  // the recommendations Worker, so never per sidebar refresh).
+  const FOR_YOU_POOL_DELAY_MS = 3000;
+  const FOR_YOU_POOL_MAX_AGE_MS = 15 * 60 * 1000;
+  const FOR_YOU_POOL_RETRY_MS = 60 * 1000;
+  let forYouPool = null; // { read: Map<reader id, boolean>, generation, token, sequence, fetchedAt }
+  let forYouPoolTimer = null;
+  let forYouPoolRequest = null;
+  let forYouPoolRetryAt = 0;
+  let forYouPoolSequence = 0;
+  let forYouPoolStaleThrough = 0; // loads up to this sequence answer from before a mute or topic change
+  // Pool loads still out, and this page's read changes to pool stories (or to
+  // any story while a load is out), so an answer that left before a change
+  // cannot undo it, cached or not. Pruned to the pool when no load is out.
+  const forYouPoolLoads = new Set();
+  const forYouReadVersions = new Map(); // reader id -> { version, read }
   let inFlightUnreadCountRequest = null;
   let activeItemIdsPageRequest = null;
   let activeViewId = 'all';
@@ -1837,8 +1858,12 @@ export function renderBrowserAppRuntimeScript(): string {
       if (!itemRef || (typeof itemRef.read !== 'boolean' && typeof itemRef.starred !== 'boolean')) continue;
       const itemId = String(itemRef.id);
       const mutations = articleStateMutations.get(itemId);
+      // Also tracked for stories this page held no copy of when they changed.
+      const newerLocalRead = forYouReadVersions.get(itemId)?.version > stateMutationId;
       for (const field of ['read', 'starred']) {
-        if (typeof itemRef[field] !== 'boolean' || mutations?.[field]?.version > stateMutationId) continue;
+        if (typeof itemRef[field] !== 'boolean' || mutations?.[field]?.version > stateMutationId ||
+            (field === 'read' && newerLocalRead)) continue;
+        if (field === 'read') recordForYouReadState(itemId, itemRef.read);
         for (const cache of [articleCache, articleMetadataCache]) {
           const item = cache.get(itemId);
           if (item && getArticleState(item, field) !== itemRef[field]) cache.set(itemId, withArticleState(item, field, itemRef[field]));
@@ -1878,6 +1903,8 @@ export function renderBrowserAppRuntimeScript(): string {
     if (personalizationService) personalizationService.destroy();
     personalizationService = null; personalizationPanel = null; pendingFeedback = null;
     recommendationEpoch++; recommendationExclusions.clear(); recommendationDetails.clear(); recommendationSort = 'recommended';
+    forYouPool = null; forYouPoolRequest = null; if (forYouPoolTimer) clearTimeout(forYouPoolTimer); forYouPoolTimer = null;
+    forYouPoolRetryAt = 0; forYouPoolLoads.clear(); forYouReadVersions.clear();
     closeLibraryPanel();
     accountGeneration += 1;
     keyboardRevealSelection = null;
@@ -3172,7 +3199,7 @@ export function renderBrowserAppRuntimeScript(): string {
     }
     titleGroup.appendChild(createNode('span', { classNames: ['feed-title'], text: view.title }));
     row.appendChild(titleGroup);
-    row.appendChild(createNode('span', { classNames: ['feed-count'], text: ['recent', 'starred', 'recommended'].includes(view.kind) ? '' : formatUnreadCount(view.unreadCount) }));
+    row.appendChild(createNode('span', { classNames: ['feed-count'], text: ['recent', 'starred'].includes(view.kind) ? '' : formatUnreadCount(view.unreadCount) }));
     button.appendChild(row);
 
     if (view.kind === 'folder') {
@@ -5219,6 +5246,13 @@ export function renderBrowserAppRuntimeScript(): string {
   }
 
   async function loadRecommendations(view, query, generation, token, stateVersion, rootRequestId) {
+    const load = beginForYouPoolLoad(generation, token, stateVersion);
+    try { return await loadRankedRecommendations(view, query, stateVersion, rootRequestId, load); }
+    finally { endForYouPoolLoad(load); }
+  }
+
+  async function loadRankedRecommendations(view, query, stateVersion, rootRequestId, load) {
+    const { generation, token } = load;
     if(isOfflineReading())throw new Error('For You requires an online connection.');
     // Without a text search or a length filter (both read bodies), ask for the
     // ranked pool without bodies: one request instead of a page per 50 stories,
@@ -5246,12 +5280,12 @@ export function renderBrowserAppRuntimeScript(): string {
     } while (continuation);
     if (!requestBelongsToCurrentSession(generation, token) ||
         (rootRequestId && getViewState(view.id, false)?.rootRequestId !== rootRequestId)) return {itemRefs:[]};
-    let selected = []; let rank = 0; const mergedIds = [];
+    let selected = []; let rank = 0; const mergedIds = []; const poolReadStates = [];
     for (const [id, entry] of entries) {
       if(recommendationExclusions.has(id))continue;
       const subscription = subscriptions.find(feed=>{try {return decodeURIComponent(new URL(feed.url,config.baseUrl).pathname.split('/feed/')[1]||'')===entry.feedKey;}catch(_){return false;}});
       const categories = ['user/-/state/com.google/reading-list',...(subscription?.categories||[]).map(category=>category.id)];
-      if (entry.isRead) categories.push('user/-/state/com.google/read');
+      if (forYouReadState(id, entry.isRead === true, load.version)) categories.push('user/-/state/com.google/read');
       if (entry.isStarred) categories.push('user/-/state/com.google/starred');
       const fields = {id, nativeId:entry.id, title:entry.title, author:entry.author,
         published: Math.floor(Date.parse(entry.receivedAt)/1000), categories,
@@ -5278,6 +5312,7 @@ export function renderBrowserAppRuntimeScript(): string {
       }
       if (!mergedId) continue;
       const item = articleCache.get(mergedId) || articleMetadataCache.get(mergedId);
+      poolReadStates.push([id, getArticleState(item, 'read')]);
       recommendationDetails.set(id,{feedKey:entry.feedKey,streamId:subscription?.id,discovery:entry.discovery,score:entry.score,explanation:entry.explanation,matchedTopics:entry.matchedTopics,published:item.published,rank:rank++});
       if ((query.filter === 'unread' && getArticleState(item,'read')) ||
           (query.filter === 'read' && !getArticleState(item,'read'))) continue;
@@ -5289,6 +5324,7 @@ export function renderBrowserAppRuntimeScript(): string {
     if (query.sort === 'score') selected.sort((a,b)=>b.score-a.score || b.published-a.published || Number(b.id)-Number(a.id));
     else if (['newest','oldest'].includes(query.sort)) selected.sort((a,b)=>(query.sort==='oldest'?-1:1)*(b.published-a.published || Number(b.id)-Number(a.id)));
     markContentLoaded(mergedIds); trimArticleCache(); trimArticleMetadataCache();
+    storeForYouPool(poolReadStates, load);
     if (bodiless) {
       // Rows open with their previews and pictures, as when every page carried
       // bodies. The list waits only for the first chunk (the top of the list);
@@ -5321,6 +5357,9 @@ export function renderBrowserAppRuntimeScript(): string {
       onChanged:async()=>{
         recommendationEpoch++;
         recommendationExclusions.clear();
+        // The ranking changed: stories hidden before count again until the pool reloads.
+        markForYouPoolStale();
+        renderForYouCount();
         for(const key of inFlightMembershipRequests.keys()) if(key.includes('for-you'))inFlightMembershipRequests.delete(key);
         for (const [key,state] of viewStates) if (state.viewId === 'for-you') viewStates.delete(key);
         if (activeViewId === 'for-you') await loadActiveView();
@@ -5344,6 +5383,9 @@ export function renderBrowserAppRuntimeScript(): string {
           if ((source && source === detail.feedKey) || (currentItem?.origin?.streamId && currentItem.origin.streamId === detail.streamId)) excluded.add(id);
         }
         for (const id of excluded) { recommendationExclusions.add(id); keptItemIds.ids.delete(id); }
+        // Outside For You the source's other pool stories are not known here: ask again.
+        if (type === 'mute_source') markForYouPoolStale();
+        renderForYouCount();
         for (const state of viewStates.values()) if (state.viewId==='for-you') {
           state.itemIds=state.itemIds.filter(id=>!excluded.has(id));
           for (const id of excluded) state.confirmedItemIds.delete(id);
@@ -5949,6 +5991,10 @@ export function renderBrowserAppRuntimeScript(): string {
       if (target) manuallyUnreadItemIds.delete(itemId);
       else manuallyUnreadItemIds.add(itemId);
     }
+    if (field === 'read') {
+      if (forYouPoolLoads.size || forYouPool?.read.has(itemId)) forYouReadVersions.set(itemId, { version, read: target });
+      recordForYouReadState(itemId, target);
+    }
     const current = articleCache.get(itemId) || articleMetadataCache.get(itemId);
     if (current) loadedItemsById[itemId] = current;
     return reconcileArticleCollections(itemId, field, target);
@@ -6470,7 +6516,116 @@ export function renderBrowserAppRuntimeScript(): string {
   }
 
   function buildViews(unreadcounts) {
-    return client.buildFeedViews(subscriptions, unreadcounts, currentWindowUnreadCount('today'), currentWindowUnreadCount('last-7-days'));
+    return client.buildFeedViews(subscriptions, unreadcounts, currentWindowUnreadCount('today'), currentWindowUnreadCount('last-7-days'),
+      currentForYouUnreadCount());
+  }
+
+  function ownsForYouPool() {
+    return Boolean(forYouPool) && requestBelongsToCurrentSession(forYouPool.generation, forYouPool.token);
+  }
+
+  // Null until this session has a pool; stories hidden from For You in this page do not count.
+  function currentForYouUnreadCount() {
+    if (!ownsForYouPool()) return null;
+    let count = 0;
+    for (const [itemId, read] of forYouPool.read) if (!read && !recommendationExclusions.has(itemId)) count += 1;
+    return count;
+  }
+
+  // Patches For You's sidebar number without rebuilding the other counts.
+  function renderForYouCount() {
+    const view = views.find((candidate) => candidate.kind === 'recommended');
+    const count = currentForYouUnreadCount();
+    const next = count === null ? -1 : count;
+    if (!view || view.unreadCount === next) return;
+    view.unreadCount = next;
+    renderFeeds();
+  }
+
+  function beginForYouPoolLoad(generation, token, version) {
+    const load = { sequence: ++forYouPoolSequence, version, epoch: recommendationEpoch, generation, token };
+    forYouPoolLoads.add(load);
+    return load;
+  }
+
+  // With no load out, only pool stories need their read versions.
+  function endForYouPoolLoad(load) {
+    forYouPoolLoads.delete(load);
+    if (forYouPoolLoads.size) return;
+    for (const itemId of forYouReadVersions.keys()) if (!forYouPool?.read.has(itemId)) forYouReadVersions.delete(itemId);
+  }
+
+  // The server's flag, unless this page changed the story after the load left.
+  function forYouReadState(itemId, serverRead, loadVersion) {
+    const local = forYouReadVersions.get(itemId);
+    return local && local.version > loadVersion ? local.read : serverRead;
+  }
+
+  // Keeps only the newest load's answer, and none from before a topic change.
+  // An answer from before a mute is kept as stale, so the next one replaces it.
+  function storeForYouPool(readStates, load) {
+    if (!requestBelongsToCurrentSession(load.generation, load.token) || load.epoch !== recommendationEpoch ||
+        (ownsForYouPool() && forYouPool.sequence > load.sequence)) return;
+    forYouPool = { read: new Map(readStates), generation: load.generation, token: load.token, sequence: load.sequence,
+      fetchedAt: load.sequence > forYouPoolStaleThrough ? Date.now() : 0 };
+    renderForYouCount();
+  }
+
+  // After a topic change or a mute, loads already out answer for the old
+  // ranking: let a new background request start (For You reloads itself).
+  function markForYouPoolStale() {
+    if (forYouPool) forYouPool.fetchedAt = 0;
+    forYouPoolStaleThrough = forYouPoolSequence;
+    forYouPoolRequest = null; forYouPoolRetryAt = 0;
+    if (activeViewId !== 'for-you') scheduleForYouPoolRefresh();
+  }
+
+  let forYouCountRenderQueued = false;
+  function recordForYouReadState(itemId, read) {
+    if (!ownsForYouPool() || !forYouPool.read.has(itemId) || forYouPool.read.get(itemId) === read) return;
+    forYouPool.read.set(itemId, read);
+    if (forYouCountRenderQueued) return;
+    forYouCountRenderQueued = true;
+    Promise.resolve().then(() => { forYouCountRenderQueued = false; renderForYouCount(); });
+  }
+
+  function isForYouPoolFresh() {
+    return ownsForYouPool() && Date.now() - forYouPool.fetchedAt < FOR_YOU_POOL_MAX_AGE_MS;
+  }
+
+  function scheduleForYouPoolRefresh() {
+    if (forYouPoolTimer || forYouPoolRequest || isForYouPoolFresh() || session.status !== 'authenticated' ||
+        Date.now() < forYouPoolRetryAt) return;
+    forYouPoolTimer = setTimeout(() => { forYouPoolTimer = null; void refreshForYouPool(); }, FOR_YOU_POOL_DELAY_MS);
+  }
+
+  // The background pool request. For You's own list stores the pool when it
+  // loads, so an open For You (or a fresh pool) needs none.
+  async function refreshForYouPool() {
+    if (forYouPoolRequest || isForYouPoolFresh() || session.status !== 'authenticated' || !session.token ||
+        Date.now() < forYouPoolRetryAt || activeViewId === 'for-you' || isOfflineReading() ||
+        window.navigator?.onLine === false || document.visibilityState === 'hidden') return;
+    const load = beginForYouPoolLoad(accountGeneration, session.token, articleStateMutationId);
+    const request = authenticatedJson('/api/v1/recommendations?' + new URLSearchParams({ view: 'for-you', limit: '100', content: 'none' }));
+    forYouPoolRequest = request;
+    try {
+      const payload = await request;
+      if (!Array.isArray(payload?.items)) throw new Error('Invalid recommendation response');
+      const readStates = [];
+      for (const entry of payload.items) {
+        const itemId = client.normalizeBrowserItemId(String(entry?.readerId || ''));
+        if (itemId) readStates.push([itemId, forYouReadState(itemId, entry.isRead === true, load.version)]);
+      }
+      storeForYouPool(readStates, load);
+    } catch (_error) {
+      // Keep the last number and wait a minute before asking again in the
+      // background; For You itself still loads at once. A request a topic
+      // change or sign-out let go of sets no wait.
+      if (forYouPoolRequest === request) forYouPoolRetryAt = Date.now() + FOR_YOU_POOL_RETRY_MS;
+    } finally {
+      endForYouPoolLoad(load);
+      if (forYouPoolRequest === request) forYouPoolRequest = null;
+    }
   }
 
   function isCurrentUnreadCountResult(result) {
@@ -6536,6 +6691,7 @@ export function renderBrowserAppRuntimeScript(): string {
       if (!requestBelongsToCurrentSession(generation, token)) {
         return false;
       }
+      scheduleForYouPoolRefresh();
       if(notificationPanel)void notificationPanel.refresh();
       return true;
     } catch (_error) {
@@ -7233,6 +7389,7 @@ export function renderBrowserAppRuntimeScript(): string {
         if (readingLogHiddenAt && Date.now() - readingLogHiddenAt >= 15 * 60 * 1000) impressionSession = null;
         readingLogHiddenAt = 0;
         void revalidateActiveView();
+        scheduleForYouPoolRefresh();
       } else {
         flushReadingLog();
         readingLogHiddenAt = Date.now();
