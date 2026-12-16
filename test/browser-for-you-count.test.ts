@@ -27,12 +27,18 @@ function poolEntry(database: DatabaseSync, n: number) {
 	};
 }
 
-async function openWithPool(options?: { readIds?: number[]; now?: () => number }) {
+// The pool the server ranks: its stories, a hold to keep an answer out while
+// the page changes, and failures to send before answering.
+type Pool = { ids: number[]; hold: boolean; release: () => void; failures: number };
+
+async function openWithPool(options?: { readIds?: number[]; now?: () => number; count?: number }) {
 	const requests: string[] = [];
+	const pool: Pool = { ids: [1, 2, 3], hold: false, release: () => {}, failures: 0 };
 	let db!: DatabaseSync;
 	const browser = await createStatefulArticleBrowser({
 		policy: 'manual',
 		now: options?.now,
+		count: options?.count,
 		seed: (database) => {
 			db = database;
 			for (const n of options?.readIds ?? []) database.prepare('UPDATE items SET is_read = 1 WHERE id = ?').run('today-' + n);
@@ -40,11 +46,28 @@ async function openWithPool(options?: { readIds?: number[]; now?: () => number }
 		fetchOverride: async (input, _init, next) => {
 			if (!input.startsWith('/api/v1/recommendations?')) return next();
 			requests.push(input);
-			const items = [1, 2, 3].map((n) => poolEntry(db, n));
+			if (pool.failures > 0) {
+				pool.failures -= 1;
+				return new Response('Unavailable', { status: 503 });
+			}
+			// The server reads the flags when the request arrives.
+			const items = pool.ids.map((n) => poolEntry(db, n));
+			if (pool.hold) await new Promise<void>((resolve) => { pool.release = resolve; });
 			return Response.json({ generatedAt: '2026-10-12T12:00:00Z', view: 'for-you', content: 'none', continuation: null, totalCount: items.length, items });
 		},
 	});
-	return { ...browser, requests };
+	return { ...browser, requests, pool };
+}
+
+async function addTopic(browser: Browser, topic: string) {
+	browser.harness.elements.get('settings-button')!.dispatch('click');
+	const panel = browser.harness.elements.get('personalization-content')!;
+	await waitForBrowserCondition(() => panel.querySelectorAll('button').some((node) => node.textContent === 'Add topic'), 100);
+	panel.querySelectorAll('input').find((node) => node.getAttribute('aria-label') === 'New monitored topic')!.value = topic;
+	panel.querySelectorAll('button').find((node) => node.textContent === 'Add topic')!.dispatch('click');
+	// The panel's buttons come back once the change is saved and For You is told.
+	await waitForBrowserCondition(() => !panel.querySelectorAll('button').some((node) => node.disabled), 200);
+	await flushBrowserTasks();
 }
 
 function forYouCount(browser: Browser) {
@@ -99,14 +122,15 @@ test('the pool is fetched again only when the tab returns after 15 minutes', asy
 	t.after(() => browser.database.close());
 	browser.harness.flushForYouCountTimer();
 	await waitForBrowserCondition(() => forYouCount(browser) === '3', 100);
-	// Read on another device: this browser does not know yet.
-	browser.database.exec("UPDATE items SET is_read = 1 WHERE id = 'today-1'");
+	// The ranking drops a story; only a new pool request can tell.
+	browser.pool.ids = [1, 2];
 	now += 5 * 60 * 1000;
 	browser.harness.setVisibility('hidden');
 	browser.harness.setVisibility('visible');
 	browser.harness.flushForYouCountTimer();
 	await flushBrowserTasks();
 	assert.equal(browser.requests.length, 1, 'back after 5 minutes: the pool is still fresh');
+	assert.equal(forYouCount(browser), '3');
 	now += 11 * 60 * 1000;
 	browser.harness.setVisibility('hidden');
 	browser.harness.setVisibility('visible');
@@ -140,4 +164,75 @@ test('stories hidden from For You stop counting', async (t) => {
 	await waitForBrowserCondition(() => browser.harness.elements.get('reader-action-status')!.textContent === 'Preference saved: not interested.', 100);
 	assert.ok(opened.startsWith('Story '));
 	assert.equal(forYouCount(browser), '2');
+});
+
+test('marking everything read while the pool is loading is not undone by its answer', async (t) => {
+	// 250 stories: the pool's oldest three are past the first list window, so
+	// this page holds no copy of them.
+	const browser = await openWithPool({ count: 250 });
+	t.after(() => browser.database.close());
+	browser.pool.hold = true;
+	browser.harness.flushForYouCountTimer();
+	await waitForBrowserCondition(() => browser.requests.length === 1, 100);
+	browser.harness.elements.get('mark-all-as-read-button')!.dispatch('click');
+	await waitForBrowserCondition(() => String(browser.harness.elements.get('article-query-status')!.textContent).startsWith('Marked '), 2_000);
+	assert.equal(browser.database.prepare("SELECT is_read FROM items WHERE id = 'today-1'").get()!.is_read, 1);
+	// The answer left before the change and still says unread.
+	browser.pool.release();
+	await waitForBrowserCondition(() => forYouCount(browser) !== '', 100);
+	await flushBrowserTasks();
+	assert.equal(forYouCount(browser), '0');
+});
+
+test('a topic change while the pool is loading drops the old answer and asks again', async (t) => {
+	const browser = await openWithPool();
+	t.after(() => browser.database.close());
+	browser.pool.hold = true;
+	browser.harness.flushForYouCountTimer();
+	await waitForBrowserCondition(() => browser.requests.length === 1, 100);
+	const oldAnswer = browser.pool.release;
+	browser.pool.ids = [1];
+	await addTopic(browser, 'reading');
+	assert.equal(browser.harness.flushForYouCountTimer(), true, 'a new request is scheduled');
+	await waitForBrowserCondition(() => browser.requests.length === 2, 100);
+	browser.pool.release();
+	await waitForBrowserCondition(() => forYouCount(browser) === '1', 100);
+	oldAnswer();
+	await flushBrowserTasks();
+	assert.equal(forYouCount(browser), '1', 'the answer for the old topics is dropped');
+});
+
+test('muting a source outside For You asks for the pool again', async (t) => {
+	const browser = await openWithPool();
+	t.after(() => browser.database.close());
+	browser.harness.flushForYouCountTimer();
+	await waitForBrowserCondition(() => forYouCount(browser) === '3', 100);
+	// Story 3 is open in All items; the server drops its source from the pool.
+	browser.pool.ids = [];
+	[...browser.harness.elements.values()].find((element) => element.dataset.preference === 'mute_source')!.dispatch('click');
+	await waitForBrowserCondition(() => browser.harness.elements.get('reader-action-status')!.textContent === 'Source muted in For You.', 100);
+	assert.equal(forYouCount(browser), '2', 'the open story stops counting at once');
+	assert.equal(browser.harness.flushForYouCountTimer(), true);
+	await waitForBrowserCondition(() => forYouCount(browser) === '0', 100);
+	assert.equal(browser.requests.length, 2);
+});
+
+test('a failed background request waits a minute before the next try', async (t) => {
+	let now = new Date(2026, 9, 12, 12).getTime();
+	const browser = await openWithPool({ now: () => now });
+	t.after(() => browser.database.close());
+	browser.pool.failures = 1;
+	browser.harness.flushForYouCountTimer();
+	await waitForBrowserCondition(() => browser.requests.length === 1, 100);
+	await flushBrowserTasks();
+	assert.equal(forYouCount(browser), '');
+	browser.harness.setVisibility('hidden');
+	browser.harness.setVisibility('visible');
+	assert.equal(browser.harness.flushForYouCountTimer(), false, 'no new try within the minute');
+	now += 61 * 1000;
+	browser.harness.setVisibility('hidden');
+	browser.harness.setVisibility('visible');
+	assert.equal(browser.harness.flushForYouCountTimer(), true);
+	await waitForBrowserCondition(() => forYouCount(browser) === '3', 100);
+	assert.equal(browser.requests.length, 2);
 });

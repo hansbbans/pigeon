@@ -573,9 +573,17 @@ export function renderBrowserAppRuntimeScript(): string {
   // the recommendations Worker, so never per sidebar refresh).
   const FOR_YOU_POOL_DELAY_MS = 3000;
   const FOR_YOU_POOL_MAX_AGE_MS = 15 * 60 * 1000;
-  let forYouPool = null; // { read: Map<reader id, boolean>, generation, token, fetchedAt }
+  const FOR_YOU_POOL_RETRY_MS = 60 * 1000;
+  let forYouPool = null; // { read: Map<reader id, boolean>, generation, token, sequence, fetchedAt }
   let forYouPoolTimer = null;
   let forYouPoolRequest = null;
+  let forYouPoolRetryAt = 0;
+  let forYouPoolSequence = 0;
+  // Pool loads still out, and this page's read changes to pool stories (or to
+  // any story while a load is out), so an answer that left before a change
+  // cannot undo it, cached or not. Pruned to the pool when no load is out.
+  const forYouPoolLoads = new Set();
+  const forYouReadVersions = new Map(); // reader id -> { version, read }
   let inFlightUnreadCountRequest = null;
   let activeItemIdsPageRequest = null;
   let activeViewId = 'all';
@@ -1851,7 +1859,7 @@ export function renderBrowserAppRuntimeScript(): string {
       const mutations = articleStateMutations.get(itemId);
       for (const field of ['read', 'starred']) {
         if (typeof itemRef[field] !== 'boolean' || mutations?.[field]?.version > stateMutationId) continue;
-        if (field === 'read') recordForYouReadState(itemId, itemRef.read);
+        if (field === 'read' && !(forYouReadVersions.get(itemId)?.version > stateMutationId)) recordForYouReadState(itemId, itemRef.read);
         for (const cache of [articleCache, articleMetadataCache]) {
           const item = cache.get(itemId);
           if (item && getArticleState(item, field) !== itemRef[field]) cache.set(itemId, withArticleState(item, field, itemRef[field]));
@@ -1892,6 +1900,7 @@ export function renderBrowserAppRuntimeScript(): string {
     personalizationService = null; personalizationPanel = null; pendingFeedback = null;
     recommendationEpoch++; recommendationExclusions.clear(); recommendationDetails.clear(); recommendationSort = 'recommended';
     forYouPool = null; forYouPoolRequest = null; if (forYouPoolTimer) clearTimeout(forYouPoolTimer); forYouPoolTimer = null;
+    forYouPoolRetryAt = 0; forYouPoolLoads.clear(); forYouReadVersions.clear();
     closeLibraryPanel();
     accountGeneration += 1;
     keyboardRevealSelection = null;
@@ -5233,6 +5242,13 @@ export function renderBrowserAppRuntimeScript(): string {
   }
 
   async function loadRecommendations(view, query, generation, token, stateVersion, rootRequestId) {
+    const load = beginForYouPoolLoad(generation, token, stateVersion);
+    try { return await loadRankedRecommendations(view, query, stateVersion, rootRequestId, load); }
+    finally { endForYouPoolLoad(load); }
+  }
+
+  async function loadRankedRecommendations(view, query, stateVersion, rootRequestId, load) {
+    const { generation, token } = load;
     if(isOfflineReading())throw new Error('For You requires an online connection.');
     // Without a text search or a length filter (both read bodies), ask for the
     // ranked pool without bodies: one request instead of a page per 50 stories,
@@ -5265,7 +5281,7 @@ export function renderBrowserAppRuntimeScript(): string {
       if(recommendationExclusions.has(id))continue;
       const subscription = subscriptions.find(feed=>{try {return decodeURIComponent(new URL(feed.url,config.baseUrl).pathname.split('/feed/')[1]||'')===entry.feedKey;}catch(_){return false;}});
       const categories = ['user/-/state/com.google/reading-list',...(subscription?.categories||[]).map(category=>category.id)];
-      if (entry.isRead) categories.push('user/-/state/com.google/read');
+      if (forYouReadState(id, entry.isRead === true, load.version)) categories.push('user/-/state/com.google/read');
       if (entry.isStarred) categories.push('user/-/state/com.google/starred');
       const fields = {id, nativeId:entry.id, title:entry.title, author:entry.author,
         published: Math.floor(Date.parse(entry.receivedAt)/1000), categories,
@@ -5304,7 +5320,7 @@ export function renderBrowserAppRuntimeScript(): string {
     if (query.sort === 'score') selected.sort((a,b)=>b.score-a.score || b.published-a.published || Number(b.id)-Number(a.id));
     else if (['newest','oldest'].includes(query.sort)) selected.sort((a,b)=>(query.sort==='oldest'?-1:1)*(b.published-a.published || Number(b.id)-Number(a.id)));
     markContentLoaded(mergedIds); trimArticleCache(); trimArticleMetadataCache();
-    storeForYouPool(poolReadStates, generation, token);
+    storeForYouPool(poolReadStates, load);
     if (bodiless) {
       // Rows open with their previews and pictures, as when every page carried
       // bodies. The list waits only for the first chunk (the top of the list);
@@ -5338,7 +5354,9 @@ export function renderBrowserAppRuntimeScript(): string {
         recommendationEpoch++;
         recommendationExclusions.clear();
         // The ranking changed: the pool is stale, and stories hidden before count again until it reloads.
+        // A background request still out answers for the old topics: let a new one start.
         if (forYouPool) forYouPool.fetchedAt = 0;
+        forYouPoolRequest = null; forYouPoolRetryAt = 0;
         renderForYouCount();
         if (activeViewId !== 'for-you') scheduleForYouPoolRefresh();
         for(const key of inFlightMembershipRequests.keys()) if(key.includes('for-you'))inFlightMembershipRequests.delete(key);
@@ -5364,6 +5382,11 @@ export function renderBrowserAppRuntimeScript(): string {
           if ((source && source === detail.feedKey) || (currentItem?.origin?.streamId && currentItem.origin.streamId === detail.streamId)) excluded.add(id);
         }
         for (const id of excluded) { recommendationExclusions.add(id); keptItemIds.ids.delete(id); }
+        // Outside For You the source's other pool stories are not known here: ask again.
+        if (type === 'mute_source' && forYouPool) {
+          forYouPool.fetchedAt = 0;
+          if (activeViewId !== 'for-you') scheduleForYouPoolRefresh();
+        }
         renderForYouCount();
         for (const state of viewStates.values()) if (state.viewId==='for-you') {
           state.itemIds=state.itemIds.filter(id=>!excluded.has(id));
@@ -5970,7 +5993,10 @@ export function renderBrowserAppRuntimeScript(): string {
       if (target) manuallyUnreadItemIds.delete(itemId);
       else manuallyUnreadItemIds.add(itemId);
     }
-    if (field === 'read') recordForYouReadState(itemId, target);
+    if (field === 'read') {
+      if (forYouPoolLoads.size || forYouPool?.read.has(itemId)) forYouReadVersions.set(itemId, { version, read: target });
+      recordForYouReadState(itemId, target);
+    }
     const current = articleCache.get(itemId) || articleMetadataCache.get(itemId);
     if (current) loadedItemsById[itemId] = current;
     return reconcileArticleCollections(itemId, field, target);
@@ -6518,9 +6544,34 @@ export function renderBrowserAppRuntimeScript(): string {
     renderFeeds();
   }
 
-  function storeForYouPool(readStates, generation, token) {
-    if (!requestBelongsToCurrentSession(generation, token)) return;
-    forYouPool = { read: new Map(readStates), generation, token, fetchedAt: Date.now() };
+  function beginForYouPoolLoad(generation, token, version) {
+    const load = { sequence: ++forYouPoolSequence, version, epoch: recommendationEpoch, generation, token };
+    forYouPoolLoads.add(load);
+    return load;
+  }
+
+  function endForYouPoolLoad(load) {
+    forYouPoolLoads.delete(load);
+    pruneForYouReadVersions();
+  }
+
+  function pruneForYouReadVersions() {
+    if (forYouPoolLoads.size) return;
+    for (const itemId of forYouReadVersions.keys()) if (!forYouPool?.read.has(itemId)) forYouReadVersions.delete(itemId);
+  }
+
+  // The server's flag, unless this page changed the story after the load left.
+  function forYouReadState(itemId, serverRead, loadVersion) {
+    const local = forYouReadVersions.get(itemId);
+    return local && local.version > loadVersion ? local.read : serverRead;
+  }
+
+  // Keeps only the newest load's answer, and none from before a topic change.
+  function storeForYouPool(readStates, load) {
+    if (!requestBelongsToCurrentSession(load.generation, load.token) || load.epoch !== recommendationEpoch ||
+        (ownsForYouPool() && forYouPool.sequence > load.sequence)) return;
+    forYouPool = { read: new Map(readStates), generation: load.generation, token: load.token, sequence: load.sequence, fetchedAt: Date.now() };
+    pruneForYouReadVersions();
     renderForYouCount();
   }
 
@@ -6538,7 +6589,8 @@ export function renderBrowserAppRuntimeScript(): string {
   }
 
   function scheduleForYouPoolRefresh() {
-    if (forYouPoolTimer || forYouPoolRequest || isForYouPoolFresh() || session.status !== 'authenticated') return;
+    if (forYouPoolTimer || forYouPoolRequest || isForYouPoolFresh() || session.status !== 'authenticated' ||
+        Date.now() < forYouPoolRetryAt) return;
     forYouPoolTimer = setTimeout(() => { forYouPoolTimer = null; void refreshForYouPool(); }, FOR_YOU_POOL_DELAY_MS);
   }
 
@@ -6546,25 +6598,27 @@ export function renderBrowserAppRuntimeScript(): string {
   // loads, so an open For You (or a fresh pool) needs none.
   async function refreshForYouPool() {
     if (forYouPoolRequest || isForYouPoolFresh() || session.status !== 'authenticated' || !session.token ||
-        activeViewId === 'for-you' || isOfflineReading() || document.visibilityState === 'hidden') return;
-    const generation = accountGeneration, token = session.token, startedMutationId = articleStateMutationId;
+        Date.now() < forYouPoolRetryAt || activeViewId === 'for-you' || isOfflineReading() ||
+        window.navigator?.onLine === false || document.visibilityState === 'hidden') return;
+    const load = beginForYouPoolLoad(accountGeneration, session.token, articleStateMutationId);
     const request = authenticatedJson('/api/v1/recommendations?' + new URLSearchParams({ view: 'for-you', limit: '100', content: 'none' }));
     forYouPoolRequest = request;
     try {
       const payload = await request;
-      if (!requestBelongsToCurrentSession(generation, token) || !Array.isArray(payload?.items)) return;
+      if (!Array.isArray(payload?.items)) throw new Error('Invalid recommendation response');
       const readStates = [];
       for (const entry of payload.items) {
         const itemId = client.normalizeBrowserItemId(String(entry?.readerId || ''));
-        if (!itemId) continue;
-        // A change made here while the request was out is newer than the server's flag.
-        const local = articleStateMutations.get(itemId)?.read;
-        readStates.push([itemId, local && local.version > startedMutationId ? Boolean(local.target) : entry.isRead === true]);
+        if (itemId) readStates.push([itemId, forYouReadState(itemId, entry.isRead === true, load.version)]);
       }
-      storeForYouPool(readStates, generation, token);
+      storeForYouPool(readStates, load);
     } catch (_error) {
-      // Keep the last number; the next visit or For You itself tries again.
+      // Keep the last number and wait a minute before asking again in the
+      // background; For You itself still loads at once. A request a topic
+      // change or sign-out let go of sets no wait.
+      if (forYouPoolRequest === request) forYouPoolRetryAt = Date.now() + FOR_YOU_POOL_RETRY_MS;
     } finally {
+      endForYouPoolLoad(load);
       if (forYouPoolRequest === request) forYouPoolRequest = null;
     }
   }
