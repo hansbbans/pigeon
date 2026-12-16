@@ -579,6 +579,7 @@ export function renderBrowserAppRuntimeScript(): string {
   let forYouPoolRequest = null;
   let forYouPoolRetryAt = 0;
   let forYouPoolSequence = 0;
+  let forYouPoolStaleThrough = 0; // loads up to this sequence answer from before a mute or topic change
   // Pool loads still out, and this page's read changes to pool stories (or to
   // any story while a load is out), so an answer that left before a change
   // cannot undo it, cached or not. Pruned to the pool when no load is out.
@@ -1857,9 +1858,12 @@ export function renderBrowserAppRuntimeScript(): string {
       if (!itemRef || (typeof itemRef.read !== 'boolean' && typeof itemRef.starred !== 'boolean')) continue;
       const itemId = String(itemRef.id);
       const mutations = articleStateMutations.get(itemId);
+      // Also tracked for stories this page held no copy of when they changed.
+      const newerLocalRead = forYouReadVersions.get(itemId)?.version > stateMutationId;
       for (const field of ['read', 'starred']) {
-        if (typeof itemRef[field] !== 'boolean' || mutations?.[field]?.version > stateMutationId) continue;
-        if (field === 'read' && !(forYouReadVersions.get(itemId)?.version > stateMutationId)) recordForYouReadState(itemId, itemRef.read);
+        if (typeof itemRef[field] !== 'boolean' || mutations?.[field]?.version > stateMutationId ||
+            (field === 'read' && newerLocalRead)) continue;
+        if (field === 'read') recordForYouReadState(itemId, itemRef.read);
         for (const cache of [articleCache, articleMetadataCache]) {
           const item = cache.get(itemId);
           if (item && getArticleState(item, field) !== itemRef[field]) cache.set(itemId, withArticleState(item, field, itemRef[field]));
@@ -5353,12 +5357,9 @@ export function renderBrowserAppRuntimeScript(): string {
       onChanged:async()=>{
         recommendationEpoch++;
         recommendationExclusions.clear();
-        // The ranking changed: the pool is stale, and stories hidden before count again until it reloads.
-        // A background request still out answers for the old topics: let a new one start.
-        if (forYouPool) forYouPool.fetchedAt = 0;
-        forYouPoolRequest = null; forYouPoolRetryAt = 0;
+        // The ranking changed: stories hidden before count again until the pool reloads.
+        markForYouPoolStale();
         renderForYouCount();
-        if (activeViewId !== 'for-you') scheduleForYouPoolRefresh();
         for(const key of inFlightMembershipRequests.keys()) if(key.includes('for-you'))inFlightMembershipRequests.delete(key);
         for (const [key,state] of viewStates) if (state.viewId === 'for-you') viewStates.delete(key);
         if (activeViewId === 'for-you') await loadActiveView();
@@ -5383,10 +5384,7 @@ export function renderBrowserAppRuntimeScript(): string {
         }
         for (const id of excluded) { recommendationExclusions.add(id); keptItemIds.ids.delete(id); }
         // Outside For You the source's other pool stories are not known here: ask again.
-        if (type === 'mute_source' && forYouPool) {
-          forYouPool.fetchedAt = 0;
-          if (activeViewId !== 'for-you') scheduleForYouPoolRefresh();
-        }
+        if (type === 'mute_source') markForYouPoolStale();
         renderForYouCount();
         for (const state of viewStates.values()) if (state.viewId==='for-you') {
           state.itemIds=state.itemIds.filter(id=>!excluded.has(id));
@@ -6550,12 +6548,9 @@ export function renderBrowserAppRuntimeScript(): string {
     return load;
   }
 
+  // With no load out, only pool stories need their read versions.
   function endForYouPoolLoad(load) {
     forYouPoolLoads.delete(load);
-    pruneForYouReadVersions();
-  }
-
-  function pruneForYouReadVersions() {
     if (forYouPoolLoads.size) return;
     for (const itemId of forYouReadVersions.keys()) if (!forYouPool?.read.has(itemId)) forYouReadVersions.delete(itemId);
   }
@@ -6567,12 +6562,22 @@ export function renderBrowserAppRuntimeScript(): string {
   }
 
   // Keeps only the newest load's answer, and none from before a topic change.
+  // An answer from before a mute is kept as stale, so the next one replaces it.
   function storeForYouPool(readStates, load) {
     if (!requestBelongsToCurrentSession(load.generation, load.token) || load.epoch !== recommendationEpoch ||
         (ownsForYouPool() && forYouPool.sequence > load.sequence)) return;
-    forYouPool = { read: new Map(readStates), generation: load.generation, token: load.token, sequence: load.sequence, fetchedAt: Date.now() };
-    pruneForYouReadVersions();
+    forYouPool = { read: new Map(readStates), generation: load.generation, token: load.token, sequence: load.sequence,
+      fetchedAt: load.sequence > forYouPoolStaleThrough ? Date.now() : 0 };
     renderForYouCount();
+  }
+
+  // After a topic change or a mute, loads already out answer for the old
+  // ranking: let a new background request start (For You reloads itself).
+  function markForYouPoolStale() {
+    if (forYouPool) forYouPool.fetchedAt = 0;
+    forYouPoolStaleThrough = forYouPoolSequence;
+    forYouPoolRequest = null; forYouPoolRetryAt = 0;
+    if (activeViewId !== 'for-you') scheduleForYouPoolRefresh();
   }
 
   let forYouCountRenderQueued = false;

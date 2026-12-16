@@ -6,6 +6,7 @@ Branch `claude/web-for-you-count`, worktree `~/code/pigeon-web-for-you-count`. R
 - [x] Sidebar shows For You's unread count; background pool request 3 s after the first list loads; refresh rules.
 - [x] `npm run check` (1,436 pass), new tests 5 of 5 runs, `npm run visual:check` OK.
 - [x] Review fixes: a pool answer that left before a read change (e.g. Mark all as read on stories this page never loaded) no longer undoes it; topic change drops the old answer and asks again; muting a source asks again; one-minute wait after a failed request, none while offline. Four tests, each failing before the fix. `npm run check` 1,440 pass.
+- [x] Second review: a mute while the background request is out now takes effect (the old answer is kept as stale and a new request goes out); a list refresh that left before a read change no longer resets that story's read flag in the list either. Two tests, each failing on the version it fixes. `npm run check` 1,442 pass.
 - [ ] PR #262: CI, merge, deploy, confirm on the live site.
 
 # Paywall label on every list (2026-12-13)

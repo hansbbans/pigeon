@@ -16,24 +16,26 @@ type Browser = Awaited<ReturnType<typeof createStatefulArticleBrowser>>;
 
 // One pool story as the recommendations Worker sends it without bodies, with
 // the read flag the database holds at the time of the request.
-function poolEntry(database: DatabaseSync, n: number) {
-	const row = database.prepare('SELECT rowid, is_read, received_at FROM items WHERE id = ?').get('today-' + n) as
-		{ rowid: number; is_read: number; received_at: string };
+function poolEntry(database: DatabaseSync, n: number | string) {
+	const id = typeof n === 'number' ? 'today-' + n : n;
+	const row = database.prepare('SELECT rowid, is_read, received_at, subject FROM items WHERE id = ?').get(id) as
+		{ rowid: number; is_read: number; received_at: string; subject: string };
 	return {
 		readerId: 'tag:google.com,2005:reader/item/' + row.rowid.toString(16).padStart(16, '0'),
-		id: 'today-' + n, feedKey: 'today-source', source: 'Today source', title: 'Story ' + n, author: 'Writer',
+		id, feedKey: 'today-source', source: 'Today source', title: row.subject, author: 'Writer',
 		receivedAt: row.received_at, contentVersion: '0', isRead: row.is_read === 1, isStarred: false,
 		score: 50, explanation: 'Matches your interests', matchedTopics: ['reading'],
 	};
 }
 
 // The pool the server ranks: its stories, a hold to keep an answer out while
-// the page changes, and failures to send before answering.
-type Pool = { ids: number[]; hold: boolean; release: () => void; failures: number };
+// the page changes, and failures to send before answering. holdList keeps the
+// next list refresh's answer out the same way.
+type Pool = { ids: Array<number | string>; hold: boolean; release: () => void; failures: number; holdList: boolean; listHeld: boolean; releaseList: () => void };
 
 async function openWithPool(options?: { readIds?: number[]; now?: () => number; count?: number }) {
 	const requests: string[] = [];
-	const pool: Pool = { ids: [1, 2, 3], hold: false, release: () => {}, failures: 0 };
+	const pool: Pool = { ids: [1, 2, 3], hold: false, release: () => {}, failures: 0, holdList: false, listHeld: false, releaseList: () => {} };
 	let db!: DatabaseSync;
 	const browser = await createStatefulArticleBrowser({
 		policy: 'manual',
@@ -44,6 +46,13 @@ async function openWithPool(options?: { readIds?: number[]; now?: () => number; 
 			for (const n of options?.readIds ?? []) database.prepare('UPDATE items SET is_read = 1 WHERE id = ?').run('today-' + n);
 		},
 		fetchOverride: async (input, _init, next) => {
+			if (pool.holdList && input.startsWith('/reader/api/0/stream/items/ids?')) {
+				pool.holdList = false;
+				const response = await next();
+				pool.listHeld = true;
+				await new Promise<void>((resolve) => { pool.releaseList = resolve; });
+				return response;
+			}
 			if (!input.startsWith('/api/v1/recommendations?')) return next();
 			requests.push(input);
 			if (pool.failures > 0) {
@@ -234,5 +243,49 @@ test('a failed background request waits a minute before the next try', async (t)
 	browser.harness.setVisibility('visible');
 	assert.equal(browser.harness.flushForYouCountTimer(), true);
 	await waitForBrowserCondition(() => forYouCount(browser) === '3', 100);
+	assert.equal(browser.requests.length, 2);
+});
+
+test('a list refresh that left before Mark all as read does not bring the count back', async (t) => {
+	const browser = await openWithPool();
+	t.after(() => browser.database.close());
+	// Three stories arrive after the page loaded: it holds no copy of them.
+	for (const n of [1, 2, 3]) {
+		browser.database.prepare(`INSERT INTO items (id, feed_key, subject, html_content, message_id, received_at)
+			VALUES (?, 'today-source', ?, '<p>Fresh</p>', ?, ?)`).run('fresh-' + n, 'Fresh ' + n, 'message-fresh-' + n, new Date(2026, 9, 14, n).toISOString());
+	}
+	browser.pool.ids = ['fresh-1', 'fresh-2', 'fresh-3'];
+	browser.harness.flushForYouCountTimer();
+	await waitForBrowserCondition(() => forYouCount(browser) === '3', 100);
+	// Coming back to the tab refreshes All; that answer still says unread.
+	browser.pool.holdList = true;
+	browser.harness.setVisibility('hidden');
+	browser.harness.setVisibility('visible');
+	await waitForBrowserCondition(() => browser.pool.listHeld, 200);
+	browser.harness.elements.get('mark-all-as-read-button')!.dispatch('click');
+	await waitForBrowserCondition(() => String(browser.harness.elements.get('article-query-status')!.textContent).startsWith('Marked '), 2_000);
+	assert.equal(browser.database.prepare("SELECT is_read FROM items WHERE id = 'fresh-1'").get()!.is_read, 1);
+	await waitForBrowserCondition(() => forYouCount(browser) === '0', 100);
+	browser.pool.releaseList();
+	await flushBrowserTasks();
+	assert.equal(forYouCount(browser), '0');
+});
+
+test('muting a source while the pool is loading still asks again', async (t) => {
+	const browser = await openWithPool();
+	t.after(() => browser.database.close());
+	browser.pool.hold = true;
+	browser.harness.flushForYouCountTimer();
+	await waitForBrowserCondition(() => browser.requests.length === 1, 100);
+	const oldAnswer = browser.pool.release;
+	browser.pool.hold = false;
+	browser.pool.ids = [];
+	// Story 3 is open in All items.
+	[...browser.harness.elements.values()].find((element) => element.dataset.preference === 'mute_source')!.dispatch('click');
+	await waitForBrowserCondition(() => browser.harness.elements.get('reader-action-status')!.textContent === 'Source muted in For You.', 100);
+	oldAnswer();
+	await waitForBrowserCondition(() => forYouCount(browser) === '2', 100);
+	assert.equal(browser.harness.flushForYouCountTimer(), true, 'the answer from before the mute is not taken as fresh');
+	await waitForBrowserCondition(() => forYouCount(browser) === '0', 100);
 	assert.equal(browser.requests.length, 2);
 });
