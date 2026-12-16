@@ -609,6 +609,9 @@ export function buildFeedViews(
 	todayUnreadCount = 0,
 	// Unread items received in the last 7 local days, today included; same reason.
 	lastSevenDaysUnreadCount = 0,
+	// Unread stories in For You's ranked pool (the iOS count); null until the
+	// browser has loaded the pool, which shows as no number (-1).
+	forYouUnreadCount: number | null = null,
 ): BrowserFeedView[] {
 	function createCategoryLabel(category: { id: string; label?: string }): string {
 		if (category.label && category.label.trim()) {
@@ -780,7 +783,7 @@ export function buildFeedViews(
 			section: 'views',
 			...(savedStreamId ? { feedStreamId: savedStreamId } : {}),
 		},
-		{ id: 'for-you', title: 'For You', streamId: 'for-you', unreadCount: 0, kind: 'recommended', section: 'views' },
+		{ id: 'for-you', title: 'For You', streamId: 'for-you', unreadCount: forYouUnreadCount ?? -1, kind: 'recommended', section: 'views' },
 		...folderViews,
 		...feedViews,
 	];

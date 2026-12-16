@@ -1,3 +1,12 @@
+# Web: For You count in the sidebar (2026-12-16)
+
+Branch `claude/web-for-you-count`, worktree `~/code/pigeon-web-for-you-count`. Report: Hans sees For You articles in the web app but no number beside For You in the sidebar (iOS has one). Design: `docs/superpowers/specs/2026-12-16-web-for-you-count-design.md`.
+
+- [x] Failing tests: count after background load, after opening For You, after marking read/unread, exclusions, blank before known (`test/browser-for-you-count.test.ts`).
+- [x] Sidebar shows For You's unread count; background pool request 3 s after the first list loads; refresh rules.
+- [x] `npm run check` (1,436 pass), new tests 5 of 5 runs, `npm run visual:check` OK.
+- [ ] PR, CI, review, merge, deploy, confirm on the live site.
+
 # Paywall label on every list (2026-12-13)
 
 Branch `claude/paywall-flag`, worktree `~/code/pigeon-paywall-flag`. Report: a Knicks Film School teaser ("Untenable") showed no Paywall label.
