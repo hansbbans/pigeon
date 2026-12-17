@@ -4,13 +4,15 @@ All notable changes to Pigeon are documented in this file.
 
 ## Unreleased
 
+## [0.1.20.0] - 2026-12-17
+
 ### Changed
 
 - For You considers how quickly each story ages, matches related interests, highlights individual digest sections and groups alternate coverage. Occasional discovery picks are marked Exploring.
 - Both readers can hide one story, mark coverage as known, mute a source in For You, request fewer similar topics or favor long-form analysis. Undo these choices in personalization history.
-
 - For You learns from meaningful reading across publishers, discounts common wording and filters link noise. Quiet feeds get a chance to compete even in large libraries. Publisher history no longer adds points, and a story cannot boost its own topic match.
 - Resetting personalization also forgets earlier saves while keeping the saved articles.
+- Web: the sidebar shows how many unread stories For You holds, as the iOS app already does. The count arrives a few seconds after the first list loads, from a small request without article text.
 
 ### Fixed
 
