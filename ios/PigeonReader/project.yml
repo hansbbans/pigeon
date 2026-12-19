@@ -170,3 +170,15 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: com.hans.pigeon.reader.uitests
         GENERATE_INFOPLIST_FILE: YES
         SWIFT_DEFAULT_ACTOR_ISOLATION: nonisolated
+schemes:
+  PigeonReaderPRSmoke:
+    build:
+      targets:
+        PigeonReader: all
+        PigeonReaderTests: [test]
+        PigeonReaderUITests: [test]
+    test:
+      config: Debug
+      testPlans:
+        - path: PigeonReaderPRSmoke.xctestplan
+          defaultPlan: true

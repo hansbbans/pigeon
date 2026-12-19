@@ -121,7 +121,8 @@ class AssessTests(unittest.TestCase):
         self.assertEqual(self.assess([check(status="queued")]), "running")
         self.assertEqual(self.assess([check()]), "passed")
         self.assertEqual(self.assess([check(conclusion="failure")]), "failed")
-        for conclusion in ("cancelled", "skipped", "neutral", "timed_out", "action_required", "stale", None, ""):
+        self.assertEqual(self.assess([check(conclusion="action_required")]), "failed")
+        for conclusion in ("cancelled", "skipped", "neutral", "timed_out", "stale", None, ""):
             with self.subTest(conclusion):
                 self.assertEqual(self.assess([check(conclusion=conclusion)]), "inconclusive")
 
@@ -164,8 +165,10 @@ class AssessTests(unittest.TestCase):
     def test_a_failure_before_anything_was_built_is_no_verdict(self):
         # Started 12:00:30. The default threshold is 90 seconds.
         self.assertEqual(self.assess([check(conclusion="failure", completed="2026-12-19T12:00:31Z")]), "inconclusive")
+        self.assertEqual(self.assess([check(conclusion="action_required", completed="2026-12-19T12:00:31Z")]), "inconclusive")
         self.assertEqual(self.assess([check(conclusion="failure", completed="2026-12-19T12:01:59Z")]), "inconclusive")
         self.assertEqual(self.assess([check(conclusion="failure", completed="2026-12-19T12:02:00Z")]), "failed")
+        self.assertEqual(self.assess([check(conclusion="action_required", completed="2026-12-19T12:02:00Z")]), "failed")
         # Without an end time it counts as a real failure.
         self.assertEqual(self.assess([check(conclusion="failure", completed=None)]), "failed")
         self.assertEqual(self.assess([check(conclusion="failure", completed="soon")]), "failed")
