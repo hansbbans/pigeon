@@ -1,3 +1,5 @@
+import { loadActiveStories } from './followed-stories';
+import { articleMatcher, cleanExcerpt } from './story-matching';
 import { digestSections, groupCoverage, placeDiscovery, semanticInterests, storyKind, storyURL, type Discovery } from './discovery';
 import { scope } from './recommendation-feedback';
 import { ENGAGEMENT_EVENT_TYPES, READER_OPENED_READ_METADATA } from './engagement';
@@ -661,7 +663,7 @@ const CANDIDATE_COLUMNS = `i.rowid, i.id, i.feed_key,
 	i.received_at, i.is_read, i.is_starred,
 	i.word_count, i.media_kind, i.duration_seconds, i.content_version, i.is_paywalled`;
 
-async function loadRecommendationCandidates(
+export async function loadRecommendationCandidates(
 	env: Env,
 	view: RecommendationView,
 	limit: number,
@@ -717,6 +719,18 @@ function datedCandidates(candidates: RecommendationCandidate[]): RecommendationC
 		if (!receivedAt) return [];
 		return [receivedAt === candidate.received_at ? candidate : { ...candidate, received_at: receivedAt }];
 	});
+}
+
+// Edition snapshots keep read stories in place. Recheck the source and date
+// without applying the unread filter or loading article bodies.
+export async function loadEditionMetadata(env: Env, ids: string[]) {
+	const { results } = await env.DB.prepare(
+		`SELECT ${CANDIDATE_COLUMNS}
+		   FROM json_each(?) requested JOIN items i ON i.id = requested.value
+		   JOIN feeds f ON f.feed_key = i.feed_key
+		  WHERE f.is_active = 1 AND ${notSavedFeedSql('f.source_type')}`,
+	).bind(JSON.stringify(ids)).all<RecommendationCandidate>();
+	return new Map(datedCandidates(results).map(row => [row.id, row]));
 }
 
 async function loadRecommendationContent(
@@ -861,8 +875,9 @@ async function continueRecommendations(env: Env, sessions: RecommendationSession
 // candidates and reconstructs history as of each list session.
 export async function rankCandidates(
 	env: Env, candidates: RecommendationCandidate[], view: RecommendationView, limit: number, now: string,
+	format: 'recommendations' | 'edition' = 'recommendations',
 ) {
-	const [itemSignals, history, monitoredTopics, preferences] = await Promise.all([
+	const [itemSignals, history, monitoredTopics, preferences, stories] = await Promise.all([
 		loadItemSignals(env, candidates.map((candidate) => candidate.feed_key)),
 		loadTopicLearningEvents(env, now),
 		loadMonitoredTopics(env),
@@ -872,12 +887,14 @@ export async function rankCandidates(
 			  WHERE e.metadata_json IN (?, ?)
 			  ORDER BY e.event_type, e.occurred_at DESC LIMIT 101`,
 		).bind(scope('more_analysis'), scope('already_known')).all<{ preference: string; url: string | null }>(),
+		// Daily Edition applies its own follow boost when assembling the edition.
+		view === 'for-you' && format === 'recommendations' ? loadActiveStories(env) : [],
 	]);
 	const longForm = preferences.results.some(row => row.preference === scope('more_analysis'));
 	const known = new Set(preferences.results.filter(row => row.preference === scope('already_known')).map(row => storyURL(row.url)).filter(Boolean));
 	if (view === 'for-you' && known.size) candidates = candidates.filter(item => !known.has(storyURL(item.original_url)));
 	const topicProfile = buildTopicProfile(history, now);
-	const hasTopicSignals = monitoredTopics.length > 0 || topicProfile.entries.size > 0;
+	const hasTopicSignals = stories.length > 0 || monitoredTopics.length > 0 || topicProfile.entries.size > 0;
 	const topicItemIds = !hasTopicSignals
 		? []
 		: view === 'for-you'
@@ -916,6 +933,17 @@ export async function rankCandidates(
 				section = part.title ?? undefined;
 			}
 		}
+		let followedStoryTitle: string | undefined;
+		if (stories.length && !candidate.is_read) {
+			const matches = articleMatcher(candidate.title, cleanExcerpt(excerptsById.get(candidate.id) ?? ''));
+			followedStoryTitle = stories.find(story => matches(story.terms))?.title;
+			if (followedStoryTitle) {
+				topic = {
+					...topic, monitoredMatches: [followedStoryTitle, ...topic.monitoredMatches],
+					monitoredBoost: Math.min(45, topic.monitoredBoost + 40),
+				};
+			}
+		}
 		const kind = storyKind(section ?? candidate.title, candidate.word_count);
 		const analysis = kind === 'analysis' || kind === 'research';
 		const analysisBoost = longForm && analysis && (candidate.word_count ?? 0) >= 800 ? 12 : 0;
@@ -946,6 +974,7 @@ export async function rankCandidates(
 			scoring.explanation = 'You asked for more long-form analysis.';
 		}
 		if (section) scoring.explanation = `In this issue, “${section}”. ${scoring.explanation}`;
+		if (followedStoryTitle) scoring.explanation = `Matches a story you follow: ${followedStoryTitle}.`;
 		if (view === 'for-you' && !section && scoring.score + 6 > FOR_YOU_SCORE_THRESHOLD && hasInterests && !candidate.is_starred && !itemSampleCount
 			&& !topic.monitoredMatches.length && topic.learnedBoost >= 0 && topic.learnedBoost < 4
 			&& semanticBoost === 0 && (candidate.word_count ?? 0) >= 800 && kind !== 'flash' && kind !== 'news'
@@ -979,7 +1008,9 @@ export async function rankCandidates(
 		}
 		return compareRankedRecency(left, right);
 	});
-	if (view !== 'for-you') return ranked;
+	// Editions apply followed-story boosts before grouping the entire pool,
+	// including fresh stories below the For You threshold.
+	if (view !== 'for-you' || format === 'edition') return ranked;
 	const grouped = groupCoverage(ranked.filter(item => item.score > FOR_YOU_SCORE_THRESHOLD || explore.has(item.id)));
 	const qualified = grouped.filter(item => item.score > FOR_YOU_SCORE_THRESHOLD);
 	const reserve = grouped.filter(item => item.score <= FOR_YOU_SCORE_THRESHOLD);
