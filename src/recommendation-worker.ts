@@ -1,5 +1,6 @@
 import { DurableObject } from 'cloudflare:workers';
 
+import { handleDailyEdition } from './daily-edition';
 import { ensureDatabaseSchema } from './migrations';
 import { handleRecommendations, RecommendationSessions } from './recommendations';
 import { handleWhatsNew } from './whats-new';
@@ -23,10 +24,15 @@ export class RecommendationEngine extends DurableObject<Env> {
 
 	async fetch(request: Request): Promise<Response> {
 		const url = new URL(request.url);
+		const edition = url.pathname === '/api/v1/edition' || url.pathname === '/api/v1/edition/complete';
+
 		try {
-			if (url.pathname !== '/api/v1/recommendations') return await handleWhatsNew(request, this.env);
-			if (request.method !== 'GET') return new Response('Not found', { status: 404 });
+			if (!edition) {
+				if (url.pathname !== '/api/v1/recommendations') return await handleWhatsNew(request, this.env);
+				if (request.method !== 'GET') return new Response('Not found', { status: 404 });
+			}
 			await ensureDatabaseSchema(this.env);
+			if (edition) return await handleDailyEdition(request, this.env);
 			return await handleRecommendations(request, this.env, this.recommendationSessions);
 		} catch (error) {
 			console.error(
