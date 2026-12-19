@@ -1,3 +1,13 @@
+# CI lanes: Xcode Cloud first, the Mac as fallback (2026-12-19)
+
+Branch `claude/xcode-cloud-lane`, worktree `~/code/pigeon-xcode-cloud-lane`. Hans wants pull-request iOS checks to run on Xcode Cloud and fall back to the `pigeon-ci` Mac when Xcode Cloud gives no verdict (for example when the free hours run out). How it works: `CLAUDE.md`, "CI lanes".
+
+- [x] GitHub side: lane variables, the `cloud` wait job, fallback to the Mac in the same run, the gate (`ci_scope.py` calls the shared `.github/scripts/ci_lane.py`), the release check, tests. Nothing changes until the variables are set.
+- [ ] PR, CI, review, merge.
+- [ ] Hans: create the Xcode Cloud workflow "PR checks" in Xcode (first-time setup cannot be done by API).
+- [ ] Smoke-only selection for Xcode Cloud: its Test action runs a scheme or a test plan, so today it would run all 104 UI tests instead of the 11 in `.github/ios-smoke-ui-tests.txt`. Build a second scheme or a test plan from that list, and prove on a real cloud build that exactly those tests ran.
+- [ ] First cloud build: put the check names in `XCODE_CLOUD_CHECKS`, fix `ios/PigeonReader/ci_scripts/` as needed, run the drills (no build falls back to the Mac and passes, a failing test is red, a cancelled build falls back, five green runs), then `IOS_CI_LANE=cloud`.
+
 # X posts and X Articles in Read It Later (2026-12-19)
 
 Branch `claude/x-articles`, worktree `~/code/pigeon-x-articles`. Report: Hans shared an X post (Elad Gil, "AI 10X acceleration in 2027") from the iOS share sheet and it "didn't save"; he wants the X Article behind a post, not just the post.

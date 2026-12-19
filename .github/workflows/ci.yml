@@ -4,6 +4,11 @@ name: CI
 # tests in .github/ios-smoke-ui-tests.txt. The nightly schedule and full-suite
 # dispatches run every UI test. Internal TestFlight releases can reuse a main
 # push run's smoke suite; external releases reuse only a full run.
+#
+# The iOS job has two lanes (CLAUDE.md, "CI lanes"). With the repository variable
+# IOS_CI_LANE set to "cloud", a pull request waits for Xcode Cloud's result
+# instead, and the iOS job runs only if Xcode Cloud gives no verdict. Pushes to
+# main, the nightly, dispatched runs and re-runs always use the Mac.
 on:
   pull_request:
   push:
@@ -43,6 +48,7 @@ jobs:
       worker: ${{ steps.nightly.outputs.full_suite_exists == 'true' && 'false' || steps.scope.outputs.worker }}
       ui_suite: ${{ steps.scope.outputs.ui_suite }}
       safari: ${{ steps.nightly.outputs.full_suite_exists == 'true' && 'false' || steps.scope.outputs.safari }}
+      lane: ${{ steps.lane.outputs.lane }}
     steps:
       - uses: actions/checkout@v5
         with:
@@ -50,6 +56,13 @@ jobs:
       - name: Classify complete change range
         id: scope
         run: python3 .github/scripts/ci_scope.py scope --repo pigeon
+      - name: Choose the Mac validation lane
+        id: lane
+        env:
+          IOS_CI_LANE: ${{ vars.IOS_CI_LANE }}
+          XCODE_CLOUD_CHECKS: ${{ vars.XCODE_CLOUD_CHECKS }}
+          SAME_REPOSITORY: ${{ github.event.pull_request.head.repo.full_name == github.repository }}
+        run: python3 .github/scripts/ci_lane.py lane
       - uses: actions/setup-node@v5
         if: github.event_name == 'schedule'
         with:
@@ -71,6 +84,8 @@ jobs:
       - uses: actions/checkout@v5
       - name: Test scope and required gate
         run: python3 .github/scripts/test_ci_scope.py
+      - name: Verify Mac validation lane rules
+        run: python3 .github/scripts/test_ci_lane.py
       - uses: actions/setup-node@v5
         with:
           node-version: 22
@@ -180,9 +195,51 @@ jobs:
         shell: bash
         run: bash .github/scripts/ios-runner-lock.sh release
 
-  native:
+  # Cloud lane only: waits for Xcode Cloud's result on the pull request's head
+  # commit. verdict=pass skips the iOS job; verdict=fallback runs it. The job
+  # fails when Xcode Cloud reports a failure. It reads GitHub only.
+  cloud:
+    name: Xcode Cloud result
     needs: scope
-    if: needs.scope.outputs.native == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+    if: needs.scope.outputs.native == 'true' && needs.scope.outputs.lane == 'cloud'
+    # Set IOS_CI_WAIT_RUNNER to pigeon-ci to wait on the Mac instead, which uses no GitHub minutes.
+    runs-on: ${{ vars.IOS_CI_WAIT_RUNNER || 'ubuntu-latest' }}
+    timeout-minutes: 70
+    permissions:
+      contents: read
+      checks: read
+      pull-requests: read
+    outputs:
+      verdict: ${{ steps.wait.outputs.verdict }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          sparse-checkout: .github/scripts
+      - name: Wait for Xcode Cloud
+        id: wait
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PULL_NUMBER: ${{ github.event.pull_request.number }}
+          PULL_UPDATED_AT: ${{ github.event.pull_request.updated_at }}
+          XCODE_CLOUD_CHECKS: ${{ vars.XCODE_CLOUD_CHECKS }}
+          XCODE_CLOUD_APP_SLUG: ${{ vars.XCODE_CLOUD_APP_SLUG }}
+          XCODE_CLOUD_START_TIMEOUT_SECONDS: ${{ vars.XCODE_CLOUD_START_TIMEOUT_SECONDS }}
+          XCODE_CLOUD_WAIT_MINUTES: ${{ vars.XCODE_CLOUD_WAIT_MINUTES }}
+          XCODE_CLOUD_MIN_FAILURE_SECONDS: ${{ vars.XCODE_CLOUD_MIN_FAILURE_SECONDS }}
+        run: python3 .github/scripts/ci_lane.py wait
+
+  # The iOS job runs on the Mac lane, or when the cloud job reports verdict=fallback.
+  # !cancelled() is needed because GitHub otherwise skips a job whose dependency
+  # (the cloud job, on the Mac lane) was skipped.
+  native:
+    needs: [scope, cloud]
+    if: >-
+      !cancelled()
+      && needs.scope.result == 'success'
+      && needs.scope.outputs.native == 'true'
+      && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+      && (needs.scope.outputs.lane != 'cloud' || (needs.cloud.result == 'success' && needs.cloud.outputs.verdict == 'fallback'))
     name: iOS tests and clean Release build
     runs-on:
       - self-hosted
@@ -292,10 +349,13 @@ jobs:
         shell: bash
         run: bash .github/scripts/ios-runner-lock.sh release
 
+  # With iOS validation selected it passes on exactly two outcomes for the iOS
+  # job: Xcode Cloud passed and the job was skipped, or the job passed. Rules:
+  # ci_lane.py (lane_errors), called from ci_scope.py's gate.
   required:
     name: CI required validation
     if: always()
-    needs: [scope, tooling, native, worker, safari]
+    needs: [scope, tooling, cloud, native, worker, safari]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

@@ -16,7 +16,7 @@ const REQUIRED_STEPS = {
 	"Classify validation scope": ["Classify complete change range"],
 	"CI required validation": ["Require successful selected validation"],
 	"Worker tests, types, and audit": ["Run npm run check"],
-	"CI and release tooling fixtures": ["Test scope and required gate", "Verify TestFlight release tooling"],
+	"CI and release tooling fixtures": ["Test scope and required gate", "Verify Mac validation lane rules", "Verify TestFlight release tooling"],
 	[NATIVE_JOB_NAME]: ["Clean Release build"],
 };
 // Events whose runs build this repository's main branch. A PR run (including its
@@ -25,8 +25,10 @@ export const MAIN_EVENTS = new Set(["push", "schedule", "workflow_dispatch"]);
 const MAX_CANDIDATE_RUNS = 20;
 // Jobs that may be skipped without spoiling release evidence. The Safari
 // container app is a macOS build outside the iOS release, and push runs skip it
-// unless the extension changed. Any other skipped job fails closed.
-const OPTIONAL_JOBS = new Set(["Safari container app build"]);
+// unless the extension changed. The Xcode Cloud wait job is for pull requests,
+// so every main run skips it and the iOS job runs on the Mac instead. Any other
+// skipped job fails closed.
+const OPTIONAL_JOBS = new Set(["Safari container app build", "Xcode Cloud result"]);
 
 async function readPages(get, path, key) {
 	const items = [];

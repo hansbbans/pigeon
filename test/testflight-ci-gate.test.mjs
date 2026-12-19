@@ -19,14 +19,20 @@ const smokeNativeSteps = [skippedStep("Run unit and full UI tests"), successfulS
 const ciJobsFor = (runId, nativeSteps = fullNativeSteps) => [
 	{ name: "Worker tests, types, and audit", steps: [successfulStep("Run npm run check")] },
 	{ name: "iOS tests and clean Release build", steps: nativeSteps },
-	{ name: "CI and release tooling fixtures", steps: [successfulStep("Test scope and required gate"), successfulStep("Verify TestFlight release tooling")] },
+	{ name: "CI and release tooling fixtures", steps: [successfulStep("Test scope and required gate"), successfulStep("Verify Mac validation lane rules"), successfulStep("Verify TestFlight release tooling")] },
 	{ name: "CI required validation", steps: [successfulStep("Require successful selected validation")] },
-	{ name: "Classify validation scope", steps: [successfulStep("Classify complete change range")] },
+	{ name: "Classify validation scope", steps: [successfulStep("Classify complete change range"), successfulStep("Choose the Mac validation lane")] },
 ].map((job) => ({ ...job, head_sha: sha, run_id: runId, run_attempt: 1, status: "completed", conclusion: "success" }));
 const jobs = ciJobsFor(run.id);
 // Ordinary push runs skip the Safari container app build unless the extension changed.
 const safariJob = (runId, conclusion = "skipped") => ({ name: "Safari container app build", steps: [], head_sha: sha, run_id: runId, run_attempt: 1, status: "completed", conclusion });
 const smokeJobs = (runId) => [...ciJobsFor(runId, smokeNativeSteps), safariJob(runId)];
+// The Xcode Cloud wait job is for pull requests, so every main run skips it and
+// the iOS job runs on the Mac.
+const cloudJob = (runId, conclusion = "skipped") => ({ name: "Xcode Cloud result", steps: [], head_sha: sha, run_id: runId, run_attempt: 1, status: "completed", conclusion });
+// Main runs as CI produces them: a push (smoke, Safari skipped) and a nightly (full).
+const mainPushJobs = (runId) => [...smokeJobs(runId), cloudJob(runId)];
+const mainFullJobs = (runId) => [...ciJobsFor(runId), safariJob(runId, "success"), cloudJob(runId)];
 // A nightly that found the commit already proven skips both suites.
 const skippedSuiteJobs = (runId) => ciJobsFor(runId).map((job) =>
 	["Worker tests, types, and audit", "iOS tests and clean Release build"].includes(job.name) ? { ...job, conclusion: "skipped", steps: [] } : job);
@@ -245,4 +251,55 @@ test("a skipped job outside the release evidence does not block reuse; a failed 
 		const skippedRequired = smokeJobs(run.id).map((job) => job.name === name ? { ...job, conclusion: "skipped" } : job);
 		assert.equal((await evaluate({ ...fixture({ ciJobs: skippedRequired }), allowSmokeCiReuse: true })).reuseCi, false, name);
 	}
+});
+
+test("a main run that skipped the Xcode Cloud wait job is release evidence", async () => {
+	const full = await evaluate(fixture({ ciJobs: mainFullJobs(run.id) }));
+	assert.equal(full.reuseCi, true, full.reason);
+	assert.equal(full.runId, 200);
+	const internal = await evaluate({ ...fixture({ ciJobs: mainPushJobs(run.id) }), allowSmokeCiReuse: true });
+	assert.equal(internal.reuseCi, true, internal.reason);
+	// The smoke push still does not prove the full suite.
+	assert.equal((await evaluate(fixture({ ciJobs: mainPushJobs(run.id) }))).reuseCi, false);
+	// The nightly check passes over the push run and finds the nightly.
+	const nightlyCheck = await evaluate(fixture({ runs: [run, nightly], jobsByRun: { 200: mainPushJobs(200), 300: mainFullJobs(300) } }));
+	assert.equal(nightlyCheck.runId, 300);
+});
+
+test("the Xcode Cloud wait job may be skipped or successful, nothing else", async () => {
+	for (const conclusion of ["failure", "cancelled", "timed_out", "neutral", null]) {
+		const ciJobs = [...smokeJobs(run.id), cloudJob(run.id, conclusion)];
+		assert.equal((await evaluate({ ...fixture({ ciJobs }), allowSmokeCiReuse: true })).reuseCi, false, String(conclusion));
+	}
+	const running = [...smokeJobs(run.id), { ...cloudJob(run.id, null), status: "in_progress" }];
+	assert.equal((await evaluate({ ...fixture({ ciJobs: running }), allowSmokeCiReuse: true })).reuseCi, false);
+});
+
+test("a run whose iOS job was skipped is not release evidence, even when Xcode Cloud passed", async () => {
+	// What a pull request's cloud pass looks like, if it ever appeared on main.
+	for (const jobsFor of [mainPushJobs, mainFullJobs]) {
+		const ciJobs = jobsFor(run.id).map((job) =>
+			job.name === "Xcode Cloud result" ? { ...job, conclusion: "success" }
+				: job.name === "iOS tests and clean Release build" ? { ...job, conclusion: "skipped", steps: [] } : job);
+		assert.equal((await evaluate({ ...fixture({ ciJobs }), allowSmokeCiReuse: true })).reuseCi, false);
+	}
+});
+
+test("only the Xcode Cloud wait job gained the right to be skipped", async () => {
+	for (const name of ["Worker tests, types, and audit", "CI and release tooling fixtures", "iOS tests and clean Release build", "CI required validation", "Classify validation scope"]) {
+		const ciJobs = mainPushJobs(run.id).map((job) => job.name === name ? { ...job, conclusion: "skipped" } : job);
+		assert.equal((await evaluate({ ...fixture({ ciJobs }), allowSmokeCiReuse: true })).reuseCi, false, name);
+	}
+	for (const name of ["Xcode Cloud Result", "Xcode Cloud result ", "Xcode Cloud", "cloud"]) {
+		const ciJobs = [...smokeJobs(run.id), { ...cloudJob(run.id), name }];
+		assert.equal((await evaluate({ ...fixture({ ciJobs }), allowSmokeCiReuse: true })).reuseCi, false, name);
+	}
+});
+
+test("a run that did not test the Mac validation lane rules is not release evidence", async () => {
+	const ciJobs = mainPushJobs(run.id).map((job) => job.name === "CI and release tooling fixtures"
+		? { ...job, steps: job.steps.filter((step) => step.name !== "Verify Mac validation lane rules") } : job);
+	const result = await evaluate({ ...fixture({ ciJobs }), allowSmokeCiReuse: true });
+	assert.equal(result.reuseCi, false);
+	assert.match(result.reason, /Verify Mac validation lane rules/);
 });

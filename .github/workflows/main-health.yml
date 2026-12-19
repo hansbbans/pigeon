@@ -73,6 +73,8 @@ jobs:
               fi
               ;;
             failure|timed_out|startup_failure)
+              # The backticks are Markdown for the issue text, not a command.
+              # shellcheck disable=SC2016
               body="$(printf 'CI on `main` concluded **%s** at %s (%s).\n\nRun: %s\n\nFix it or revert the commit that broke it before merging anything else.' \
                 "$CONCLUSION" "$short_sha" "$TRIGGER" "$RUN_URL")"
               if [[ -n "$existing" ]]; then
