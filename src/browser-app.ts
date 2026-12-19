@@ -2225,13 +2225,14 @@ export function renderBrowserAppRuntimeScript(): string {
   let editorialOpenId = 0;
   const editorial = (${createEditorial.toString()})({
     createNode, json: onlineAuthenticatedJson, message: showToast, save: saveEditorialLink, open: openEditorialArticle,
+    baseUrl: config.baseUrl || window.location.href,
     normalize: client.normalizeBrowserItemId, list: articlesList, reader: readerCopy,
     menu: document.getElementById('article-actions-menu'), get storage() { return window.localStorage; },
     resetScroll() { restoreArticleScrollTop(0); editorialOpenId++; },
   });
 
   async function saveEditorialLink(url, story) {
-    if (url) return saveLink(url, story?.title);
+    if (!story || editorial.http(story.originalURL)) return saveLink(url, story?.title);
     // Email-only issues have no external page to extract. Save the rendered
     // body and use the app's notification deep link as the stable address.
     const id = client.normalizeBrowserItemId(story.readerId);
@@ -2241,8 +2242,7 @@ export function renderBrowserAppRuntimeScript(): string {
       if (!requestBelongsToCurrentSession(generation, token)) return false;
       const item = articleCache.get(id);
       if (item?.nativeId !== story.id || !item.content?.content) throw new Error();
-      const address = new URL('/?article=' + encodeURIComponent(id), config.baseUrl || window.location.href);
-      return saveLink(address.href, story.title, null, { html: item.content.content, site: story.source });
+      return saveLink(url, story.title, null, { html: item.content.content, site: story.source });
     } catch {
       if (requestBelongsToCurrentSession(generation, token)) showToast('Could not save the issue. Try again.', 'error');
       return false;
@@ -4302,13 +4302,14 @@ export function renderBrowserAppRuntimeScript(): string {
         const response = await authenticatedFetch('/api/v1/saved', {
           method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
         });
+        const saved = response.ok ? await response.json().catch(() => null) : null;
         if (!requestBelongsToCurrentSession(generation, token)) return false;
         if (!response.ok) throw new Error('Save failed: ' + response.status);
         if (sourceItemId) noteOutboundLink(url, sourceItemId);
         showToast('Saved to Read It Later');
         void refreshSavedNavigation(generation, token);
         if (isSavedView()) void revalidateActiveView({ refreshUnread: false });
-        return true;
+        return saved?.url || url;
       } catch (_error) {
         if (requestBelongsToCurrentSession(generation, token)) showToast('Could not save the link. Try again.', 'error');
         return false;

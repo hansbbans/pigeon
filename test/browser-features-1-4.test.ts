@@ -25,7 +25,9 @@ const news = 'Meridian confirmed pricing starts at $499 for the Atlas X7 develop
 const initial = 'On Monday, Meridian announced the Atlas X7 processor for portable workstations.';
 const url = 'https://example.org/a-study';
 
-async function browser(t: TestContext, override?: (path: string) => Response | Promise<Response> | undefined, storedEntries = {}) {
+type RequestOverride = (path: string, method: string, next: () => Promise<Response>) => Response | Promise<Response> | undefined;
+
+async function browser(t: TestContext, override?: RequestOverride, storedEntries = {}) {
 	const { database, db } = createSchemaDatabase();
 	const pending = new Set<Promise<Response>>();
 	async function settle() {
@@ -70,12 +72,13 @@ async function browser(t: TestContext, override?: (path: string) => Response | P
 		fetchImpl: async (path, init) => {
 			if (path === '/accounts/ClientLogin') return new Response('Auth=pigeon/' + token);
 			calls.push({ path, method: init?.method || 'GET', body: typeof init?.body === 'string' ? JSON.parse(init.body) : init?.body?.get('i') });
-			const replacement = override?.(path);
-			if (replacement) return replacement;
-			const request = new Request('https://pigeon.example' + path, init as RequestInit);
-			const result = path.startsWith('/api/') ? handleNativeApiRequest(request, env as never) : handleGreaderRequest(request, env as never);
-			pending.add(result);
-			try { return await result; } finally { pending.delete(result); }
+			const next = async () => {
+				const request = new Request('https://pigeon.example' + path, init as RequestInit);
+				const result = path.startsWith('/api/') ? handleNativeApiRequest(request, env as never) : handleGreaderRequest(request, env as never);
+				pending.add(result);
+				try { return await result; } finally { pending.delete(result); }
+			};
+			return override?.(path, init?.method || 'GET', next) ?? next();
 		},
 	});
 	const get = (id: string) => harness.elements.get(id)!;
@@ -158,13 +161,114 @@ test('Best Links opens a citation in Pigeon and persists its one-tap save across
 	await waitForBrowserCondition(() => get('reader-title').textContent === articleTitle);
 	const save = control(list, 'Save');
 	save.dispatch('click');
-	assert.equal(save.textContent, 'Saved');
+	assert.equal(save.textContent, 'Saving...');
 	await settle();
+	assert.equal(save.textContent, 'Saved');
 	assert.deepEqual(calls.find(c => c.path === '/api/v1/saved')?.body, { url });
 	control(list, '7 days').dispatch('click');
 	await settle();
 	assert.match(list.textContent, /Saved/);
 	assert.ok(calls.some(c => c.path === '/api/v1/best-links?days=7&limit=30&minSources=2'));
+});
+
+test('Best Links updates the replacement save button on failure and a successful retry', async t => {
+	let response: ReturnType<typeof createDeferred<Response>>;
+	const { settle, view, list, calls } = await browser(t, path => path === '/api/v1/saved' ? response.promise : undefined);
+	await view('best-links');
+	for (const [days, status] of [[7, 503], [30, 201]] as const) {
+		response = createDeferred<Response>();
+		const previous = control(list, 'Save');
+		previous.dispatch('click');
+		control(list, days + ' days').dispatch('click');
+		await settle();
+		const replacement = control(list, 'Saving...');
+		assert.notEqual(replacement, previous);
+		assert.equal(replacement.disabled, true);
+		response.resolve(Response.json({}, { status }));
+		await settle();
+		assert.equal(replacement.textContent, status === 503 ? 'Save' : 'Saved');
+		assert.equal(replacement.disabled, status === 201);
+	}
+	assert.equal(calls.filter(c => c.path === '/api/v1/saved').length, 2);
+});
+
+for (const originalURL of [null, url + '?utm_source=journal#section']) {
+	test('removing a saved ' + (originalURL ? 'link' : 'local issue') + ' restores Save for Later in Daily Edition', async t => {
+		const { settle, get, view, list, calls, database } = await browser(t);
+		if (originalURL) database.prepare("UPDATE items SET original_url = ? WHERE id = 'issue-4'").run(originalURL);
+		await view('edition');
+		control(list, 'Save for Later').dispatch('click');
+		await settle();
+		const address = calls.find(c => c.path === '/api/v1/saved')?.body.url;
+		if (originalURL) assert.equal(address, originalURL);
+		else assert.match(address, /[?]article=4$/);
+		assert.equal(control(list, 'Saved').disabled, true);
+		await view('saved');
+		assert.match(get('reader-title').textContent, /Long essay/);
+		get('remove-saved-button').dispatch('click');
+		await settle();
+		assert.equal(get('app-toast').textContent, 'Removed from Read It Later');
+		await view('edition');
+		assert.equal(control(list, 'Save for Later').disabled, false);
+	});
+}
+
+test('Pause waits for an in-flight Mark Caught Up and both changes reach the timeline', async t => {
+	const release = createDeferred<void>();
+	const { settle, view, list, calls, database } = await browser(t, (path, method, next) => {
+		if (method === 'PATCH' && path.startsWith('/api/v1/stories/')) return release.promise.then(next);
+	});
+	await view('stories');
+	control(list, '+ Follow Story').dispatch('click');
+	const form = list.querySelectorAll('form')[0];
+	form.querySelectorAll('input')[0].value = articleTitle;
+	await form.dispatch('submit');
+	await settle();
+	control(list, articleTitle).dispatch('click');
+	await settle();
+	const patches = () => calls.filter(c => c.method === 'PATCH').map(c => c.body);
+	control(list, 'Mark Caught Up').dispatch('click');
+	await settle();
+	control(list, 'Pause').dispatch('click');
+	await settle();
+	assert.deepEqual(patches(), [{ markViewed: true }]);
+	release.resolve();
+	await settle();
+	assert.deepEqual(patches(), [{ markViewed: true }, { status: 'paused' }]);
+	const story = database.prepare('SELECT status, last_viewed_at FROM followed_stories').get()!;
+	assert.ok(story.last_viewed_at);
+	assert.equal(story.status, 'paused');
+	assert.match(list.textContent, /0 new updates · paused/);
+	control(list, 'Resume');
+});
+
+test('a late Follow Story refreshes the list without replacing a newer draft', async t => {
+	const release = createDeferred<void>();
+	const { settle, view, list } = await browser(t, (path, method, next) => {
+		if (path === '/api/v1/stories' && method === 'POST') return release.promise.then(next);
+	});
+	await view('stories');
+	control(list, '+ Follow Story').dispatch('click');
+	const first = list.querySelectorAll('form')[0];
+	first.querySelectorAll('input')[0].value = articleTitle;
+	const submission = first.dispatch('submit');
+	await settle();
+	control(list, '+ Follow Story').dispatch('click');
+	const draft = list.querySelectorAll('form')[0];
+	draft.querySelectorAll('input')[0].value = 'Ocean exploration';
+	draft.querySelectorAll('input')[1].value = 'Science, ocean';
+	draft.querySelectorAll('select')[0].value = 'weekly_edition';
+	release.resolve();
+	await submission;
+	await settle();
+	control(list, articleTitle);
+	assert.ok(list.querySelectorAll('form')[0] === draft);
+	assert.deepEqual(draft.querySelectorAll('input').map(input => input.value), ['Ocean exploration', 'Science, ocean']);
+	assert.equal(draft.querySelectorAll('select')[0].value, 'weekly_edition');
+	await draft.dispatch('submit');
+	await settle();
+	control(list, 'Ocean exploration');
+	assert.equal(list.querySelectorAll('form').length, 0);
 });
 
 test('Follow Story uses the native seed, supports manual keywords, cadence, recaps, statuses and confirmed deletion', async t => {

@@ -63,9 +63,10 @@ interface BestLink {
 }
 
 interface Adapter {
+	baseUrl: string;
 	createNode(tag: string, options: object): any;
 	json(path: string, init?: RequestInit): Promise<any>;
-	save(url: string, story?: PickStory): Promise<boolean>;
+	save(url: string, story?: PickStory): Promise<string | false>;
 	open(nativeId: string, readerId?: string, keyboard?: boolean): void;
 	normalize(id: string): string;
 	message(text: string, tone?: string): void;
@@ -103,7 +104,12 @@ export function createEditorial(ui: Adapter) {
 	let edition: Edition | undefined;
 	let core: PickStory[] = [];
 	let navigation: { id: string; readerId: string; button: any }[] = [];
-	const saved = new Set<string>();
+	const pendingSaves = new Set<string>();
+	const savedKeys = new Set<string>();
+	// The server can remove tracking parameters or canonicalize video links.
+	const canonicalUrls = new Map<string, string>();
+	const storyWrites = new Map<string, Promise<void>>();
+	let storyCards: any;
 
 	function node(tag: string, text = '', style = '', attributes = {}) {
 		return ui.createNode(tag, { text, classNames: style.split(' '), attributes });
@@ -153,21 +159,43 @@ export function createEditorial(ui: Adapter) {
 		}
 		return row;
 	}
+	function saveKey(url: string, story?: PickStory) {
+		// Email-only issues are stored under the same deep link returned on removal.
+		const address = http(url) || (story
+			? new URL('/?article=' + encodeURIComponent(ui.normalize(story.readerId)), ui.baseUrl).href : '');
+		return canonicalUrls.get(address) || address;
+	}
+	function renderSave(control: any) {
+		const key = saveKey(control.dataset.saveUrl);
+		const pending = pendingSaves.has(key);
+		control.disabled = pending || savedKeys.has(key);
+		control.textContent = pending ? 'Saving...' : control.disabled ? 'Saved' : control.dataset.saveLabel;
+	}
+	function updateSaves() {
+		for (const control of ui.list.querySelectorAll('button')) {
+			if (control.dataset.saveUrl) renderSave(control);
+		}
+	}
 	function save(url: string, label: string, story?: PickStory) {
-		const key = url || story?.id || '';
 		const control = button(label, async () => {
-			if (control.disabled) return;
+			const key = saveKey(url, story);
+			if (pendingSaves.has(key) || savedKeys.has(key)) return;
 			const owner = session;
-			control.disabled = true;
-			control.textContent = 'Saved';
-			saved.add(key);
-			if (!await ui.save(url, story) && session === owner) {
-				saved.delete(key);
-				control.disabled = false;
-				control.textContent = label;
+			pendingSaves.add(key);
+			updateSaves();
+			const saved = await ui.save(key, story).catch(() => false as const);
+			if (session !== owner) return;
+			pendingSaves.delete(key);
+			if (saved) {
+				const canonical = http(saved) || key;
+				if (canonical !== key) canonicalUrls.set(key, canonical);
+				savedKeys.add(canonical);
 			}
+			updateSaves();
 		});
-		if (saved.has(key)) { control.disabled = true; control.textContent = 'Saved'; }
+		control.dataset.saveUrl = saveKey(url, story);
+		control.dataset.saveLabel = label;
+		renderSave(control);
 		return control;
 	}
 
@@ -336,7 +364,10 @@ export function createEditorial(ui: Adapter) {
 			card.append(node('span', 'Recommended by ' + piece.recommendationCount + ' publications', 'ed-kicker'),
 				url ? link(piece.title, url, 'ed-headline') : node('h3', piece.title),
 				node('p', 'First linked by ' + piece.firstLinkedBy.source + ' · ' + piece.domain, 'ed-meta'));
-			if (url) card.append(piece.isSaved ? node('button', 'Saved', '', { type: 'button', disabled: '' }) : save(url, 'Save'));
+			if (url) {
+				if (piece.isSaved) savedKeys.add(saveKey(url));
+				card.append(save(url, 'Save'));
+			}
 			const commentary = node('details');
 			commentary.append(node('summary', 'What Writers Said'));
 			for (const citation of piece.citations) {
@@ -379,6 +410,8 @@ export function createEditorial(ui: Adapter) {
 			event.preventDefault();
 			if (submit.disabled) return;
 			const owner = session;
+			const fields = [title, keywords, frequency];
+			const submitted = fields.map(field => field.value);
 			const name = title.value.trim();
 			const terms = keywords.value.split(',').map((term: string) => term.trim()).filter(Boolean);
 			submit.disabled = true;
@@ -387,7 +420,11 @@ export function createEditorial(ui: Adapter) {
 				await write('stories', { ...(seed ? { fromItemId: seed.nativeId } : {}), ...(name ? { title: name } : {}),
 					...(terms.length ? { keywords: terms } : {}), cadence: frequency.value });
 				if (session !== owner) return;
-				if (form.parentElement === panel) panel.replaceChildren();
+				status.textContent = '';
+				submit.disabled = false;
+				if (panel.querySelectorAll('form')[0] === form && fields.every((field, i) => field.value === submitted[i])) {
+					panel.replaceChildren();
+				}
 				ui.message('Story followed.');
 				if (view === 'stories' && !timelineId) void load();
 			} catch {
@@ -399,8 +436,7 @@ export function createEditorial(ui: Adapter) {
 		title.focus();
 	}
 	function renderStories(page: any, stories: Story[]) {
-		const panel = node('div', '', 'ed-follow');
-		page.append(button('+ Follow Story', () => followForm(panel)), panel);
+		page.replaceChildren();
 		if (!stories.length) page.append(node('p', 'Follow a story here or from an article to see how it unfolds across your subscriptions.'));
 		for (const status of ['active', 'paused', 'resolved']) {
 			const group = stories.filter(story => story.status === status);
@@ -421,24 +457,32 @@ export function createEditorial(ui: Adapter) {
 		const { story, events, openQuestions, recapCount } = timeline;
 		const owner = session;
 		const path = 'stories/' + encodeURIComponent(story.id);
-		const patch = (fields: object) => mutate(async () => {
-			await write(path, fields, 'PATCH');
-			if (owner === session && story.id === timelineId) await load();
-		});
+		// Only the last queued write refreshes the timeline. A failed write
+		// reports its error but must not prevent the next action from running.
+		function enqueue(operation: () => Promise<void>) {
+			const previous = storyWrites.get(story.id) ?? Promise.resolve();
+			const current = previous.then(async () => {
+				if (owner !== session) return;
+				try { await operation(); }
+				catch { if (owner === session) ui.message('Could not save your change. Try again.', 'error'); }
+			});
+			storyWrites.set(story.id, current);
+			return current.then(async () => {
+				if (storyWrites.get(story.id) !== current) return;
+				storyWrites.delete(story.id);
+				if (story.id === timelineId) await load();
+			});
+		}
+		const patch = (fields: object) => enqueue(() => write(path, fields, 'PATCH'));
 		const controls = group();
-		const frequency = cadence(story.cadence, async next => {
-			frequency.disabled = true;
-			await patch({ cadence: next });
-			frequency.value = story.cadence;
-			frequency.disabled = false;
-		});
+		const frequency = cadence(story.cadence, next => { void patch({ cadence: next }); });
 		controls.append(frequency, button('Mark Caught Up', () => void patch({ markViewed: true })),
 			story.status === 'active' ? button('Pause', () => void patch({ status: 'paused' })) :
 				button('Resume', () => void patch({ status: 'active' })));
 		if (story.status !== 'resolved') controls.append(button('Mark Resolved', () => void patch({ status: 'resolved' })));
 		const confirmation = node('div');
 		controls.append(button('Delete', () => confirmation.replaceChildren(node('p', 'Stop following and delete this story?'),
-			button('Confirm Delete', () => void mutate(async () => {
+			button('Confirm Delete', () => void enqueue(async () => {
 				await ui.json('/api/v1/' + path, { method: 'DELETE' });
 				if (owner === session && story.id === timelineId) back();
 			})), button('Cancel', () => confirmation.replaceChildren()))));
@@ -485,13 +529,18 @@ export function createEditorial(ui: Adapter) {
 	}
 	async function load(refresh = false) {
 		const token = ++request;
-		const page = node('li', '', 'ed-page');
+		if (view !== 'stories' || timelineId) storyCards = undefined;
+		const page = storyCards || node('li', '', 'ed-page');
 		edition = undefined;
 		core = [];
 		navigation = [];
 		badgeKey = '';
-		ui.resetScroll();
-		ui.list.replaceChildren(node('li', 'Loading…', 'ed-page', { role: 'status' }));
+		// Keep the draft and keyboard focus intact when only the cards change.
+		const refreshingCards = !!storyCards;
+		if (!refreshingCards) {
+			ui.resetScroll();
+			ui.list.replaceChildren(node('li', 'Loading…', 'ed-page', { role: 'status' }));
+		}
 		try {
 			const path = view === 'edition' ? 'edition?budget=' + budget + (refresh ? '&refresh=1' : '') :
 				view === 'best-links' ? 'best-links?days=' + days + '&limit=30&minSources=2' :
@@ -501,14 +550,21 @@ export function createEditorial(ui: Adapter) {
 			if (view === 'edition') renderEdition(page, data);
 			else if (view === 'best-links') renderLinks(page, data.links);
 			else if (timelineId) renderTimeline(page, data);
-			else renderStories(page, data.stories);
+			else {
+				if (!storyCards) {
+					const panel = node('div', '', 'ed-follow');
+					storyCards = node('div');
+					page.append(button('+ Follow Story', () => followForm(panel)), panel, storyCards);
+				}
+				renderStories(storyCards, data.stories);
+			}
 		} catch {
 			if (token !== request) return;
 			page.replaceChildren(node('p', 'Could not load this view. Check your connection and try again.', '', { role: 'status' }),
 				button('Try Again', () => void load()));
 			if (timelineId) page.append(button('All Stories', back));
 		}
-		ui.list.replaceChildren(page);
+		if (!refreshingCards) ui.list.replaceChildren(page);
 	}
 	return {
 		views, badges, reader, readChanged, http,
@@ -518,6 +574,7 @@ export function createEditorial(ui: Adapter) {
 			request++;
 			timelineId = '';
 			view = id;
+			storyCards = undefined;
 			badgeKey = '';
 			batches = [];
 			navigation = [];
@@ -537,11 +594,17 @@ export function createEditorial(ui: Adapter) {
 		highlight(id: string) {
 			for (const entry of navigation) entry.button.classList.toggle('is-active', ui.normalize(entry.readerId) === id);
 		},
-		forgetSave(url: string) { saved.delete(http(url)); },
+		forgetSave(url: string) {
+			savedKeys.delete(saveKey(url));
+			updateSaves();
+		},
 		reset() {
 			session++;
 			writing = false;
-			saved.clear();
+			pendingSaves.clear();
+			savedKeys.clear();
+			canonicalUrls.clear();
+			storyWrites.clear();
 			reader();
 			void this.enter('');
 		},
