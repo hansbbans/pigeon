@@ -1,3 +1,4 @@
+import { handleStoryMutation, storyTimelinePath } from './followed-stories';
 import { requireApiAuth } from './api-auth';
 import { handleEngagementIngestion } from './engagement';
 import { handleReadingLogIngestion } from './reading-log';
@@ -43,6 +44,14 @@ export async function handleNativeApiRequest(request: Request, env: Env): Promis
 		if (request.method !== method) return methodError(method);
 		return forwardRecommendations(request, env);
 	}
+	const storyList = path === '/api/v1/stories';
+	const storyId = /^\/api\/v1\/stories\/([^/]+)$/.exec(path)?.[1];
+	if (storyTimelinePath.test(path)) {
+		return request.method === 'GET' ? forwardRecommendations(request, env) : methodError('GET');
+	}
+	if (storyList && request.method === 'GET') return forwardRecommendations(request, env);
+	if (storyList && request.method !== 'POST') return methodError('GET, POST');
+	if (storyId && !['PATCH', 'DELETE'].includes(request.method)) return methodError('PATCH, DELETE');
 	if (path === '/api/v1/image-proxy') {
 		if (request.method !== 'GET') return methodError('GET');
 		return handleImageProxy(request);
@@ -59,6 +68,14 @@ export async function handleNativeApiRequest(request: Request, env: Env): Promis
 		return new Response('Database migration failed', { status: 503 });
 	}
 
+	if (storyList || storyId) {
+		try {
+			return await handleStoryMutation(request, env, storyId);
+		} catch (error) {
+			console.error('[Stories] Mutation failed', errorMessage(error));
+			return new Response('Story service unavailable', { status: 503 });
+		}
+	}
 	if (path === '/api/v1/engagement' && request.method === 'POST') {
 		return handleEngagementIngestion(request, env);
 	}

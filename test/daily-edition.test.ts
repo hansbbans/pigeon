@@ -205,7 +205,7 @@ test('active follows boost a story, coverage is grouped once and only identifier
 	const lead = first.sections.lead;
 	assert.equal(lead.id, 'b');
 	assert.equal(lead.followedStoryTitle, 'Glacier watch');
-	assert.match(lead.explanation, /Glacier watch/);
+	assert.equal(lead.explanation.match(/Glacier watch/g)?.length, 1);
 	assert.ok(lead.score > first.sections.unexpected.score);
 	assert.equal(first.sections.unexpected.followedStoryTitle, undefined);
 	assert.equal(first.totalCount, 2);
