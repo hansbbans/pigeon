@@ -86,13 +86,16 @@ test('sponsorship attributes apply only to the tagged anchor', () => {
 
 test('only short sponsor labels carry over to the next block', () => {
 	for (const label of [
-		'Sponsored', 'Sponsored by Acme', 'Brought to you by Acme', 'Together with Acme',
-		'In partnership with Acme', 'Presented by Acme:', 'Paid partner', 'Advertisement: Acme',
+		'Sponsored', 'Sponsored content', 'Sponsored post', 'Sponsored by Acme', 'Sponsored by Acme Inc.',
+		'Our sponsor', 'Our sponsor Acme', 'Brought to you by Acme', 'Together with Acme',
+		'In partnership with Acme', 'Presented by Acme:', 'Paid partner', 'Advertisement', 'Advertisement: Acme',
+		'Sponsored content — Acme Co.', 'Paid partner - Acme Ltd.', 'Our sponsor: Acme Inc.:',
 	]) {
 		assert.equal(extractArticleLinks({ html: `${label}<br><br>${anchor(post)}` })[0].isSponsored, true, label);
 	}
 	for (const text of [
 		'Sponsored posts are prohibited in this newsletter.', '<h2>How sponsored posts work</h2>',
+		'Sponsored content is prohibited', 'Our sponsor will change', 'Sponsored by Acme. Read on',
 		'Sponsored by ' + 'A'.repeat(81),
 	]) {
 		assert.equal(extractArticleLinks({ html: `${text}<br><br>${anchor(post, 'Editorial')}` })[0].isSponsored, false, text);
