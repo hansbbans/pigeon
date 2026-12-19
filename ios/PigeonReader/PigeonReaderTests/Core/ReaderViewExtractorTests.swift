@@ -169,6 +169,212 @@ struct ReaderViewExtractorTests {
 	}
 }
 
+/// X serves a JavaScript-only page to anything but a browser, so a post is
+/// read through FxTwitter's JSON API and rendered by Defuddle, which turns an
+/// X Article into the full article rather than the post that links it.
+@MainActor
+struct ReaderViewXPostTests {
+	private static let postURL = URL(string: "https://x.com/loftnotes/status/2100000000000000001?a=Zi1c-H-cGlF8ruO2IEc&s=12")!
+	private static let apiURL = URL(string: "https://api.fxtwitter.com/loftnotes/status/2100000000000000001")!
+
+	/// FxTwitter's answer for a post that is an X Article, cut down to the
+	/// fields Defuddle reads. The body is Draft.js blocks plus an entity map.
+	private static func articlePayload() throws -> Data {
+		let opening = "Homing pigeons find their way back over hundreds of miles, and a new field study explains how they keep their bearings in fog."
+		let linkText = "a new field study"
+		let linkOffset = try opening.distance(from: opening.startIndex, to: #require(opening.range(of: linkText)).lowerBound)
+		func block(_ key: String, _ type: String, _ text: String, styles: [[String: Any]] = [], entities: [[String: Any]] = []) -> [String: Any] {
+			["key": key, "type": type, "text": text, "data": [String: Any](), "inlineStyleRanges": styles, "entityRanges": entities]
+		}
+		func image(_ id: String, _ url: String) -> [String: Any] {
+			["media_id": id, "media_info": ["__typename": "ApiImage", "original_img_url": url]]
+		}
+		let blocks: [[String: Any]] = [
+			block("a1", "unstyled", opening,
+				styles: [["style": "Bold", "offset": 0, "length": 13]],
+				entities: [["key": 0, "offset": linkOffset, "length": linkText.count]]),
+			block("a2", "header-two", "How they navigate"),
+			block("a3", "atomic", " ", entities: [["key": 1, "offset": 0, "length": 1]]),
+			block("a4", "unordered-list-item", "The earth's magnetic field"),
+			block("a5", "unordered-list-item", "The position of the sun"),
+			block("a6", "unstyled", "Young birds learn the route on short training flights before they are trusted with a long race across open country."),
+			block("a7", "header-two", "What fanciers say"),
+			block("a8", "unstyled", "Fanciers still argue about which cue matters most, but every loft agrees that a well rested bird flies home faster."),
+		]
+		let entityMap: [[String: Any]] = [
+			["key": "0", "value": ["type": "LINK", "data": ["url": "https://research.example/pigeon-fog-study"]]],
+			["key": "1", "value": ["type": "MEDIA", "data": ["mediaItems": [["mediaId": "202"]]]]],
+		]
+		let article: [String: Any] = [
+			"id": "2100000000000000100",
+			// X keeps the trailing space authors leave in titles.
+			"title": "How homing pigeons find their way ",
+			"preview_text": "Homing pigeons find their way back over hundreds of miles",
+			"created_at": "2026-12-17T20:46:29.000Z",
+			"cover_media": image("201", "https://pbs.twimg.com/media/loft-cover.jpg"),
+			"media_entities": [image("202", "https://pbs.twimg.com/media/loft-map.jpg")],
+			"content": ["blocks": blocks, "entityMap": entityMap],
+		]
+		let payload: [String: Any] = [
+			"code": 200,
+			"message": "OK",
+			"tweet": [
+				"id": "2100000000000000001",
+				"url": "https://x.com/loftnotes/status/2100000000000000001",
+				"text": "Field notes on how homing pigeons get home https://x.com/i/article/2100000000000000100",
+				"author": ["name": "Loft Notes", "screen_name": "loftnotes"],
+				"created_at": "Wed Dec 17 20:48:00 +0000 2026",
+				"article": article,
+			],
+		]
+		return try JSONSerialization.data(withJSONObject: payload)
+	}
+
+	@Test
+	func postWithAnXArticleSavesTheWholeArticle() async throws {
+		let client = XPostHTTPClient(responses: [Self.apiURL: .json(try Self.articlePayload())])
+		let document = try await ReaderViewExtractor(httpClient: client).extract(from: Self.postURL)
+
+		#expect(document.title == "How homing pigeons find their way")
+		#expect(document.byline == "@loftnotes")
+		#expect(document.siteName == "X (Twitter)")
+		#expect(document.extractor == .defuddle)
+		#expect(document.publishedAt == ISO8601DateFormatter().date(from: "2026-12-17T00:00:00Z"))
+		#expect(document.contentHTML.contains("<h2>How they navigate</h2>"))
+		#expect(document.contentHTML.contains("well rested bird flies home faster"))
+		#expect(document.contentHTML.contains("<li>The position of the sun</li>"))
+		#expect(document.contentHTML.contains("https://research.example/pigeon-fog-study"))
+		#expect(document.contentHTML.contains("https://pbs.twimg.com/media/loft-map.jpg"))
+		#expect(document.contentHTML.contains("x.com/i/article") == false)
+		#expect(document.leadImageURL == URL(string: "https://pbs.twimg.com/media/loft-cover.jpg"))
+		#expect(document.textContent?.contains("Young birds learn the route") == true)
+		// Only the API is asked; X's JavaScript page has nothing to read.
+		#expect(await client.requestedURLs() == [Self.apiURL])
+	}
+
+	@Test
+	func shortLinkThatLandsOnAPostReadsThePost() async throws {
+		let shortLink = try #require(URL(string: "https://t.co/pigeon"))
+		let client = XPostHTTPClient(
+			responses: [Self.apiURL: .json(try Self.articlePayload())],
+			redirects: [shortLink: Self.postURL],
+		)
+		let document = try await ReaderViewExtractor(httpClient: client).extract(from: shortLink)
+
+		#expect(document.title == "How homing pigeons find their way")
+		#expect(document.contentHTML.contains("well rested bird flies home faster"))
+		#expect(await client.requestedURLs() == [shortLink, Self.apiURL])
+	}
+
+	@Test
+	func shortPostWithoutAnArticleSavesThePostText() async throws {
+		let post = """
+		{"code":200,"message":"OK","tweet":{"id":"42","url":"https://x.com/loftnotes/status/42","text":"Pigeons are underrated.","author":{"name":"Loft Notes","screen_name":"loftnotes"},"created_at":"Wed Dec 17 20:48:00 +0000 2026"}}
+		"""
+		// Every link form reaches Defuddle as x.com/<handle>/status/<id>, the only form its X extractor reads.
+		for (link, api) in [
+			("https://mobile.twitter.com/loftnotes/statuses/42", "https://api.fxtwitter.com/loftnotes/status/42"),
+			("https://twitter.com/loftnotes/status/42/photo/1", "https://api.fxtwitter.com/loftnotes/status/42"),
+			("https://x.com/i/web/status/42", "https://api.fxtwitter.com/i/status/42"),
+		] {
+			let client = XPostHTTPClient(responses: [try #require(URL(string: api)): .json(Data(post.utf8))])
+			let document = try await ReaderViewExtractor(httpClient: client).extract(from: try #require(URL(string: link)))
+
+			#expect(document.contentHTML.contains("Pigeons are underrated."), "\(link)")
+			#expect(document.title == "Post by @loftnotes on X", "\(link)")
+			#expect(document.byline == "@loftnotes", "\(link)")
+		}
+	}
+
+	@Test
+	func failedLookupThrowsInsteadOfSavingXsJavaScriptPage() async throws {
+		for response in [
+			XPostHTTPClient.Response.json(Data(#"{"code":404,"message":"NOT_FOUND"}"#.utf8)),
+			.json(Data(#"{"code":404,"message":"NOT_FOUND"}"#.utf8), status: 404),
+			.html("<!doctype html><html><body><p>JavaScript is not available. We have detected that JavaScript is disabled in this browser.</p></body></html>"),
+			.json(Data(#"{"code":200,"message":"OK","tweet":{"id":"1","text":"","author":{"screen_name":"loftnotes"}}}"#.utf8)),
+		] {
+			let client = XPostHTTPClient(responses: [Self.apiURL: response])
+			await #expect(throws: ReaderViewError.self, "\(response)") {
+				_ = try await ReaderViewExtractor(httpClient: client).extract(from: Self.postURL)
+			}
+		}
+	}
+
+	@Test
+	func onlyPostLinksAreReadAsPosts() throws {
+		let expectations: [(String, String?)] = [
+			("https://x.com/loftnotes/status/2100000000000000001?s=12", "https://api.fxtwitter.com/loftnotes/status/2100000000000000001"),
+			("https://www.x.com/loftnotes/status/7", "https://api.fxtwitter.com/loftnotes/status/7"),
+			("https://twitter.com/loftnotes/status/7#reply", "https://api.fxtwitter.com/loftnotes/status/7"),
+			("https://mobile.twitter.com/Loft_Notes/statuses/7", "https://api.fxtwitter.com/Loft_Notes/status/7"),
+			("https://x.com/loftnotes/status/7/photo/1", "https://api.fxtwitter.com/loftnotes/status/7"),
+			("https://x.com/i/web/status/7", "https://api.fxtwitter.com/i/status/7"),
+			("https://X.COM./loftnotes/status/7", "https://api.fxtwitter.com/loftnotes/status/7"),
+			("https://x.com/loftnotes", nil),
+			("https://x.com/i/article/2100000000000000100", nil),
+			("https://x.com/loftnotes/status/seven", nil),
+			("https://notx.com/loftnotes/status/7", nil),
+			("https://example.com/loftnotes/status/7", nil),
+			("http://x.com/loftnotes/status/7", "https://api.fxtwitter.com/loftnotes/status/7"),
+		]
+		for (link, api) in expectations {
+			let post = XPostSource.post(for: try #require(URL(string: link)))
+			#expect(post?.apiURL == api.flatMap(URL.init(string:)), "\(link)")
+			#expect(post?.url.absoluteString == api?.replacingOccurrences(of: "https://api.fxtwitter.com/", with: "https://x.com/"), "\(link)")
+		}
+	}
+}
+
+private actor XPostHTTPClient: HTTPClient {
+	enum Response: Sendable, CustomStringConvertible {
+		case json(Data, status: Int = 200)
+		case html(String)
+
+		var description: String {
+			switch self {
+			case let .json(data, status): "\(status) \(String(decoding: data, as: UTF8.self))"
+			case let .html(html): "200 \(html.prefix(40))"
+			}
+		}
+	}
+
+	private let responses: [URL: Response]
+	/// Short links: answered with X's JavaScript page, as seen from the address they land on.
+	private let redirects: [URL: URL]
+	private var requested: [URL] = []
+
+	init(responses: [URL: Response], redirects: [URL: URL] = [:]) {
+		self.responses = responses
+		self.redirects = redirects
+	}
+
+	func requestedURLs() -> [URL] {
+		requested
+	}
+
+	func data(for request: URLRequest) async throws -> (Data, URLResponse) {
+		guard let url = request.url else { throw URLError(.badURL) }
+		requested.append(url)
+		if let landing = redirects[url] {
+			let shell = Data("<!doctype html><html><body><p>JavaScript is not available.</p></body></html>".utf8)
+			guard let http = HTTPURLResponse(url: landing, statusCode: 200, httpVersion: nil, headerFields: ["Content-Type": "text/html"]) else {
+				throw URLError(.badServerResponse)
+			}
+			return (shell, http)
+		}
+		guard let response = responses[url] else { throw URLError(.fileDoesNotExist) }
+		let (data, status, type): (Data, Int, String) = switch response {
+		case let .json(data, status): (data, status, "application/json")
+		case let .html(html): (Data(html.utf8), 200, "text/html; charset=utf-8")
+		}
+		guard let http = HTTPURLResponse(url: url, statusCode: status, httpVersion: nil, headerFields: ["Content-Type": type]) else {
+			throw URLError(.badServerResponse)
+		}
+		return (data, http)
+	}
+}
+
 private actor RoutingHTTPClient: HTTPClient {
 	private let responses: [URL: Data]
 

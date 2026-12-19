@@ -4,6 +4,10 @@ All notable changes to Pigeon are documented in this file.
 
 ## Unreleased
 
+### Fixed
+
+- iOS: a post from X (x.com or twitter.com) saved to Read It Later now gets its text. When the post is an X Article, Pigeon saves the whole article (title, headings, links and pictures) instead of the post that links to it; an ordinary post saves its text. X only serves a blank JavaScript page to apps, so before, these saves stayed bare links. Pigeon now reads posts through FxTwitter's public API, which means that service sees the address of each X post you save. Reader View for X links in feeds works the same way.
+
 ## [0.1.20.0] - 2026-12-17
 
 ### Changed

@@ -20,6 +20,7 @@
 		06B62BD860A9C3630A8E425F /* PigeonSession.swift in Sources */ = {isa = PBXBuildFile; fileRef = 326129381F837CD3FA990C22 /* PigeonSession.swift */; };
 		07E8EB73AFDB8A2983F66DB0 /* Allo-Oblique.otf in Resources */ = {isa = PBXBuildFile; fileRef = D479625A1A650B8AB9DD4BA3 /* Allo-Oblique.otf */; };
 		0B7A9B40DAEEFCE6DB6BE7F2 /* APIContractTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = DB535BF441CDA9CDC2B1E78D /* APIContractTests.swift */; };
+		0D39A872AC26655D92CCE4AE /* XPostSource.swift in Sources */ = {isa = PBXBuildFile; fileRef = BF867C56D5D637F9FB6F8E8B /* XPostSource.swift */; };
 		0DA7E921007929B3B4218C69 /* RemoteArticleImageView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C6B307BACA7C3B968482FCA8 /* RemoteArticleImageView.swift */; };
 		0FC959C1461E6ACD31F2CFB9 /* Defuddle.js in Resources */ = {isa = PBXBuildFile; fileRef = 783AE858B23D53C9F8ED0E28 /* Defuddle.js */; };
 		1000CB2B87EF6D82E8292C2F /* ReaderAPIModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6D965837359F0C8DAD53B285 /* ReaderAPIModels.swift */; };
@@ -636,6 +637,7 @@
 		BD5D5B91D109739BFCB40CFE /* SessionStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SessionStore.swift; sourceTree = "<group>"; };
 		BD77219F695A21671D958082 /* ArticleReaderView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ArticleReaderView.swift; sourceTree = "<group>"; };
 		BE4B91D8B06BF7BE495CFEE0 /* ReaderMode.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReaderMode.swift; sourceTree = "<group>"; };
+		BF867C56D5D637F9FB6F8E8B /* XPostSource.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = XPostSource.swift; sourceTree = "<group>"; };
 		C09092CB3E7A5B6809CAA8D8 /* Bookerly-Regular.ttf */ = {isa = PBXFileReference; lastKnownFileType = file; path = "Bookerly-Regular.ttf"; sourceTree = "<group>"; };
 		C1869F43C497863C34EB8B10 /* ArticleRowViewTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ArticleRowViewTests.swift; sourceTree = "<group>"; };
 		C1A7EA6FC962EA63B4D5B91E /* RecommendationMetadata.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RecommendationMetadata.swift; sourceTree = "<group>"; };
@@ -1078,6 +1080,7 @@
 				CAE4BD9F4D47A01B69EEF997 /* SyncHealthModels.swift */,
 				916870BB43C5901D7925844A /* SyncHealthServicing.swift */,
 				0BEC8A541B3DC715350CA53E /* WidgetSnapshotBuilder.swift */,
+				BF867C56D5D637F9FB6F8E8B /* XPostSource.swift */,
 				75D6650809E8CFC2F38CC1AB /* YouTubeChannelSearch.swift */,
 				8263750DC090314FB5DF52E9 /* YouTubeTranscript.swift */,
 				02EFB3AF377A443B5BD6D5D8 /* YouTubeTranscriptFetcher.swift */,
@@ -1657,6 +1660,7 @@
 				CF1234304E911551168ED080 /* SyncHealthView.swift in Sources */,
 				75714009FE54500D741D28CB /* SyncHealthViewModel.swift in Sources */,
 				A88989D66E9B5BF3C43A0AE6 /* WidgetSnapshotBuilder.swift in Sources */,
+				0D39A872AC26655D92CCE4AE /* XPostSource.swift in Sources */,
 				791CD0C50E71CBFD6CD4A97C /* YouTubeChannelSearch.swift in Sources */,
 				1F3CE238B8615314503ADFBA /* YouTubePlayerView.swift in Sources */,
 				2331629737685B2677FE0226 /* YouTubeTranscript.swift in Sources */,
