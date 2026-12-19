@@ -32,6 +32,12 @@ export async function handleNativeApiRequest(request: Request, env: Env): Promis
 		}
 		return forwardRecommendations(request, env);
 	}
+	if (/^\/api\/v1\/items\/[^/]+\/whats-new$/.test(path)) {
+		return request.method === 'GET' ? forwardRecommendations(request, env) : methodError('GET');
+	}
+	if (path === '/api/v1/whats-new/batch') {
+		return request.method === 'POST' ? forwardRecommendations(request, env) : methodError('POST');
+	}
 	if (path === '/api/v1/image-proxy') {
 		if (request.method !== 'GET') return methodError('GET');
 		return handleImageProxy(request);

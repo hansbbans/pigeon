@@ -2,6 +2,7 @@ import { DurableObject } from 'cloudflare:workers';
 
 import { ensureDatabaseSchema } from './migrations';
 import { handleRecommendations, RecommendationSessions } from './recommendations';
+import { handleWhatsNew } from './whats-new';
 import type { Env } from './types';
 
 /**
@@ -22,11 +23,9 @@ export class RecommendationEngine extends DurableObject<Env> {
 
 	async fetch(request: Request): Promise<Response> {
 		const url = new URL(request.url);
-		if (request.method !== 'GET' || url.pathname !== '/api/v1/recommendations') {
-			return new Response('Not found', { status: 404 });
-		}
-
 		try {
+			if (url.pathname !== '/api/v1/recommendations') return await handleWhatsNew(request, this.env);
+			if (request.method !== 'GET') return new Response('Not found', { status: 404 });
 			await ensureDatabaseSchema(this.env);
 			return await handleRecommendations(request, this.env, this.recommendationSessions);
 		} catch (error) {
