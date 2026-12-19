@@ -2,7 +2,7 @@
 	"configuredBaseUrl": "https://pigeon.example",
 	"currentOrigin": "https://pigeon.example",
 	"healthUrl": "https://pigeon.example/health",
-	"schemaVersion": "19",
+	"schemaVersion": "20",
 	"feeds": {
 		"activeCount": 3,
 		"emailCount": 1,

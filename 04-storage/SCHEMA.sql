@@ -1,12 +1,12 @@
 -- Pigeon: Newsletter-to-RSS
--- D1 Schema v19
+-- D1 Schema v20
 
 -- Schema version tracking
 CREATE TABLE IF NOT EXISTS _meta (
   key TEXT PRIMARY KEY,
   value TEXT
 );
-INSERT OR IGNORE INTO _meta (key, value) VALUES ('schema_version', '19');
+INSERT OR IGNORE INTO _meta (key, value) VALUES ('schema_version', '20');
 
 -- Feeds metadata
 CREATE TABLE IF NOT EXISTS feeds (
@@ -399,6 +399,62 @@ CREATE INDEX IF NOT EXISTS idx_reading_log_item
   ON reading_log(item_id, event_type, occurred_at DESC);
 CREATE INDEX IF NOT EXISTS idx_reading_log_occurred
   ON reading_log(occurred_at DESC);
+
+-- Daily editions, outbound links and followed stories stay outside article sync.
+CREATE TABLE IF NOT EXISTS daily_editions (
+  edition_date TEXT NOT NULL,
+  budget_minutes INTEGER NOT NULL,
+  payload_json TEXT NOT NULL,
+  total_new_articles INTEGER NOT NULL DEFAULT 0,
+  total_sources INTEGER NOT NULL DEFAULT 0,
+  generated_at TEXT NOT NULL,
+  completed_at TEXT,
+  PRIMARY KEY (edition_date, budget_minutes)
+);
+CREATE INDEX IF NOT EXISTS idx_daily_editions_generated
+  ON daily_editions(generated_at DESC);
+
+CREATE TABLE IF NOT EXISTS item_links (
+  id TEXT PRIMARY KEY,
+  item_id TEXT NOT NULL,
+  feed_key TEXT NOT NULL,
+  canonical_url TEXT NOT NULL,
+  raw_url TEXT NOT NULL,
+  domain TEXT NOT NULL,
+  anchor_text TEXT,
+  context_snippet TEXT,
+  is_sponsored INTEGER NOT NULL DEFAULT 0,
+  received_at TEXT NOT NULL,
+  UNIQUE(item_id, canonical_url)
+);
+CREATE INDEX IF NOT EXISTS idx_item_links_canonical
+  ON item_links(canonical_url, received_at DESC);
+CREATE INDEX IF NOT EXISTS idx_item_links_recent
+  ON item_links(received_at DESC, is_sponsored, feed_key);
+CREATE INDEX IF NOT EXISTS idx_item_links_item
+  ON item_links(item_id);
+
+CREATE TABLE IF NOT EXISTS item_link_scans (
+  item_id TEXT PRIMARY KEY,
+  scanned_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_item_link_scans_scanned
+  ON item_link_scans(scanned_at DESC);
+
+CREATE TABLE IF NOT EXISTS followed_stories (
+  id TEXT PRIMARY KEY,
+  title TEXT NOT NULL,
+  query_terms_json TEXT NOT NULL,
+  seed_item_id TEXT,
+  cadence TEXT NOT NULL DEFAULT 'material_changes',
+  status TEXT NOT NULL DEFAULT 'active',
+  resolved_at TEXT,
+  last_viewed_at TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_followed_stories_status
+  ON followed_stories(status, updated_at DESC);
 
 -- Routing rules: override feed key based on subject/sender patterns
 CREATE TABLE IF NOT EXISTS routing_rules (

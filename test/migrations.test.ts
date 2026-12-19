@@ -531,6 +531,15 @@ class LegacySchemaDb {
 			return;
 		}
 
+		if (statements[0]?.sql.startsWith('CREATE TABLE IF NOT EXISTS daily_editions')) {
+			const update = statements.at(-1)?.snapshot();
+			if (update?.values[0] === '20' && this.state.schemaVersion === update.values[1]) {
+				this.state.schemaVersion = '20';
+				this.state.operations.push('set-schema-version:20');
+			}
+			return;
+		}
+
 		if (statements[0]?.sql.startsWith('CREATE INDEX IF NOT EXISTS idx_items_paywall_pending')) {
 			for (const statement of statements) {
 				const snapshot = statement.snapshot();
@@ -705,7 +714,7 @@ test('fetch upgrades a legacy schema before reading feed rows that require site_
 	);
 
 	assert.equal(response.status, 200);
-	assert.equal(db.state.schemaVersion, '19');
+	assert.equal(db.state.schemaVersion, '20');
 	assert.equal(db.state.hasEngagementEventsTable, true);
 	assert.equal(db.state.hasFeedTagsTable, true);
 	assert.equal(db.state.hasFeedUrlAliasesTable, true);
@@ -741,7 +750,7 @@ test('email upgrades a legacy schema before inserting feed and item rows with si
 		{} as ExecutionContext,
 	);
 
-	assert.equal(db.state.schemaVersion, '19');
+	assert.equal(db.state.schemaVersion, '20');
 	assert.equal(db.state.hasEngagementEventsTable, true);
 	assert.equal(db.state.hasFeedUrlAliasesTable, true);
 	assert.equal(db.state.hasRefreshActivityTable, true);
@@ -773,7 +782,7 @@ test('scheduled upgrades a legacy schema before RSS refresh writes site_url and 
 
 	await app.scheduled({} as ScheduledController, createEnv(db) as never);
 
-	assert.equal(db.state.schemaVersion, '19');
+	assert.equal(db.state.schemaVersion, '20');
 	assert.equal(db.state.hasEngagementEventsTable, true);
 	assert.equal(db.state.hasFeedUrlAliasesTable, true);
 	assert.equal(db.state.hasRefreshActivityTable, true);
@@ -800,7 +809,7 @@ test('a fresh DB wrapper skips completed migrations using the persisted schema v
 	);
 
 	assert.equal(firstResponse.status, 200);
-	assert.equal(persistedState.schemaVersion, '19');
+	assert.equal(persistedState.schemaVersion, '20');
 	assert.equal(persistedState.operations.filter((operation) => operation === 'seed-sync_changes').length, 3);
 
 	persistedState.operations.length = 0;
@@ -911,7 +920,7 @@ test('SQLite v11 migration claims every source backfill once across independent 
 	assert.deepEqual(loser.legacyBackfillMetrics.inserted, { itemStatus: 0, feedTag: 0 });
 	assert.deepEqual(loser.legacyBackfillMetrics.sourceRowsRead, { itemStatus: 0, feedTag: 0 });
 
-	assert.equal(winner.batches.length, 8);
+	assert.equal(winner.batches.length, 9);
 	const migrationBatch = winner.batches[0];
 	assert.equal(migrationBatch[0]?.sql, 'CREATE INDEX IF NOT EXISTS idx_sync_changes_entity ON sync_changes(entity_type, entity_id)');
 	const entityIndexPosition = migrationBatch.findIndex((statement) => statement.sql.startsWith('CREATE INDEX IF NOT EXISTS idx_sync_changes_entity'));
@@ -949,7 +958,7 @@ test('SQLite v11 migration claims every source backfill once across independent 
 	const schemaVersion = database.prepare(
 		"SELECT value FROM _meta WHERE key = 'schema_version'",
 	).get() as { value: string };
-	assert.equal(schemaVersion.value, '19');
+	assert.equal(schemaVersion.value, '20');
 
 	const indexMigrationBatch = winner.batches[1];
 	assert.equal(
@@ -1102,7 +1111,7 @@ test('SQLite v12 migration creates only v13 indexes without legacy source scans'
 
 	assert.equal(
 		(database.prepare("SELECT value FROM _meta WHERE key = 'schema_version'").get() as { value: string }).value,
-		'19',
+		'20',
 	);
 	assert.deepEqual(db.metrics.sourceRowsRead, { feed: 0, article: 0, status: 0 });
 	assert.deepEqual(db.legacyBackfillMetrics.sourceRowsRead, { itemStatus: 0, feedTag: 0 });
@@ -1112,7 +1121,7 @@ test('SQLite v12 migration creates only v13 indexes without legacy source scans'
 		),
 		false,
 	);
-	assert.equal(db.batches.length, 7);
+	assert.equal(db.batches.length, 8);
 	assert.equal(
 		db.batches[0][0]?.sql,
 		'CREATE INDEX IF NOT EXISTS idx_sync_changes_entity ON sync_changes(entity_type, entity_id)',
@@ -1245,7 +1254,7 @@ test('SQLite v12 migration serializes two cold wrappers without legacy scans', a
 	]);
 
 	for (const wrapper of [firstDb, secondDb]) {
-		assert.equal(wrapper.batches.length, 7);
+		assert.equal(wrapper.batches.length, 8);
 		assert.deepEqual(wrapper.metrics.sourceRowsRead, { feed: 0, article: 0, status: 0 });
 		assert.deepEqual(wrapper.legacyBackfillMetrics.sourceRowsRead, { itemStatus: 0, feedTag: 0 });
 		assert.equal(
@@ -1257,7 +1266,7 @@ test('SQLite v12 migration serializes two cold wrappers without legacy scans', a
 	}
 	assert.equal(
 		(database.prepare("SELECT value FROM _meta WHERE key = 'schema_version'").get() as { value: string }).value,
-		'19',
+		'20',
 	);
 	assert.equal(
 		database.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'maintenance_state'").get() !== undefined,
@@ -1322,7 +1331,7 @@ test('SQLite v13 migration recreates the status trigger so plain writes clear mu
 
 	assert.equal(
 		(database.prepare("SELECT value FROM _meta WHERE key = 'schema_version'").get() as { value: string }).value,
-		'19',
+		'20',
 	);
 	database.exec("UPDATE items SET is_read = 1 WHERE id = 'article-a'");
 	assert.deepEqual(
@@ -1368,9 +1377,9 @@ test('SQLite v14 migration adds content_version and a covering unread feed index
 
 	assert.equal(
 		(database.prepare("SELECT value FROM _meta WHERE key = 'schema_version'").get() as { value: string }).value,
-		'19',
+		'20',
 	);
-	assert.equal(db.batches.length, 7);
+	assert.equal(db.batches.length, 8);
 	assert.deepEqual(db.batches[2].at(-1)?.values, ['15', '14']);
 	assert.deepEqual(db.batches[3].at(-1)?.values, ['16', '15']);
 	assert.deepEqual(db.batches[4].at(-1)?.values, ['17', '16']);
@@ -1437,12 +1446,12 @@ test('SQLite v15 migration adds reading-length metadata, transcripts, and backfi
 
 	assert.equal(
 		(database.prepare("SELECT value FROM _meta WHERE key = 'schema_version'").get() as { value: string }).value,
-		'19',
+		'20',
 	);
-	assert.deepEqual(db.batches.at(-4)?.at(-1)?.values, ['16', '15']);
-	assert.deepEqual(db.batches.at(-3)?.at(-1)?.values, ['17', '16']);
-	assert.deepEqual(db.batches.at(-2)?.at(-1)?.values, ['18', '17']);
-	assert.deepEqual(db.batches.at(-1)?.at(-1)?.values, ['19', '18']);
+	assert.deepEqual(db.batches[3]?.at(-1)?.values, ['16', '15']);
+	assert.deepEqual(db.batches[4]?.at(-1)?.values, ['17', '16']);
+	assert.deepEqual(db.batches[5]?.at(-1)?.values, ['18', '17']);
+	assert.deepEqual(db.batches[6]?.at(-1)?.values, ['19', '18']);
 	const row = database.prepare(`SELECT ${V16_ITEM_COLUMNS.join(', ')} FROM items WHERE id = 'article-a'`).get() as Record<string, unknown>;
 	for (const column of V16_ITEM_COLUMNS) assert.equal(row[column], null, column);
 	const tables = (database.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all() as Array<{ name: string }>).map(({ name }) => name);
@@ -1526,7 +1535,7 @@ test('a fresh SCHEMA.sql database is already at the required version and runs no
 	]);
 	assert.equal(
 		(database.prepare("SELECT value FROM _meta WHERE key = 'schema_version'").get() as { value: string }).value,
-		'19',
+		'20',
 	);
 	database.close();
 });
@@ -1550,9 +1559,9 @@ test('v16 databases gain the reading_log table and its indexes at v17', async ()
 
 	assert.equal(
 		(database.prepare("SELECT value FROM _meta WHERE key = 'schema_version'").get() as { value: string }).value,
-		'19',
+		'20',
 	);
-	assert.deepEqual(db.batches.at(-3)?.at(-1)?.values, ['17', '16']);
+	assert.deepEqual(db.batches[4]?.at(-1)?.values, ['17', '16']);
 	const columns = (database.prepare('PRAGMA table_info(reading_log)').all() as Array<{ name: string }>).map(({ name }) => name);
 	assert.deepEqual(columns, [
 		'id', 'event_key', 'event_type', 'item_id', 'feed_key', 'client_family', 'view', 'position',
@@ -1623,14 +1632,14 @@ test('v17 databases swap the unread date index for the covering unread stream in
 
 	assert.equal(
 		(database.prepare("SELECT value FROM _meta WHERE key = 'schema_version'").get() as { value: string }).value,
-		'19',
+		'20',
 	);
-	assert.deepEqual(db.batches.at(-2)?.map((statement) => statement.sql), [
+	assert.deepEqual(db.batches[5]?.map((statement) => statement.sql), [
 		'DROP INDEX IF EXISTS idx_items_unread_date',
 		UNREAD_STREAM_INDEX_SQL,
 		"UPDATE _meta SET value = ? WHERE key = 'schema_version' AND value = ?",
 	]);
-	assert.deepEqual(db.batches.at(-2)?.at(-1)?.values, ['18', '17']);
+	assert.deepEqual(db.batches[5]?.at(-1)?.values, ['18', '17']);
 	const indexes = (database.prepare("PRAGMA index_list('items')").all() as Array<{ name: string }>).map(({ name }) => name);
 	assert.equal(indexes.includes('idx_items_unread_date'), false);
 	assert.equal(indexes.includes('idx_items_unread_stream'), true);
@@ -1649,7 +1658,7 @@ test('v17 databases swap the unread date index for the covering unread stream in
 	assert.equal(later.batches.length, 0);
 	assert.equal(
 		(database.prepare("SELECT value FROM _meta WHERE key = 'schema_version'").get() as { value: string }).value,
-		'19',
+		'20',
 	);
 	database.close();
 });
@@ -1700,14 +1709,13 @@ test('v18 databases gain the paywall flag column and its backfill index at v19 w
 
 	assert.equal(
 		(database.prepare("SELECT value FROM _meta WHERE key = 'schema_version'").get() as { value: string }).value,
-		'19',
+		'20',
 	);
-	// Earlier steps rerun as guarded no-ops; the v19 step is the last batch.
-	assert.deepEqual(db.batches.at(-1)?.map((statement) => statement.sql), [
+	assert.deepEqual(db.batches[6]?.map((statement) => statement.sql), [
 		PAYWALL_PENDING_INDEX_SQL,
 		"UPDATE _meta SET value = ? WHERE key = 'schema_version' AND value = ?",
 	]);
-	assert.deepEqual(db.batches.at(-1)?.at(-1)?.values, ['19', '18']);
+	assert.deepEqual(db.batches[6]?.at(-1)?.values, ['19', '18']);
 	// Every existing row starts as "not computed"; the cron backfill fills the rest in later.
 	assert.deepEqual(
 		(database.prepare('SELECT id, is_paywalled, content_version FROM items ORDER BY id').all() as Array<Record<string, unknown>>).map((row) => ({ ...row })),
@@ -1757,4 +1765,101 @@ test('the fresh SCHEMA.sql items table and paywall index match a database migrat
 	assert.equal(index(migrated), index(fresh));
 	fresh.close();
 	migrated.close();
+});
+
+const V20_TABLES = ['daily_editions', 'followed_stories', 'item_link_scans', 'item_links'];
+const V20_INDEXES = [
+	'idx_daily_editions_generated',
+	'idx_followed_stories_status',
+	'idx_item_link_scans_scanned',
+	'idx_item_links_canonical',
+	'idx_item_links_item',
+	'idx_item_links_recent',
+];
+
+function assertV20Schema(database: DatabaseSync) {
+	const objects = database.prepare(`
+		SELECT type, name, sql FROM sqlite_master
+		WHERE tbl_name IN (?, ?, ?, ?) AND sql IS NOT NULL ORDER BY name
+	`).all(...V20_TABLES) as Array<{ type: string; name: string; sql: string }>;
+	assert.deepEqual(objects.filter((row) => row.type === 'table').map((row) => row.name), V20_TABLES);
+	assert.deepEqual(objects.filter((row) => row.type === 'index').map((row) => row.name), V20_INDEXES);
+	assert.equal(database.prepare("SELECT value FROM _meta WHERE key = 'schema_version'").get()?.value, '20');
+	return objects.map((row) => row.sql.replace(/\s+/g, ' '));
+}
+
+function createSqliteV19Fixture(): DatabaseSync {
+	const database = new DatabaseSync(':memory:');
+	database.exec(readFileSync(new URL('../04-storage/SCHEMA.sql', import.meta.url), 'utf8'));
+	for (const table of V20_TABLES) database.exec(`DROP TABLE IF EXISTS ${table}`);
+	database.exec(`
+		UPDATE _meta SET value = '19' WHERE key = 'schema_version';
+		INSERT INTO feeds (feed_key, display_name) VALUES ('feed-a', 'Feed A');
+		INSERT INTO items (id, feed_key, subject, html_content, message_id, received_at)
+		VALUES ('article-a', 'feed-a', 'A', '<p>A</p>', 'message-a', '2026-08-01T00:00:00.000Z');
+	`);
+	return database;
+}
+
+test('v19 upgrades to the fresh v20 schema in one batch without changing sync triggers or events', async () => {
+	const database = createSqliteV19Fixture();
+	const fresh = new DatabaseSync(':memory:');
+	fresh.exec(readFileSync(new URL('../04-storage/SCHEMA.sql', import.meta.url), 'utf8'));
+	const triggers = database.prepare("SELECT name, sql FROM sqlite_master WHERE type = 'trigger' ORDER BY name");
+	const events = database.prepare('SELECT * FROM sync_changes ORDER BY sequence');
+	const beforeTriggers = triggers.all();
+	const beforeEvents = events.all();
+	assert.ok(beforeTriggers.some((row) => row.name === 'trg_sync_article_update'));
+	assert.ok(beforeEvents.length > 0);
+	const db = new SqliteMigrationDatabase(database, {
+		batchTail: Promise.resolve(),
+		versionReadBarrier: createVersionReadBarrier(1),
+	});
+
+	await ensureDatabaseSchema({ DB: db } as never);
+
+	assert.equal(db.batches.length, 1);
+	assert.deepEqual(db.batches[0].at(-1)?.values, ['20', '19']);
+	assert.deepEqual(assertV20Schema(database), assertV20Schema(fresh));
+	assert.deepEqual(triggers.all(), beforeTriggers);
+	assert.deepEqual(events.all(), beforeEvents);
+	fresh.close();
+	database.close();
+});
+
+test('concurrent v19 upgrades and a later v20 startup preserve stored editions', async () => {
+	const database = createSqliteV19Fixture();
+	const shared = { batchTail: Promise.resolve(), versionReadBarrier: createVersionReadBarrier(2) };
+	const wrappers = [new SqliteMigrationDatabase(database, shared), new SqliteMigrationDatabase(database, shared)];
+	await Promise.all(wrappers.map((DB) => ensureDatabaseSchema({ DB } as never)));
+	const schema = assertV20Schema(database);
+	database.exec(`INSERT INTO daily_editions (edition_date, budget_minutes, payload_json, generated_at)
+		VALUES ('2026-12-19', 10, '{}', '2026-12-19T10:00:00.000Z')`);
+
+	const later = new SqliteMigrationDatabase(database, shared);
+	await ensureDatabaseSchema({ DB: later } as never);
+	await ensureDatabaseSchema({ DB: later } as never);
+
+	assert.equal(later.batches.length, 0);
+	assert.deepEqual(assertV20Schema(database), schema);
+	assert.equal(database.prepare('SELECT payload_json FROM daily_editions').get()?.payload_json, '{}');
+	database.close();
+});
+
+test('a failed v20 index rolls back the entire batch and allows retry', async () => {
+	const database = createSqliteV19Fixture();
+	// Force the final index to fail after the other tables have been created.
+	database.exec('CREATE TABLE followed_stories (id TEXT PRIMARY KEY)');
+	const db = new SqliteMigrationDatabase(database, {
+		batchTail: Promise.resolve(),
+		versionReadBarrier: createVersionReadBarrier(1),
+	});
+	await assert.rejects(ensureDatabaseSchema({ DB: db } as never), /no such column: status/);
+	assert.equal(database.prepare("SELECT value FROM _meta WHERE key = 'schema_version'").get()?.value, '19');
+	assert.equal(database.prepare("SELECT name FROM sqlite_master WHERE name = 'daily_editions'").get(), undefined);
+
+	database.exec('DROP TABLE followed_stories');
+	await ensureDatabaseSchema({ DB: db } as never);
+	assertV20Schema(database);
+	database.close();
 });
