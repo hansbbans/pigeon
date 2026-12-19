@@ -1,4 +1,5 @@
 import Foundation
+import SwiftUI
 import Testing
 @testable import PigeonReader
 
@@ -99,6 +100,146 @@ struct EditorialFeaturesTests {
 		let request = try #require(await http.lastRequest())
 		#expect(request.url.path == "/base/api/v1/best-links")
 		#expect(request.url.query == "days=30&limit=8&minSources=3")
+	}
+
+	@Test func futureStoryStatusKeepsTheWholeListReadable() throws {
+		let json = """
+		{"generatedAt":"today","stories":[
+		 {"id":"1","title":"One","keywords":[],"status":"active","cadence":"weekly_edition","createdAt":"a","updatedAt":"b"},
+		 {"id":"2","title":"Two","keywords":[],"status":"archived","cadence":"future","createdAt":"a","updatedAt":"b"}]}
+		"""
+		let page = try JSONDecoder().decode(FollowedStoriesResponse.self, from: Data(json.utf8))
+		#expect(page.stories.count == 2)
+		#expect(page.stories.first?.status == .active)
+		#expect(page.stories.last?.status == .unknown("archived"))
+		#expect(page.stories.last?.status.group.rawValue == "Other")
+		#expect(page.stories.last?.cadence == .materialChanges)
+		try roundTrip(page)
+		let development = """
+		{"itemId":"1","title":"News","source":"Source","publishedAt":"today","text":"New","kind":"future"}
+		"""
+		let change = try JSONDecoder().decode(WhatsNewDevelopment.self, from: Data(development.utf8))
+		#expect(change.kind == "future")
+	}
+
+	@Test(arguments: [false, true], [false, true])
+	func editorialBodyPreservesLocalFlagsAndReplaysOutbox(queued: Bool, fetchBody: Bool) async throws {
+		let url = try #require(URL(string: "https://pigeon.test"))
+		let session = PigeonSession(baseURL: url, token: "editorial")
+		let store = OfflineLibraryStore.inMemory()
+		let response = #"{"articles":[{"id":"preview-1","html":"<p>Body</p>"}],"missing":[]}"#
+		let http = MockHTTPClient(responseData: Data(response.utf8))
+		let model = ReaderAppModel(sessionStore: TestSessionStore(session: session),
+			httpClient: http, offlineStore: store, offlineSynchronizationEnabled: false)
+		var cached = PreviewData.articles[0].replacingHTML(fetchBody ? "" : "<p>Body</p>")
+		cached.isRead = false
+		cached.isStarred = true
+		try await store.saveArticles([cached], collectionID: "library", accountID: session.storageIdentity)
+		var local = cached.replacingBody(html: "", text: nil, isBodyPruned: true, isPaywalled: nil)
+		local.isRead = true
+		local.isStarred = false
+		model.articles = [local]
+		if queued {
+			try await store.enqueue(OfflineMutation(id: "star", kind: .setStarred, itemIds: [cached.readerId],
+				value: true, scope: .single), accountID: session.storageIdentity)
+		}
+		let opened = try await model.openEditorialArticle(id: cached.id)
+		#expect(opened.html == "<p>Body</p>")
+		#expect(await http.requests().count == (fetchBody ? 1 : 0))
+		#expect(opened.isRead)
+		#expect(opened.isStarred == queued)
+		#expect(model.article(withId: cached.id) == opened)
+	}
+
+	@Test func storyWritesDrainInOrderAndKeepEveryErrorAcrossRefreshes() async throws {
+		let api = try preview()
+		let load = EditorialLoad<FollowedStoriesResponse>()
+		let queue = StoryMutationQueue()
+		for cycle in 1...5 {
+			var order: [String] = []
+			queue.enqueue("Pause") {
+				order.append("start")
+				await load.run(api) { try await $0.fetchFollowedStories() }
+				order.append("pause")
+				throw URLError(.notConnectedToInternet)
+			}
+			queue.enqueue("Mark Caught Up") {
+				order.append("viewed")
+				_ = try await api.updateFollowedStory(id: "story-1", markViewed: true)
+			}
+			queue.enqueue("Delete") {
+				order.append("delete")
+				throw PigeonError.invalidResponse
+			}
+			let last = queue.enqueue("Resume") {
+				order.append("resume")
+				#expect(queue.revision == cycle - 1)
+			}
+			#expect(queue.busy)
+			await last.value
+			#expect(!queue.busy && queue.revision == cycle)
+			#expect(order == ["start", "pause", "viewed", "delete", "resume"])
+			await load.run(api) { try await $0.fetchFollowedStories() }
+			#expect(load.failure == nil && load.value != nil)
+			#expect(queue.failures.count == 2)
+			let first = try #require(queue.failures.first)
+			#expect(first.message.hasPrefix("Pause"))
+			queue.dismiss(first)
+			let second = try #require(queue.failures.first)
+			#expect(second.message.hasPrefix("Delete"))
+			queue.dismiss(second)
+		}
+	}
+
+	@Test func citationHidesOnlyThePresentingReaderAndExcludesCoveredTime() async throws {
+		let citation = EditorialArticle(id: "source")
+		for editorial in [false, true] {
+			#expect(!ReadingMonitorID.isVisible(scenePhase: .active, isEditorial: editorial,
+				column: .detail, citation: citation))
+			#expect(ReadingMonitorID.isVisible(scenePhase: .active, isEditorial: editorial,
+				column: .detail, citation: nil))
+			#expect(!ReadingMonitorID.isVisible(scenePhase: .background, isEditorial: editorial,
+				column: .detail, citation: nil))
+		}
+		#expect(!ReadingMonitorID.isVisible(scenePhase: .active, isEditorial: false, column: .sidebar, citation: nil))
+		#expect(ReadingMonitorID.isVisible(scenePhase: .active, isEditorial: true, column: .sidebar, citation: nil))
+
+		let url = try #require(URL(string: "https://pigeon.test"))
+		let session = PigeonSession(baseURL: url, token: "editorial")
+		let http = MockHTTPClient()
+		let model = ReaderAppModel(sessionStore: TestSessionStore(session: session), httpClient: http,
+			offlineStore: OfflineLibraryStore.inMemory(), offlineSynchronizationEnabled: false)
+		let start = Date.now
+		let (started, signal) = AsyncStream<Void>.makeStream()
+		let first = Task {
+			await model.monitorActiveReading(for: "article") {
+				signal.finish()
+				return start
+			}
+		}
+		for await _ in started {}
+		model.pauseActiveReading(for: "article", at: start.addingTimeInterval(4))
+		first.cancel()
+		await first.value
+		await model.waitForReadingAnalytics()
+
+		var times = [start.addingTimeInterval(64), start.addingTimeInterval(69)].makeIterator()
+		await model.monitorActiveReading(for: "article", maximumIntervals: 0) { times.next() ?? start }
+		await model.waitForReadingAnalytics()
+		let requests = await http.requests().filter { $0.url.path == "/api/v1/engagement" }
+		let durations = try requests.compactMap { request -> Double? in
+			let events = try body(request)["events"] as? [[String: Any]]
+			return events?.first?["durationSeconds"] as? Double
+		}
+		#expect(durations == [4, 5])
+	}
+
+	@Test func editorialActionsHaveFullSizeLabels() {
+		for label in [EditorialActionLabel.finishEdition, .caughtUp] {
+			let host = UIHostingController(rootView: label.labelStyle(.iconOnly).dynamicTypeSize(.xSmall))
+			let size = host.sizeThatFits(in: CGSize(width: 320, height: 100))
+			#expect(size.width >= 44 && size.height >= 44)
+		}
 	}
 
 	@Test func storyMutationBodiesAreSparse() async throws {

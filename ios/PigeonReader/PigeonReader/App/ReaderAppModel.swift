@@ -1737,6 +1737,7 @@ final class ReaderAppModel {
 
 	func openEditorialArticle(id: String) async throws -> Recommendation {
 		guard let apiClient, let context = accountContext(for: apiClient) else { throw PigeonError.authenticationFailed }
+		let revisions = localArticleStateRevisions
 		var article = article(withId: id)
 		if article?.hasReadableHTML != true,
 			let cached = try? await offlineStore.cachedArticle(identifier: id, accountID: context.accountID) {
@@ -1747,10 +1748,21 @@ final class ReaderAppModel {
 			let stored = try await storeArticleBodies(response, context: context)
 			article = stored.first { $0.id == id } ?? article
 		}
+		// A body lookup can outlive a tap or its acknowledgement. Read the
+		// latest flags after suspension, then overlay pending and in-flight edits.
+		await refreshPendingArticleStates(accountID: context.accountID)
 		try Task.checkCancellation()
-		guard isCurrentAccountOperation(context), let article else { throw PigeonError.invalidResponse }
-		editorialArticles[id] = article
-		return article
+		guard isCurrentAccountOperation(context), var article else { throw PigeonError.invalidResponse }
+		if let current = self.article(withId: id) ?? knownInMemoryArticle(matching: article)
+			?? self.article(withId: article.readerId) {
+			article.isRead = current.isRead
+			article.isStarred = current.isStarred
+		}
+		guard let reconciled = preserveArticleStatesChangedSince(
+			applyPendingArticleStates([article]), since: revisions
+		).first else { throw PigeonError.invalidResponse }
+		editorialArticles[id] = reconciled
+		return reconciled
 	}
 
 	func closeEditorialArticle(id: String) {
@@ -5497,6 +5509,13 @@ final class ReaderAppModel {
 		if readerTypography.markReadBehavior == .onOpen, !article.isRead, article.isSaved == false {
 			await setRead(article, read: true)
 		}
+	}
+
+	// A monitor may still be awaiting its analytics request when a citation
+	// covers the reader. Stop now and prevent its defer from stopping a new session.
+	func pauseActiveReading(for articleID: String, at date: Date = .now) {
+		readingMonitorIDs[articleID] = nil
+		reportRemainingReading(itemId: articleID, at: date)
 	}
 
 	func monitorActiveReading(

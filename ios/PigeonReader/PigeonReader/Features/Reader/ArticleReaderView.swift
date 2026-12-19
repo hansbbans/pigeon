@@ -5,6 +5,7 @@ import UIKit
 struct ArticleReaderView: View {
 	let article: Recommendation
 	var isEditorial = false
+	@State private var citation: EditorialArticle?
 	@State private var followSeed: Recommendation?
 	@Environment(ReaderAppModel.self) private var model
 	@Environment(\.horizontalSizeClass) private var horizontalSizeClass
@@ -263,6 +264,16 @@ struct ArticleReaderView: View {
 				.accessibilityIdentifier("article-reader-more")
 			}
 		}
+		.sheet(item: $citation) { route in
+			NavigationStack {
+				EditorialReader(id: route.id)
+					.toolbar {
+						ToolbarItem(placement: .cancellationAction) {
+							Button("Close", systemImage: "xmark") { citation = nil }
+						}
+					}
+			}
+		}
 		.sheet(item: $followSeed) { seed in
 			FollowStorySheet(article: seed)
 		}
@@ -377,7 +388,10 @@ struct ArticleReaderView: View {
 				onSelectMode: selectMode,
 				onOpenOriginal: openOriginal,
 			)
-			WhatsNewCardView(article: article)
+			WhatsNewCardView(article: article) { source in
+				model.pauseActiveReading(for: article.id)
+				citation = source
+			}
 		}
 	}
 
@@ -938,10 +952,9 @@ struct ArticleReaderView: View {
 		horizontalSizeClass != .regular
 	}
 
-	/// Reading time accrues only while the article can be seen: the scene is
-	/// active and Home is not covering a regular-width split view.
 	private var isReadingVisible: Bool {
-		scenePhase == .active && (isEditorial || model.preferredCompactColumn != .sidebar)
+		ReadingMonitorID.isVisible(scenePhase: scenePhase, isEditorial: isEditorial,
+			column: model.preferredCompactColumn, citation: citation)
 	}
 
 	@ViewBuilder

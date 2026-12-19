@@ -146,6 +146,16 @@ struct EditorialHeadline: View {
 	}
 }
 
+enum EditorialActionLabel: View {
+	case finishEdition, caughtUp
+
+	var body: some View {
+		Label(self == .finishEdition ? "Finish Edition" : "Mark Caught Up", systemImage: "checkmark.circle")
+			.frame(minWidth: 44, maxWidth: self == .finishEdition ? .infinity : nil, minHeight: 44)
+			.contentShape(Rectangle())
+	}
+}
+
 struct EditorialSaveButton: View {
 	@Environment(ReaderAppModel.self) private var model
 	let url: URL

@@ -172,8 +172,41 @@ nonisolated enum StoryCadence: String, Codable, Sendable, CaseIterable {
 	}
 }
 
-nonisolated enum StoryStatus: String, Codable, Sendable, CaseIterable {
-	case active, paused, resolved
+nonisolated enum StoryStatus: Codable, Hashable, Sendable {
+	case active, paused, resolved, unknown(String)
+
+	enum Group: String, CaseIterable {
+		case active = "Active", paused = "Paused", resolved = "Resolved", other = "Other"
+	}
+
+	var group: Group {
+		switch self {
+		case .active: .active
+		case .paused: .paused
+		case .resolved: .resolved
+		case .unknown: .other
+		}
+	}
+
+	init(from decoder: Decoder) throws {
+		let value = try decoder.singleValueContainer().decode(String.self)
+		switch value {
+		case "active": self = .active
+		case "paused": self = .paused
+		case "resolved": self = .resolved
+		default: self = .unknown(value)
+		}
+	}
+
+	func encode(to encoder: Encoder) throws {
+		var container = encoder.singleValueContainer()
+		switch self {
+		case .active: try container.encode("active")
+		case .paused: try container.encode("paused")
+		case .resolved: try container.encode("resolved")
+		case .unknown(let value): try container.encode(value)
+		}
+	}
 }
 
 nonisolated struct FollowedStoriesResponse: Codable, Hashable, Sendable {

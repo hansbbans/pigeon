@@ -6,10 +6,12 @@ struct StoryTimelineView: View {
 	@State private var load = EditorialLoad<StoryTimelineResponse>()
 	@State private var showRecaps = false
 	let id: String
+	let mutations: StoryMutationQueue
 
 	var body: some View {
 		ScrollView {
 			LazyVStack(alignment: .leading, spacing: 16) {
+				StoryMutationFailures(mutations: mutations)
 				if let failure = load.failure {
 					EditorialFailure(message: failure, retry: fetch)
 				}
@@ -39,7 +41,7 @@ struct StoryTimelineView: View {
 		}
 		.navigationTitle("Timeline")
 		.navigationBarTitleDisplayMode(.inline)
-		.task(id: id) { await fetch() }
+		.task(id: "\(id)-\(mutations.revision)") { await fetch() }
 	}
 
 	private func controls(_ timeline: StoryTimelineResponse) -> some View {
@@ -49,9 +51,10 @@ struct StoryTimelineView: View {
 			Text(story.keywords.joined(separator: " · ")).font(.subheadline).foregroundStyle(.pigeonSecondary)
 			StoryCadencePicker(cadence: Binding(get: { story.cadence }, set: { update(cadence: $0) }))
 				.pickerStyle(.menu)
-			Button("Mark Caught Up", systemImage: "checkmark.circle") { update(markViewed: true) }
-				.frame(minHeight: 44)
-				.disabled(!timeline.events.contains(where: \.isNew))
+			Button { update(markViewed: true) } label: {
+				EditorialActionLabel.caughtUp
+			}
+			.disabled(!timeline.events.contains(where: \.isNew))
 		}
 		.disabled(load.busy)
 	}
@@ -92,15 +95,15 @@ struct StoryTimelineView: View {
 	}
 
 	private func fetch() async {
+		guard !mutations.busy else { return }
 		await load.run(model.apiClient) { try await $0.fetchStoryTimeline(id: id) }
 	}
 
 	private func update(cadence: StoryCadence? = nil, markViewed: Bool? = nil) {
-		Task {
-			await load.run(model.apiClient) { client in
-				_ = try await client.updateFollowedStory(id: id, cadence: cadence, markViewed: markViewed)
-				return try await client.fetchStoryTimeline(id: id)
-			}
+		let client = model.apiClient
+		mutations.enqueue(markViewed == true ? "Mark Caught Up" : "Change Cadence") { [id] in
+			guard let client else { throw PigeonError.authenticationFailed }
+			_ = try await client.updateFollowedStory(id: id, cadence: cadence, markViewed: markViewed)
 		}
 	}
 }

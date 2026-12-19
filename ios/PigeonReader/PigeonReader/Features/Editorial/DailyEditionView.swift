@@ -33,14 +33,15 @@ struct DailyEditionView: View {
 					section("Worth Knowing", sections.worthKnowing)
 					if let unexpected = sections.unexpected { section("Something Unexpected", [unexpected]) }
 					if !edition.isCaughtUp {
-						Button("Finish Edition", systemImage: "checkmark.circle") {
+						Button {
 							Task {
 								await load.run(model.apiClient) {
 									try await $0.completeDailyEdition(date: edition.date, budget: edition.budgetMinutes)
 								}
 							}
+						} label: {
+							EditorialActionLabel.finishEdition
 						}
-						.frame(maxWidth: .infinity, minHeight: 44)
 						.disabled(load.busy)
 					}
 					section("For Later", sections.forLater, save: true)

@@ -6,8 +6,8 @@ struct WhatsNewCardView: View {
 	@State private var visibleID: String?
 	@State private var response: WhatsNewResponse?
 	@State private var expanded = false
-	@State private var sourceArticle: EditorialArticle?
 	let article: Recommendation
+	let openCitation: (EditorialArticle) -> Void
 
 	private var caption: Color {
 		model.readerTypography.theme == .sepia ? PigeonPalette.sepiaCaption : .pigeonSecondary
@@ -53,16 +53,6 @@ struct WhatsNewCardView: View {
 				.padding(.vertical, 4)
 				.overlay { RoundedRectangle(cornerRadius: 12).stroke(caption.opacity(0.4)).allowsHitTesting(false) }
 				.tint(model.readerTypography.theme == .sepia ? PigeonPalette.sepiaLink : Color.accentColor)
-				.sheet(item: $sourceArticle) { route in
-					NavigationStack {
-						EditorialReader(id: route.id)
-							.toolbar {
-								ToolbarItem(placement: .cancellationAction) {
-									Button("Close", systemImage: "xmark") { sourceArticle = nil }
-								}
-							}
-					}
-				}
 			}
 		}
 		.task(id: article.id) {
@@ -84,7 +74,7 @@ struct WhatsNewCardView: View {
 				Label(name, systemImage: "arrow.up.right").frame(minHeight: 44)
 			}
 		} else if id != response?.itemId {
-			Button { sourceArticle = EditorialArticle(id: id) } label: {
+			Button { openCitation(EditorialArticle(id: id)) } label: {
 				Label(name, systemImage: "newspaper").frame(minHeight: 44)
 			}
 		} else {
