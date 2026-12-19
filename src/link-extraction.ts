@@ -48,12 +48,18 @@ export function canonicalizeOutboundUrl(rawUrl: string): OutboundUrl | null {
 const navigation = /\b(?:view (?:this (?:email|post) )?in (?:your )?browser|unsubscribe|manage (?:your )?(?:preferences|subscription)|read (?:this )?online|share this (?:post|article|email)|subscribe|forward to a friend|advertise with us|leave a comment|reply)\b/i;
 const promotion = /\b(?:sponsored|brought to you by|in partnership with|paid partner(?:ship)?|our sponsor|(?:promo|discount|use) code|advertisement|presented by|together with|affiliate)\b|\bad:/i;
 
+function isSponsorLabel(text: string): boolean {
+	if (text.length > 80 || /[.!?]$/.test(text)) return false;
+	return /^(?:sponsored|advertisement|ad|our sponsor|paid partner(?:ship)?)(?: *:.*)?$/i.test(text)
+		|| /^(?:sponsored by|brought to you by|together with|in partnership with|presented by|paid partnership with)(?:[ :].*)?$/i.test(text);
+}
+
 function hasSponsorAttribute(attributes: string): boolean {
-	for (const match of attributes.matchAll(/(?:^|\s)([^\s=]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/g)) {
+	for (const match of attributes.matchAll(/(?:^|\s)([^\s=]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+)))?/g)) {
 		const name = match[1].toLowerCase();
-		const value = (match[2] ?? match[3] ?? match[4]).toLowerCase();
+		const value = (match[2] ?? match[3] ?? match[4] ?? '').trim().toLowerCase();
 		if (name === 'rel' && value.split(/\s+/).includes('sponsored')) return true;
-		if (name === 'data-sponsored' && value === 'true') return true;
+		if (name === 'data-sponsored' && value !== 'false' && value !== '0') return true;
 	}
 	return false;
 }
@@ -83,9 +89,8 @@ export function extractArticleLinks(input: {
 		const text = clean(block.replace(/<br\b[^<>]*>/gi, ' ').replace(/<[^<>]*>/g, ''));
 		if (!text && !/<a\s/i.test(block)) continue;
 		const heading = /^<h[1-6]\b/i.test(block) || /^\s*<(?:b|strong)\b[^<>]*>[^<>]*<\/(?:b|strong)>\s*$/i.test(block);
-		const cue = text.search(promotion);
-		const sponsored = (!heading && sponsorLabel) || cue >= 0;
-		sponsorLabel = (cue === 0 || (heading && cue > 0)) && !/<a\s/i.test(block);
+		const sponsored = (!heading && sponsorLabel) || promotion.test(text);
+		sponsorLabel = isSponsorLabel(text) && !/<a\s/i.test(block);
 		// Splitting at each opener keeps a run of unclosed anchors linear.
 		let cursor = 0;
 		for (const part of block.split(/<a\s/i).slice(1)) {

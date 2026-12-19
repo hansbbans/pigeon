@@ -75,8 +75,28 @@ test('sponsorship attributes apply only to the tagged anchor', () => {
 	const html = `<a rel="sponsored" href="${post}/1">A</a>
 		<a href="${post}/2" rel='nofollow SPONSORED noopener'>B</a>
 		<a data-sponsored="true" href="${post}/3">C</a>
-		<a data-sponsored="false" rel="unsponsored" href="${post}/4">D</a>`;
-	assert.deepEqual(extractArticleLinks({ html }).map(l => l.isSponsored), [true, true, true, false]);
+		<a data-sponsored="false" rel="unsponsored" href="${post}/4">D</a>
+		<a data-sponsored href="${post}/5">E</a>
+		<a href="${post}/6" data-sponsored="1">F</a>
+		<a data-sponsored=yes href="${post}/7">G</a>
+		<a data-sponsored="0" href="${post}/8">H</a>
+		<a title="a data-sponsored link" href="${post}/9">I</a>`;
+	assert.deepEqual(extractArticleLinks({ html }).map(l => l.isSponsored), [true, true, true, false, true, true, true, false, false]);
+});
+
+test('only short sponsor labels carry over to the next block', () => {
+	for (const label of [
+		'Sponsored', 'Sponsored by Acme', 'Brought to you by Acme', 'Together with Acme',
+		'In partnership with Acme', 'Presented by Acme:', 'Paid partner', 'Advertisement: Acme',
+	]) {
+		assert.equal(extractArticleLinks({ html: `${label}<br><br>${anchor(post)}` })[0].isSponsored, true, label);
+	}
+	for (const text of [
+		'Sponsored posts are prohibited in this newsletter.', '<h2>How sponsored posts work</h2>',
+		'Sponsored by ' + 'A'.repeat(81),
+	]) {
+		assert.equal(extractArticleLinks({ html: `${text}<br><br>${anchor(post, 'Editorial')}` })[0].isSponsored, false, text);
+	}
 });
 
 test('standalone sponsor labels cover one block and stop at headings and double breaks', () => {
