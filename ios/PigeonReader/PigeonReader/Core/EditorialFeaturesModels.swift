@@ -2,8 +2,15 @@ import Foundation
 
 // Preserve the wire spelling of timestamps. Older feed entries can carry SQLite
 // dates, while the edition key is a UTC calendar day, never a local instant.
-nonisolated enum DailyEditionBudget: Int, Codable, CaseIterable, Sendable {
-	case five = 5, fifteen = 15, thirty = 30
+nonisolated struct DailyEditionBudget: RawRepresentable, Codable, CaseIterable, Hashable, Sendable {
+	let rawValue: Int
+	var title: String { "\(rawValue) min" }
+
+	// The server may return budgets beyond the choices offered by this picker.
+	static let five = Self(rawValue: 5)
+	static let fifteen = Self(rawValue: 15)
+	static let thirty = Self(rawValue: 30)
+	static let allCases = [five, fifteen, thirty]
 }
 
 nonisolated struct DailyEditionResponse: Codable, Hashable, Sendable {

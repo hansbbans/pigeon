@@ -61,6 +61,19 @@ struct EditorialFeaturesTests {
 		#expect(!refreshed.isCaughtUp)
 	}
 
+	@Test func futureEditionBudgetPreservesMinutes() throws {
+		let json = """
+		{"date":"2026-12-19","generatedAt":"2026-12-19T00:00:00Z","budgetMinutes":45,
+		 "totalNewArticles":0,"totalSources":0,"estimatedMinutes":0,"totalCount":0,"completedCount":0,
+		 "isCaughtUp":true,"sections":{"lead":null,"worthKnowing":[],"unexpected":null,"forLater":[]}}
+		"""
+		let edition = try JSONDecoder().decode(DailyEditionResponse.self, from: Data(json.utf8))
+		#expect(edition.budgetMinutes.rawValue == 45)
+		#expect(edition.budgetMinutes.title == "45 min")
+		#expect(DailyEditionBudget.allCases == [.five, .fifteen, .thirty])
+		try roundTrip(edition)
+	}
+
 	@Test func changesMatchOnlyTheVisibleArticle() async throws {
 		let api = try preview()
 		let delta = try await api.fetchWhatsNew(itemID: "preview-1")
@@ -149,6 +162,84 @@ struct EditorialFeaturesTests {
 		#expect(opened.isRead)
 		#expect(opened.isStarred == queued)
 		#expect(model.article(withId: cached.id) == opened)
+	}
+
+	private func storyModel() throws -> ReaderAppModel {
+		let url = try #require(URL(string: "https://pigeon.test"))
+		let session = PigeonSession(baseURL: url, token: "editorial")
+		return ReaderAppModel(sessionStore: TestSessionStore(session: session), httpClient: MockHTTPClient(),
+			offlineStore: OfflineLibraryStore.inMemory(), offlineSynchronizationEnabled: false)
+	}
+
+	@Test func storyRefreshDiscardsResponsesThatPredateWrites() async throws {
+		let model = try storyModel()
+		let queue = model.storyMutations
+		let load = EditorialLoad<Int>()
+		await queue.refresh(load, client: model.apiClient) { _ in
+			await queue.enqueue("Pause") {}.value
+			return 0
+		}
+		#expect(load.value == nil && load.failure == nil && !load.busy)
+	}
+
+	@Test func changingSessionsDropsQueuedStoryWritesAndErrors() async throws {
+		let model = try storyModel()
+		let original = model.storyMutations
+		await original.enqueue("Pause") { throw PigeonError.invalidResponse }.value
+		#expect(original.failures.count == 1)
+		let pending = original.enqueue("Delete") { Issue.record("Sent a write for the previous account") }
+		let session = try #require(model.session)
+		model.session = PigeonSession(baseURL: session.baseURL, token: "other")
+		await pending.value
+		let replacement = model.storyMutations
+		#expect(replacement !== original)
+		#expect(replacement.failures.isEmpty && !replacement.busy && replacement.revision == 0)
+		model.disconnect()
+		#expect(model.storyMutations !== replacement)
+	}
+
+	@Test func reopeningStoriesWaitsForPendingWritesAndRetainsFailures() async throws {
+		let model = try storyModel()
+		let first = model.storyMutations
+		let load = EditorialLoad<Int>()
+		let (started, start) = AsyncStream<Void>.makeStream()
+		let (release, finish) = AsyncStream<Void>.makeStream()
+		var order: [String] = []
+		let deletion = first.enqueue("Delete") {
+			start.finish()
+			for await _ in release {}
+			order.append("delete")
+			throw URLError(.notConnectedToInternet)
+		}
+		for await _ in started {}
+
+		let reopened = model.storyMutations
+		#expect(reopened === first)
+		#expect(reopened.busy)
+		await reopened.refresh(load, client: model.apiClient) { _ in
+			order.append("premature refresh")
+			return 0
+		}
+		#expect(load.value == nil)
+		let update = reopened.enqueue("Pause") {
+			#expect(reopened.revision == 0)
+			#expect(reopened.failures.count == 1)
+			order.append("pause")
+		}
+		finish.finish()
+		await deletion.value
+		await update.value
+		await reopened.refresh(load, client: model.apiClient) { _ in
+			order.append("refresh")
+			return reopened.revision
+		}
+		#expect(load.value == 1)
+		#expect(order == ["delete", "pause", "refresh"])
+		#expect(!reopened.busy && reopened.revision == 1)
+		let failure = try #require(reopened.failures.first)
+		#expect(failure.message.hasPrefix("Delete"))
+		reopened.dismiss(failure)
+		#expect(first.failures.isEmpty)
 	}
 
 	@Test func storyWritesDrainInOrderAndKeepEveryErrorAcrossRefreshes() async throws {

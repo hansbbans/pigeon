@@ -95,8 +95,7 @@ struct StoryTimelineView: View {
 	}
 
 	private func fetch() async {
-		guard !mutations.busy else { return }
-		await load.run(model.apiClient) { try await $0.fetchStoryTimeline(id: id) }
+		await mutations.refresh(load, client: model.apiClient) { try await $0.fetchStoryTimeline(id: id) }
 	}
 
 	private func update(cadence: StoryCadence? = nil, markViewed: Bool? = nil) {

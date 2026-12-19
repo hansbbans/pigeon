@@ -142,7 +142,14 @@ final class ReaderAppModel {
 		case unsubscribe([FeedSubscription])
 	}
 
-	var session: PigeonSession?
+	private(set) var storyMutations = StoryMutationQueue()
+	var session: PigeonSession? {
+		didSet {
+			guard session != oldValue else { return }
+			storyMutations.cancelAll()
+			storyMutations = StoryMutationQueue()
+		}
+	}
 	/// Account-scoped article IDs whose reader-mode word count was reported this launch.
 	private var reportedWordCountIDs: Set<String> = []
 	var serverURLText = ""

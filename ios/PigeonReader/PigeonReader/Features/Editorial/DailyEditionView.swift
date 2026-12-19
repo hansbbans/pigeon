@@ -4,14 +4,14 @@ struct DailyEditionView: View {
 	@Environment(ReaderAppModel.self) private var model
 	@Environment(\.readerTypeface) private var typeface
 	@AppStorage("pigeon.edition.budget") private var budget = DailyEditionBudget.fifteen
-	@State private var load = EditorialLoad<DailyEditionResponse>()
+	@State private var load = EditorialLoad<(requested: DailyEditionBudget, edition: DailyEditionResponse)>()
 
 	var body: some View {
 		ScrollView {
 			VStack(alignment: .leading, spacing: 20) {
 				Picker("Reading Time", selection: $budget) {
 					ForEach(DailyEditionBudget.allCases, id: \.self) { value in
-						Text("\(value.rawValue) min").tag(value)
+						Text(value.title).tag(value)
 					}
 				}
 				.pickerStyle(.segmented)
@@ -19,7 +19,11 @@ struct DailyEditionView: View {
 				if let failure = load.failure {
 					EditorialFailure(message: failure) { await fetch() }
 				}
-				if let edition = load.value, edition.budgetMinutes == budget {
+				if let result = load.value, result.requested == budget {
+					let edition = result.edition
+					if edition.budgetMinutes != budget {
+						Text("\(edition.budgetMinutes.title) edition").font(.subheadline)
+					}
 					masthead(edition)
 					if edition.isCaughtUp {
 						Label("You’re caught up", systemImage: "checkmark.circle")
@@ -36,7 +40,10 @@ struct DailyEditionView: View {
 						Button {
 							Task {
 								await load.run(model.apiClient) {
-									try await $0.completeDailyEdition(date: edition.date, budget: edition.budgetMinutes)
+									let completed = try await $0.completeDailyEdition(
+										date: edition.date, budget: edition.budgetMinutes
+									)
+									return (result.requested, completed)
 								}
 							}
 						} label: {
@@ -64,7 +71,9 @@ struct DailyEditionView: View {
 
 	private func fetch(refresh: Bool = false) async {
 		let selected = budget
-		await load.run(model.apiClient) { try await $0.fetchDailyEdition(budget: selected, refresh: refresh) }
+		await load.run(model.apiClient) {
+			(selected, try await $0.fetchDailyEdition(budget: selected, refresh: refresh))
+		}
 	}
 
 	private func masthead(_ edition: DailyEditionResponse) -> some View {

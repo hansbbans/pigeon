@@ -21,6 +21,7 @@ enum EditorialDestination: String, CaseIterable, Identifiable {
 }
 
 struct EditorialSheet: View {
+	@Environment(ReaderAppModel.self) private var model
 	@Environment(\.dismiss) private var dismiss
 	let destination: EditorialDestination
 
@@ -30,7 +31,7 @@ struct EditorialSheet: View {
 				switch destination {
 				case .edition: DailyEditionView()
 				case .links: BestLinksView()
-				case .stories: FollowedStoriesView()
+				case .stories: FollowedStoriesView().id(ObjectIdentifier(model.storyMutations))
 				}
 			}
 			.navigationTitle(destination.title)
@@ -98,7 +99,8 @@ final class EditorialLoad<Value: Sendable> {
 	private(set) var busy = false
 	private var request = 0
 
-	func run(_ client: PigeonAPIClient?, operation: (PigeonAPIClient) async throws -> Value) async {
+	func run(_ client: PigeonAPIClient?, isCurrent: () -> Bool = { true },
+		operation: (PigeonAPIClient) async throws -> Value) async {
 		request += 1
 		let current = request
 		busy = true
@@ -107,10 +109,10 @@ final class EditorialLoad<Value: Sendable> {
 		do {
 			guard let client else { throw PigeonError.authenticationFailed }
 			let result = try await operation(client)
-			guard current == request, !Task.isCancelled else { return }
+			guard current == request, !Task.isCancelled, isCurrent() else { return }
 			value = result
 		} catch {
-			guard current == request, !Task.isCancelled else { return }
+			guard current == request, !Task.isCancelled, isCurrent() else { return }
 			failure = editorialMessage(error)
 		}
 	}

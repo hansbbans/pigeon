@@ -9,27 +9,39 @@ final class StoryMutationQueue {
 		let message: String
 	}
 
-	private var tail: Task<Void, Never>?
-	private var pending = 0
+	private var tasks: [Task<Void, Never>] = []
 	private(set) var revision = 0
 	private(set) var failures: [Failure] = []
-	var busy: Bool { pending > 0 }
+	var busy: Bool { !tasks.isEmpty }
+
+	func cancelAll() {
+		for task in tasks { task.cancel() }
+	}
+
+	func refresh<Value: Sendable>(_ load: EditorialLoad<Value>, client: PigeonAPIClient?,
+		operation: (PigeonAPIClient) async throws -> Value) async {
+		guard !busy else { return }
+		let current = revision
+		await load.run(client, isCurrent: { !self.busy && self.revision == current }, operation: operation)
+	}
 
 	@discardableResult
 	func enqueue(_ action: String, operation: @escaping @MainActor () async throws -> Void) -> Task<Void, Never> {
-		let previous = tail
-		pending += 1
+		let previous = tasks.last
 		let task = Task {
 			await previous?.value
+			defer {
+				tasks.removeFirst()
+				if tasks.isEmpty { revision += 1 }
+			}
+			guard !Task.isCancelled else { return }
 			do { try await operation() }
-			catch { failures.append(Failure(message: "\(action) — \(editorialMessage(error))")) }
-			pending -= 1
-			if pending == 0 {
-				tail = nil
-				revision += 1
+			catch {
+				guard !Task.isCancelled else { return }
+				failures.append(Failure(message: "\(action) — \(editorialMessage(error))"))
 			}
 		}
-		tail = task
+		tasks.append(task)
 		return task
 	}
 
@@ -59,7 +71,7 @@ struct StoryMutationFailures: View {
 struct FollowedStoriesView: View {
 	@Environment(ReaderAppModel.self) private var model
 	@State private var load = EditorialLoad<FollowedStoriesResponse>()
-	@State private var mutations = StoryMutationQueue()
+	private var mutations: StoryMutationQueue { model.storyMutations }
 	@State private var adding = false
 	@State private var pendingDeletion: FollowedStory?
 
@@ -94,7 +106,7 @@ struct FollowedStoriesView: View {
 						}
 					}
 				}
-			} else if load.busy { ProgressView().frame(maxWidth: .infinity) }
+			} else if load.busy || mutations.busy { ProgressView().frame(maxWidth: .infinity) }
 		}
 		.listStyle(.plain)
 		.navigationDestination(for: FollowedStory.self) { StoryTimelineView(id: $0.id, mutations: mutations) }
@@ -135,8 +147,7 @@ struct FollowedStoriesView: View {
 	}
 
 	private func fetch() async {
-		guard !mutations.busy else { return }
-		await load.run(model.apiClient) { try await $0.fetchFollowedStories() }
+		await mutations.refresh(load, client: model.apiClient) { try await $0.fetchFollowedStories() }
 	}
 
 	private func change(_ story: FollowedStory, status: StoryStatus?) {
