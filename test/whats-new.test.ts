@@ -15,11 +15,20 @@ const pricing = 'Meridian confirmed pricing starts at $499 for the Atlas X7 deve
 const benchmark = 'Independent benchmarks show a 38% improvement in battery life under load.';
 const disagreement = 'However, analysts disagree that these scores will translate to faster games.';
 
+class WhatsNewD1 extends SqliteD1 {
+	override prepare(sql: string) {
+		const terms = sql.split(/\bUNION\s+ALL\b/i).length;
+		assert.ok(terms <= 5, `D1 allows at most 5 compound SELECT terms, got ${terms}`);
+		assert.ok((sql.match(/\?/g) ?? []).length <= 90, 'Exceeded the 90-parameter budget');
+		return super.prepare(sql);
+	}
+}
+
 function fixture(t: TestContext) {
 	const { database } = createSchemaDatabase();
 	t.after(() => database.close());
 	const limits = { queries: 0, maxQueries: 100 };
-	const env = { DB: new SqliteD1(database, limits), API_PASSWORD: password,
+	const env = { DB: new WhatsNewD1(database, limits), API_PASSWORD: password,
 		RECOMMENDATIONS: { getByName(name: string) {
 			assert.equal(name, 'default');
 			return { fetch(request: Request) {
@@ -240,18 +249,31 @@ test('a newer batch target cannot crowd peers out of an older target’s window'
 	assert.deepEqual(together.recent, (await batch(['recent'])).recent);
 });
 
-test('50 distinct windows fit the D1 parameter and query budgets', async t => {
+test('50 distinct windows respect D1 limits and match independent batches', async t => {
 	const { article, event, batch, limits } = fixture(t);
 	article('read', 490, announcement, { read: true });
 	event('read', 'explicit_open', 480);
 	const ids = Array.from({ length: 50 }, (_, i) => 'item' + i);
-	for (const [i, id] of ids.entries()) article(id, 460 - i, pricing);
-	const single = await batch([ids[0]]);
+	for (const [i, id] of ids.entries()) {
+		const hours = 460 - 2 * i;
+		article(id, hours, pricing);
+		// Each successive 14-day window admits one more repeat.
+		article('peer' + i, hours - 14 * 24 + 1, announcement);
+	}
+	// Only the later windows should lose their older peers to the 250-row cap.
+	for (let i = 0; i < 250; i++) article('noise' + i, 65, '', { title: 'Tourist destinations' });
+	const expected = {};
+	for (const id of ids) {
+		limits.queries = 0;
+		Object.assign(expected, await batch([id]));
+	}
 	limits.queries = 0;
 	const badges = await batch(ids);
-	assert.deepEqual(badges[ids[0]], single[ids[0]]);
 	assert.equal(Object.keys(badges).length, 50);
-	assert.ok(limits.queries <= 4);
+	assert.equal(badges.item0.repeatedCount, 50); // 49 other pricing stories and one peer
+	assert.equal(badges.item49.repeatedCount, 19); // only peers newer than the noise
+	assert.deepEqual(badges, expected);
+	assert.ok(limits.queries <= 13); // targets, history, ten window queries and one body lookup
 });
 
 test('one selected fact among nine repeats counts as a contribution in detail and batch', async t => {

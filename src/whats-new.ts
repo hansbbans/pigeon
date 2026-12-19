@@ -10,6 +10,8 @@ const DAY = 86_400_000;
 const PEER_WINDOW = 14 * DAY;
 const EXCERPT = 4_000;
 const POOL_LIMIT = 250;
+// D1 allows five compound SELECT terms. Two bounds per window use ten binds.
+const WINDOWS_PER_QUERY = 5;
 
 interface Attribution {
 	itemId: string;
@@ -293,12 +295,30 @@ async function peerPool(db: D1Database, targets: Article[], now: number) {
 		   AND NOT EXISTS (SELECT 1 ${CONFIRMED})
 		 ORDER BY i.received_at DESC, i.rowid DESC LIMIT ${POOL_LIMIT}
 	)`;
-	const bounds = [...windows].flatMap(([to, from]) => [new Date(from).toISOString(), new Date(to).toISOString()]);
+	const bounds = [...windows].map(([to, from]) => [new Date(from).toISOString(), new Date(to).toISOString()]);
+	const union = (count: number) => Array(count).fill(windowQuery).join(' UNION ALL ');
+	// Keep small batches in one statement. For larger batches, combine only
+	// row IDs so overlapping windows fetch each body once in global order.
+	let peerIds: string;
+	let params: string[];
+	if (bounds.length <= WINDOWS_PER_QUERY) {
+		peerIds = union(bounds.length);
+		params = bounds.flat();
+	} else {
+		const ids = new Set<number>();
+		for (let i = 0; i < bounds.length; i += WINDOWS_PER_QUERY) {
+			const chunk = bounds.slice(i, i + WINDOWS_PER_QUERY);
+			const { results } = await db.prepare(union(chunk.length)).bind(...chunk.flat()).all<{ rowid: number }>();
+			for (const row of results) ids.add(row.rowid);
+		}
+		peerIds = 'SELECT value FROM json_each(?)';
+		params = [JSON.stringify([...ids])];
+	}
 	const pool = await db.prepare(
 		`SELECT ${COLUMNS} FROM items i ${ACTIVE}
-		  WHERE i.rowid IN (${Array(windows.size).fill(windowQuery).join(' UNION ALL ')})
+		  WHERE i.rowid IN (${peerIds})
 		  ORDER BY i.received_at DESC, i.rowid DESC`,
-	).bind(...bounds).all<Row>();
+	).bind(...params).all<Row>();
 	return pool.results.map(article);
 }
 
