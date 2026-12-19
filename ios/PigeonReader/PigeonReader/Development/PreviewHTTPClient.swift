@@ -78,6 +78,7 @@ struct PreviewHTTPClient: HTTPClient {
 	}
 	private let recommendations: [Recommendation]
 	private let personalizationStore: PreviewPersonalizationStore
+	private let editorial = PreviewEditorialStore()
 	private let transcriptStore = PreviewTranscriptStore()
 
 	init(recommendations: [Recommendation] = []) {
@@ -90,6 +91,10 @@ struct PreviewHTTPClient: HTTPClient {
 			throw PigeonError.invalidServerURL
 		}
 		let url = request.url ?? fallbackURL
+		if let data = try await editorial.data(for: request, articles: recommendations),
+			let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil) {
+			return (data, response)
+		}
 		if let fixture = try PreviewCardsFixture.data(for: request),
 			let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil) {
 			return (fixture, response)

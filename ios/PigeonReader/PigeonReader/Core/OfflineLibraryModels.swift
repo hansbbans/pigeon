@@ -458,6 +458,7 @@ nonisolated protocol OfflineLibraryStoring: Sendable {
 	func clearCachedArticles(accountID: String) async throws
 	func searchArticles(query: String, collectionID: String?, accountID: String, limit: Int) async throws -> [Recommendation]
 	func removeArticles(ids: [String], accountID: String) async throws
+	func cachedArticle(identifier: String, accountID: String) async throws -> Recommendation?
 	func articleIDsNeedingFetch(accountID: String, limit: Int) async throws -> [String]
 	func applyFetchedArticles(_ articles: [IncrementalSyncPayload], accountID: String, dayBounds: ReaderLocalDayBounds?) async throws -> [Recommendation]
 	func markArticlesUnavailable(ids: [String], accountID: String) async throws
@@ -466,6 +467,8 @@ nonisolated protocol OfflineLibraryStoring: Sendable {
 extension OfflineLibraryStoring {
 	/// Test doubles without article rows have nothing to remove.
 	func removeArticles(ids: [String], accountID: String) async throws {}
+
+	func cachedArticle(identifier: String, accountID: String) async throws -> Recommendation? { nil }
 
 	/// Test doubles without article rows have nothing to fetch.
 	func articleIDsNeedingFetch(accountID: String, limit: Int) async throws -> [String] { [] }

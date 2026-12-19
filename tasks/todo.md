@@ -1,3 +1,14 @@
+# Editorial features on iOS (2026-12-19)
+
+| Feature | API on main | Web | iOS on `claude/ios-features-1-4` |
+| --- | --- | --- | --- |
+| Daily Edition | Merged #268 | PR #272 | Budget, coverage, progress, saving and completion |
+| What’s New | Merged #267 | PR #272 | Attributed changes and repeat coverage in the reader |
+| Best Links | Merged #270 | PR #272 | Time windows, commentary, citing issues and Read It Later |
+| Followed Stories | Merged #269 | PR #272 | Article and manual follows, cadence, status and timelines |
+
+Reviewed the native requests against the Worker contracts and kept editorial reading separate from feed selection. Pigeon Claude on iOS 26.5 passed 1,222 unit tests, three existing smoke tests and two editorial UI tests with zero first-party warnings. UI tests used preview data. No deployment or TestFlight release.
+
 # CI lanes: Xcode Cloud first, the Mac as fallback (2026-12-19)
 
 Branch `claude/xcode-cloud-lane`, worktree `~/code/pigeon-xcode-cloud-lane`. Hans wants pull-request iOS checks to run on Xcode Cloud and fall back to the `pigeon-ci` Mac when Xcode Cloud gives no verdict (for example when the free hours run out). How it works: `CLAUDE.md`, "CI lanes".

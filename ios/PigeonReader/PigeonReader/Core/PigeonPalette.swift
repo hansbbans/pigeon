@@ -32,6 +32,8 @@ nonisolated enum PigeonPalette {
 	static let librarySelection = dynamic(light: 0xE3E3E7, dark: 0x3A3A3C)
 
 	/// Reader theme grounds that differ from `systemBackground`.
+	static let sepiaCaption = rgb(0x6B5D45)
+	static let sepiaLink = rgb(0x735C17)
 	static let sepiaBackground = rgb(0xF6ECD1)
 	static let darkGrayBackground = rgb(0x1C1C1E)
 

@@ -243,8 +243,11 @@ final class ReaderAppModel {
 	private(set) var articleUndo: ReaderArticleUndo?
 	private var articleMutationTask: Task<Void, Never>?
 	private let readerViewExtractor: any ReaderViewExtracting
-	private var apiClient: PigeonAPIClient?
+	private(set) var apiClient: PigeonAPIClient?
 	private let collectionLoadCoordinator = ReaderCollectionLoadCoordinator()
+	// An editorial article may be outside every loaded stream. Keep its live
+	// read/star state only while the reader is on screen, outside restoration.
+	private var editorialArticles: [String: Recommendation] = [:]
 	private var articleCache: [String: [Recommendation]] = [:]
 	private var canonicalArticleRecords: [String: Recommendation] = [:]
 	private var pendingArticleStates: [String: PendingArticleState] = [:]
@@ -913,6 +916,7 @@ final class ReaderAppModel {
 			try sessionStore.remove()
 			session = nil
 			apiClient = nil
+			editorialArticles.removeAll()
 			isInitialLibraryLoading = false
 			isShowingBootstrapSnapshot = false
 			bootstrapAccountID = nil
@@ -1701,6 +1705,14 @@ final class ReaderAppModel {
 		let (response, _) = try await withTransientSyncRetry(initialLimit: ids.count) { limit in
 			try await apiClient.libraryArticles(ids: Array(ids.prefix(limit)))
 		}
+		_ = try await storeArticleBodies(response, context: context)
+		guard isCurrentAccountOperation(context) else { return [] }
+		return Set(response.articles.compactMap(\.id)).union(response.missing)
+	}
+
+	private func storeArticleBodies(
+		_ response: LibraryArticlesResponse, context: AccountOperationContext,
+	) async throws -> [Recommendation] {
 		guard isCurrentAccountOperation(context) else { return [] }
 		let stored = try await offlineStore.applyFetchedArticles(
 			response.articles,
@@ -1710,7 +1722,39 @@ final class ReaderAppModel {
 		try await offlineStore.markArticlesUnavailable(ids: response.missing, accountID: context.accountID)
 		guard isCurrentAccountOperation(context) else { return [] }
 		fillLoadedBodies(stored)
-		return Set(response.articles.compactMap(\.id)).union(response.missing)
+		return stored
+	}
+
+	// Google Reader stream responses use the tag as both identifiers. The
+	// synced library keeps the native item ID needed for comparisons and seeds.
+	func editorialItemID(for article: Recommendation) async -> String? {
+		guard article.id.hasPrefix("tag:google.com,2005:reader/item/") else { return article.id }
+		guard let context = accountContext(),
+			let stored = try? await offlineStore.cachedArticle(identifier: article.readerId, accountID: context.accountID),
+			isCurrentAccountOperation(context), stored.id != article.readerId else { return nil }
+		return stored.id
+	}
+
+	func openEditorialArticle(id: String) async throws -> Recommendation {
+		guard let apiClient, let context = accountContext(for: apiClient) else { throw PigeonError.authenticationFailed }
+		var article = article(withId: id)
+		if article?.hasReadableHTML != true,
+			let cached = try? await offlineStore.cachedArticle(identifier: id, accountID: context.accountID) {
+			article = cached
+		}
+		if article?.hasReadableHTML != true {
+			let response = try await apiClient.libraryArticles(ids: [id])
+			let stored = try await storeArticleBodies(response, context: context)
+			article = stored.first { $0.id == id } ?? article
+		}
+		try Task.checkCancellation()
+		guard isCurrentAccountOperation(context), let article else { throw PigeonError.invalidResponse }
+		editorialArticles[id] = article
+		return article
+	}
+
+	func closeEditorialArticle(id: String) {
+		editorialArticles[id] = nil
 	}
 
 	private var allowsArticleBodyDownloads: Bool {
@@ -5327,6 +5371,7 @@ final class ReaderAppModel {
 	}
 
 	func article(withId id: String) -> Recommendation? {
+		if let article = editorialArticles[id] { return article }
 		if let current = articles.first(where: { $0.id == id || $0.readerId == id }) {
 			return current
 		}
@@ -9383,6 +9428,7 @@ final class ReaderAppModel {
 		}
 		var changedCollections = Set<String>()
 		withAnimation(animation) {
+			editorialArticles[current.id]?[keyPath: keyPath] = value
 			updateKeptArticles(matching: current) { $0[keyPath: keyPath] = value }
 			for collectionID in articleCache.keys {
 				guard let index = articleCache[collectionID]?.firstIndex(where: { articlesMatch($0, current) }) else { continue }
