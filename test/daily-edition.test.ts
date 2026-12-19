@@ -99,6 +99,25 @@ test('the two-story cap also applies when only one feed publishes', async () => 
 	assert.equal((await edition('?budget=30')).totalCount, 2);
 });
 
+for (const budget of [15, 30]) {
+	test(`the ${budget}-minute edition shares the two-story feed cap with For Later`, async () => {
+		const { add, edition } = await setup();
+		add('brief', { feed: 'one' });
+		for (let i = 0; i < 3; i++) add(`long${i}`, { feed: 'one', words: 8800 });
+		add('alternative', { feed: 'two', words: 8800, at: new Date(Date.now() - 3_600_000).toISOString() });
+
+		const result = await edition(`?budget=${budget}`);
+		const stories = core(result);
+		assert.deepEqual(stories.map(s => s.id), ['brief']);
+		assert.equal(result.totalCount, stories.length);
+		assert.equal(result.sections.forLater.length, 2);
+		const all = [...stories, ...result.sections.forLater];
+		for (const feed of new Set(all.map(s => s.feedKey))) {
+			assert.ok(all.filter(s => s.feedKey === feed).length <= 2, `too many stories from ${feed}`);
+		}
+	});
+}
+
 test('the 24-hour counts include read articles but exclude saved, inactive, older and future articles', async () => {
 	const { database, add, edition } = await setup();
 	add('new');

@@ -93,7 +93,8 @@ async function assemble(env: Env, budget: Budget, now: string): Promise<PickSnap
 	const long = (s: Story) => (s.wordCount ?? 0) >= 1800 || s.minutes >= 9;
 	const personal = (s: Story) => !!s.followedStoryTitle || s.matchedTopics.length > 0 || s.score > FOR_YOU_SCORE_THRESHOLD;
 	const hasInterests = pool.some(personal);
-	const fits = (s: Story) => !used.has(s.id) && minutes + s.minutes <= limit.minutes && (feeds.get(s.feedKey) ?? 0) < 2;
+	const available = (s: Story) => !used.has(s.id) && (feeds.get(s.feedKey) ?? 0) < 2;
+	const fits = (s: Story) => available(s) && minutes + s.minutes <= limit.minutes;
 	function add(s: Story, slot: PickSnapshot['slot']) {
 		used.add(s.id);
 		feeds.set(s.feedKey, (feeds.get(s.feedKey) ?? 0) + 1);
@@ -135,7 +136,13 @@ async function assemble(env: Env, budget: Budget, now: string): Promise<PickSnap
 		const extra = discover();
 		if (extra) add(extra, 'unexpected');
 	}
-	for (const s of pool.filter(s => !used.has(s.id) && long(s)).slice(0, limit.forLater)) add(s, 'forLater');
+	let laterCount = 0;
+	for (const s of pool) {
+		if (laterCount >= limit.forLater) break;
+		if (!available(s) || !long(s)) continue;
+		add(s, 'forLater');
+		laterCount++;
+	}
 	return picks;
 }
 
