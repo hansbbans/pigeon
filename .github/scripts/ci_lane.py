@@ -281,7 +281,9 @@ def assess(check_runs, names, app_slug, not_before, min_failure=0):
             newest[name] = (key, run)
     runs = [newest[name][1] for name in names if name in newest]
     done = [run for run in runs if run.get("status") == "completed"]
-    failed = [run for run in done if run.get("conclusion") == "failure" and not ended_too_soon(run, min_failure)]
+    # Xcode Cloud reports test failures with conclusion "action_required" and build/error
+    # failures with "failure"; both count as real failures once past min_failure seconds.
+    failed = [run for run in done if run.get("conclusion") in ("failure", "action_required") and not ended_too_soon(run, min_failure)]
     if failed:
         return FAILED, failed
     other = [run for run in done if run.get("conclusion") != "success"]
