@@ -185,21 +185,44 @@ test('both routes require credentials, validate methods and handle a missing bin
 	}
 });
 
-test('later confirmed reads are known coverage even when the target arrived first', async t => {
+for (const read of [true, false]) {
+	test(`later active reading is known coverage even when the target arrived first (is_read=${Number(read)})`, async t => {
+		const { article, event, detail, batch } = fixture(t);
+		article('early', 96, announcement, { read: true });
+		event('early', 'explicit_open', 94);
+		article('target', 72, pricing + ' ' + benchmark);
+		article('later', 48, pricing + ' ' + disagreement, { read });
+		event('later', 'active_reading', 42);
+		const delta = await detail('target');
+		assert.deepEqual(delta.newDevelopments.map(b => [b.itemId, b.text]), [['target', benchmark]]);
+		assert.equal(delta.contributingCount, 1);
+		assert.equal(delta.repeatedCount, 0);
+		const badges = await batch(['target', 'later']);
+		assert.equal(badges.target.newDevelopmentsCount, 1);
+		assert.equal(badges.target.baselineItemId, 'later');
+		assert.deepEqual((await detail('later')).newDevelopments.map(b => b.itemId), ['target']);
+	});
+}
+
+test('reads outside the 250-row history cannot return as unread peers or targets', async t => {
 	const { article, event, detail, batch } = fixture(t);
-	article('early', 96, announcement, { read: true });
-	event('early', 'explicit_open', 94);
-	article('target', 72, pricing + ' ' + benchmark);
-	article('later', 48, pricing + ' ' + disagreement, { read: true });
-	event('later', 'active_reading', 42);
+	article('base', 96, announcement, { read: true });
+	event('base', 'explicit_open', 72);
+	for (let i = 0; i < 249; i++) {
+		article('noise' + i, 60, '', { title: 'Tourist destinations', read: true });
+		event('noise' + i, 'star', 55);
+	}
+	// A backfilled article arrived after the baseline, but its read predates it.
+	article('backfill', 48, pricing);
+	event('backfill', 'active_reading', 80);
+	article('status', 36, disagreement, { read: true });
+	article('target', 12, benchmark);
 	const delta = await detail('target');
-	assert.deepEqual(delta.newDevelopments.map(b => [b.itemId, b.text]), [['target', benchmark]]);
-	assert.equal(delta.contributingCount, 1);
-	assert.equal(delta.repeatedCount, 0);
-	const badges = await batch(['target', 'later']);
-	assert.equal(badges.target.newDevelopmentsCount, 1);
-	assert.equal(badges.target.baselineItemId, 'later');
-	assert.deepEqual((await detail('later')).newDevelopments.map(b => b.itemId), ['target']);
+	assert.equal(delta.baseline.itemId, 'base');
+	assert.deepEqual(delta.newDevelopments.map(b => b.itemId), ['target']);
+	const badges = await batch(['backfill', 'status']);
+	assert.equal(badges.backfill.newDevelopmentsCount, 1);
+	assert.equal(badges.status.newDevelopmentsCount, 1);
 });
 
 test('a newer batch target cannot crowd peers out of an older target’s window', async t => {
@@ -249,7 +272,8 @@ test('one selected fact among nine repeats counts as a contribution in detail an
 test('numbered lists, sections and unqualified versions do not identify a story', async t => {
 	const { article, event, batch } = fixture(t);
 	const labels = ['Top 10', 'Top10', 'Best 5', '10 ways', 'Part 2', 'Day 3', 'Step 1', 'Week 4',
-		'Chapter 2', 'Issue 5', 'Episode 12', 'Version 12', 'v12.4', 'V 12', 'X1234'];
+		'Chapter 2', 'Issue 5', 'Episode 12', 'Version 12', 'v12.4', 'V 12', 'X1234',
+		'Lesson 3', 'Round 2', 'Question 4', 'Module 9', 'Atlas 12', 'Atlas-12'];
 	for (const label of labels) {
 		article('base-' + label, 48, '', { title: label + ' AI companies', read: true });
 		event('base-' + label, 'explicit_open', 44);
@@ -260,10 +284,10 @@ test('numbered lists, sections and unqualified versions do not identify a story'
 
 test('a named product still distinguishes versions and counts multiple bullets once', async t => {
 	const { article, event, detail } = fixture(t);
-	article('base', 48, '', { title: 'Atlas version 12 announced', read: true });
+	article('base', 48, '', { title: 'Meridian Atlas version 12 announced', read: true });
 	event('base', 'explicit_open', 44);
-	article('other', 20, benchmark, { title: 'Atlas v13 announced' });
-	article('follow', 12, disagreement + ' ' + benchmark, { title: 'Atlas v12 tested' });
+	article('other', 20, benchmark, { title: 'Meridian Atlas v13 announced' });
+	article('follow', 12, disagreement + ' ' + benchmark, { title: 'Meridian Atlas v12 tested' });
 	const delta = await detail('follow');
 	assert.equal(delta.baseline?.itemId, 'base');
 	assert.deepEqual(delta.newDevelopments.map(b => b.itemId), ['follow', 'follow']);

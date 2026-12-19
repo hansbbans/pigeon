@@ -42,12 +42,20 @@ interface Row {
 	received_at: string;
 	body: string;
 	read_at?: string;
+	known?: number;
 }
 
 const COLUMNS = `i.id, i.subject AS title, ${FEED_TITLE_SQL} AS source, i.original_url,
 	i.received_at, i.published_at,
 	COALESCE(NULLIF(trim(substr(i.text_content, 1, ${EXCERPT + 1})), ''), substr(i.html_content, 1, ${EXCERPT * 2})) AS body`;
 const ACTIVE = 'JOIN feeds f ON f.feed_key = i.feed_key AND f.is_active = 1';
+const CONFIRMED = `FROM engagement_events e WHERE e.item_id = i.id
+	AND e.event_type IN ('explicit_open','active_reading','star','outbound_link','more_like_this')`;
+const STATUS_READ = `i.is_read = 1 AND (NOT EXISTS (
+	SELECT 1 FROM engagement_events e WHERE e.item_id = i.id AND e.event_type = 'bulk_mark_all_read'
+) OR EXISTS (
+	SELECT 1 FROM engagement_events e WHERE e.item_id = i.id AND e.event_type = 'read'
+))`;
 
 // Limit the metadata first. A bulk mark can affect thousands of rows at once
 // and must neither count as a read nor displace the articles actually opened.
@@ -55,21 +63,15 @@ async function priorReads(db: D1Database, now: number) {
 	const since = new Date(now - 21 * DAY).toISOString();
 	const { results } = await db.prepare(
 		`WITH history AS MATERIALIZED (
-			SELECT i.id, COALESCE(s.updated_at, i.received_at) AS fallback,
-			       (SELECT MAX(e.occurred_at) FROM engagement_events e WHERE e.item_id = i.id
-			          AND e.event_type IN ('explicit_open','active_reading','star','outbound_link','more_like_this')) AS confirmed
+			SELECT i.id, CASE WHEN ${STATUS_READ} THEN COALESCE(s.updated_at, i.received_at) END AS fallback,
+			       (SELECT MAX(e.occurred_at) ${CONFIRMED}) AS confirmed
 			  FROM items i ${ACTIVE}
 			  LEFT JOIN item_statuses s ON s.item_id = i.id AND s.account_id = 'default'
-			 WHERE i.is_read = 1 AND i.received_at >= ? AND i.content_pruned_at IS NULL
+			 WHERE i.received_at >= ? AND i.content_pruned_at IS NULL
 		), reads AS (
 			SELECT id, confirmed, COALESCE(confirmed, fallback) AS read_at
-			  FROM history h
+			  FROM history
 			 WHERE julianday(COALESCE(confirmed, fallback)) BETWEEN julianday(?) AND julianday(?)
-			   AND (confirmed IS NOT NULL OR NOT EXISTS (
-			       SELECT 1 FROM engagement_events e WHERE e.item_id = h.id AND e.event_type = 'bulk_mark_all_read'
-			   ) OR EXISTS (
-			       SELECT 1 FROM engagement_events e WHERE e.item_id = h.id AND e.event_type = 'read'
-			   ))
 			 ORDER BY confirmed IS NOT NULL DESC, julianday(read_at) DESC, id LIMIT ${POOL_LIMIT}
 		)
 		SELECT ${COLUMNS}, r.read_at FROM reads r JOIN items i ON i.id = r.id ${ACTIVE}
@@ -102,7 +104,7 @@ function words(text: string) {
 
 // Numbered headings describe the format, not the subject. Drop them from
 // both topic and model matching, but keep the original text for attribution.
-const NUMBERED_LABEL = /\b(?:(?:top|best|rank|ranking|list|part|day|step|week|chapter|issue|episode|season|volume|page)[\s#.-]*\d+(?:\.\d+)*|\d+\s+(?:ways|tips|reasons|things))\b/gi;
+const NUMBERED_LABEL = /\b(?:(?:lesson|round|question|chapter|section|phase|stage|tier|level|grade|item|point|rule|tip|reason|way|thing|fact|myth|slide|chart|figure|table|page|volume|vol|edition|no|num|number|top|best|rank|ranking|list|part|step|day|week|month|year|issue|episode|season)[\s#.-]*\d+(?:\.\d+)*|\d+\s+(?:ways|tips|reasons|things))\b/gi;
 
 function storyText(text: string) {
 	// "Atlas v12" and "Atlas version 12" become "Atlas 12". A bare
@@ -124,6 +126,7 @@ function article(row: Row) {
 	const terms = new Set([...features].filter(f => !f.includes(' ')));
 	const names = new Set<string>();
 	const products = new Set<string>();
+	const productTerms = new Set<string>();
 	for (const text of [title, lead]) {
 		const tokens = text.match(/[\p{L}\d]+(?:[.-]\d+)*/gu) ?? [];
 		for (let i = 0; i < tokens.length; i++) {
@@ -137,14 +140,19 @@ function article(row: Row) {
 			const previous = tokens[i - 1];
 			if (/^\p{L}.*\d/u.test(token)) {
 				products.add(token.toLowerCase().replace('-', ''));
+				for (const term of words(token)) productTerms.add(term);
 			}
 			if (/^\d/.test(token) && /^\p{Lu}/u.test(previous ?? '') && !MONTH.test(previous)
-				&& !BROAD.has(previous.toLowerCase()) && words(previous).size) products.add((previous + token).toLowerCase());
+				&& !BROAD.has(previous.toLowerCase())) {
+				const prefix = words(previous);
+				if (prefix.size) products.add((previous + token).toLowerCase());
+				for (const term of prefix) productTerms.add(term);
+			}
 		}
 	}
 	return {
 		credit, url: storyURL(row.original_url), received: Date.parse(receivedAt), readAt: apiTimestamp(row.read_at),
-		headline, features, terms, names, products, parts, sentences: undefined as Sentence[] | undefined,
+		known: !!row.known, headline, features, terms, names, products, productTerms, parts, sentences: undefined as Sentence[] | undefined,
 	};
 }
 type Article = ReturnType<typeof article>;
@@ -161,9 +169,9 @@ function sameStory(a: Article, b: Article): boolean {
 	const shared = overlap(a.terms, b.terms);
 	const product = overlap(a.products, b.products);
 	if (!product && a.products.size && b.products.size) return false;
-	// A model code needs a separate shared name or topic (e.g. Atlas for X7).
+	// Atlas corroborates X7, but cannot corroborate its own identifier in "Atlas 12".
 	if (product && [...a.terms].some(term => b.terms.has(term) && !BROAD.has(term)
-		&& !a.products.has(term) && !b.products.has(term))) return true;
+		&& !a.productTerms.has(term) && !b.productTerms.has(term))) return true;
 	if (shared < 2) return false;
 	const titles = overlap(a.headline, b.headline);
 	if (overlap(a.names, b.names) && (titles >= 2 || shared >= 4)) return true;
@@ -282,6 +290,7 @@ async function peerPool(db: D1Database, targets: Article[], now: number) {
 	const windowQuery = `SELECT * FROM (
 		SELECT i.rowid FROM items i ${ACTIVE}
 		 WHERE i.received_at BETWEEN ? AND ? AND i.content_pruned_at IS NULL AND i.is_read = 0
+		   AND NOT EXISTS (SELECT 1 ${CONFIRMED})
 		 ORDER BY i.received_at DESC, i.rowid DESC LIMIT ${POOL_LIMIT}
 	)`;
 	const bounds = [...windows].flatMap(([to, from]) => [new Date(from).toISOString(), new Date(to).toISOString()]);
@@ -295,16 +304,18 @@ async function peerPool(db: D1Database, targets: Article[], now: number) {
 
 async function deltas(db: D1Database, ids: string[]) {
 	const { results } = await db.prepare(
-		`SELECT ${COLUMNS} FROM items i ${ACTIVE} WHERE i.id IN (SELECT value FROM json_each(?))`,
+		`SELECT ${COLUMNS}, (EXISTS (SELECT 1 ${CONFIRMED}) OR (${STATUS_READ})) AS known
+		   FROM items i ${ACTIVE} WHERE i.id IN (SELECT value FROM json_each(?))`,
 	).bind(JSON.stringify(ids)).all<Row>();
 	if (!results.length) return [];
 	const targets = results.map(article);
 	const now = Date.now();
 	const history = await priorReads(db, now);
 	const matches = targets.map(target => {
-		// A read target is known coverage but cannot establish its own baseline.
-		const reads = history.filter(read => read.credit.itemId === target.credit.itemId || sameStory(target, read));
-		const first = reads.find(read => read.credit.itemId !== target.credit.itemId);
+		// A read target is known even outside the history cap, but cannot be its own baseline.
+		const reads = history.filter(read => read.credit.itemId !== target.credit.itemId && sameStory(target, read));
+		const first = reads[0];
+		if (target.known) reads.push(target);
 		return { target, reads, first };
 	});
 	const peers = await peerPool(db, matches.filter(m => m.first).map(m => m.target), now);
