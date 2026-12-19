@@ -159,11 +159,25 @@ export function createEditorial(ui: Adapter) {
 		}
 		return row;
 	}
-	function saveKey(url: string, story?: PickStory) {
-		// Email-only issues are stored under the same deep link returned on removal.
-		const address = http(url) || (story
-			? new URL('/?article=' + encodeURIComponent(ui.normalize(story.readerId)), ui.baseUrl).href : '');
-		return canonicalUrls.get(address) || address;
+	// This function runs in the serialized browser script. Match canonicalizeOutboundUrl
+	// in link-extraction.ts for comparison only, keeping the original save request intact.
+	const tracking = new Set([
+		'fbclid', 'gclid', 'mc_cid', 'mc_eid', 'ref', 'ref_src', 'ref_url', 'source', 'si', 's', 'igshid',
+		'mkt_tok', 'oly_enc_id', 'oly_anon_id', 'vero_id', 'trk', 'ck_subscriber_id', 'campaign_id', 'email_id',
+	]);
+	function saveKey(address: string) {
+		const checked = http(address);
+		if (!checked) return '';
+		const url = new URL(checked);
+		url.hostname = url.hostname.replace(/^www\./, '').replace(/\.$/, '');
+		url.hash = '';
+		for (const key of new Set(url.searchParams.keys())) {
+			const name = key.toLowerCase();
+			if (name.startsWith('utm_') || tracking.has(name)) url.searchParams.delete(key);
+		}
+		url.searchParams.sort();
+		url.pathname = url.pathname.replace(/\/+$/, '') || '/';
+		return canonicalUrls.get(url.href) || url.href;
 	}
 	function renderSave(control: any) {
 		const key = saveKey(control.dataset.saveUrl);
@@ -177,23 +191,26 @@ export function createEditorial(ui: Adapter) {
 		}
 	}
 	function save(url: string, label: string, story?: PickStory) {
+		// Email-only issues are stored under the same deep link returned on removal.
+		const address = url || (story
+			? new URL('/?article=' + encodeURIComponent(ui.normalize(story.readerId)), ui.baseUrl).href : '');
 		const control = button(label, async () => {
-			const key = saveKey(url, story);
+			const key = saveKey(address);
 			if (pendingSaves.has(key) || savedKeys.has(key)) return;
 			const owner = session;
 			pendingSaves.add(key);
 			updateSaves();
-			const saved = await ui.save(key, story).catch(() => false as const);
+			const saved = await ui.save(address, story).catch(() => false as const);
 			if (session !== owner) return;
 			pendingSaves.delete(key);
 			if (saved) {
-				const canonical = http(saved) || key;
+				const canonical = saveKey(saved) || key;
 				if (canonical !== key) canonicalUrls.set(key, canonical);
 				savedKeys.add(canonical);
 			}
 			updateSaves();
 		});
-		control.dataset.saveUrl = saveKey(url, story);
+		control.dataset.saveUrl = address;
 		control.dataset.saveLabel = label;
 		renderSave(control);
 		return control;

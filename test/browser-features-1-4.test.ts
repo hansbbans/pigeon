@@ -192,6 +192,22 @@ test('Best Links updates the replacement save button on failure and a successful
 	assert.equal(calls.filter(c => c.path === '/api/v1/saved').length, 2);
 });
 
+test('removing a Daily Edition link with referral parameters clears Saved in Best Links', async t => {
+	const { settle, get, view, list, database } = await browser(t);
+	database.prepare("UPDATE items SET original_url = ? WHERE id = 'issue-4'").run(url + '?ref=journal&utm_source=journal');
+	await view('edition');
+	control(list, 'Save for Later').dispatch('click');
+	await settle();
+	await view('best-links');
+	assert.equal(control(list, 'Saved').disabled, true);
+	await view('saved');
+	get('remove-saved-button').dispatch('click');
+	await settle();
+	assert.equal(get('app-toast').textContent, 'Removed from Read It Later');
+	await view('best-links');
+	assert.equal(control(list, 'Save').disabled, false);
+});
+
 for (const originalURL of [null, url + '?utm_source=journal#section']) {
 	test('removing a saved ' + (originalURL ? 'link' : 'local issue') + ' restores Save for Later in Daily Edition', async t => {
 		const { settle, get, view, list, calls, database } = await browser(t);
