@@ -26,6 +26,10 @@ export async function handleNativeApiRequest(request: Request, env: Env): Promis
 	// limit. The ranking implementation runs in the dedicated helper Worker
 	// and its SQLite-backed Durable Object; the original request and response
 	// stay opaque at this boundary.
+	if (path === '/api/v1/best-links') {
+		if (request.method !== 'GET') return methodError('GET');
+		return forwardRecommendations(request, env);
+	}
 	if (path === '/api/v1/recommendations') {
 		if (request.method !== 'GET') {
 			return new Response('Not found', { status: 404 });

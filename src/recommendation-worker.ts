@@ -1,5 +1,7 @@
 import { DurableObject } from 'cloudflare:workers';
 
+import { handleBestLinks } from './best-links';
+import { methodError } from './shared';
 import { ensureDatabaseSchema } from './migrations';
 import { handleRecommendations, RecommendationSessions } from './recommendations';
 import type { Env } from './types';
@@ -22,12 +24,15 @@ export class RecommendationEngine extends DurableObject<Env> {
 
 	async fetch(request: Request): Promise<Response> {
 		const url = new URL(request.url);
-		if (request.method !== 'GET' || url.pathname !== '/api/v1/recommendations') {
+		const bestLinks = url.pathname === '/api/v1/best-links';
+		if (bestLinks && request.method !== 'GET') return methodError('GET');
+		if (!bestLinks && (request.method !== 'GET' || url.pathname !== '/api/v1/recommendations')) {
 			return new Response('Not found', { status: 404 });
 		}
 
 		try {
 			await ensureDatabaseSchema(this.env);
+			if (bestLinks) return await handleBestLinks(request, this.env);
 			return await handleRecommendations(request, this.env, this.recommendationSessions);
 		} catch (error) {
 			console.error(
