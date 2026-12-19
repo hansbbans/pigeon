@@ -1,5 +1,6 @@
 import { DurableObject } from 'cloudflare:workers';
 
+import { handleStoryRead, storyTimelinePath } from './followed-stories';
 import { ensureDatabaseSchema } from './migrations';
 import { handleRecommendations, RecommendationSessions } from './recommendations';
 import type { Env } from './types';
@@ -22,12 +23,14 @@ export class RecommendationEngine extends DurableObject<Env> {
 
 	async fetch(request: Request): Promise<Response> {
 		const url = new URL(request.url);
-		if (request.method !== 'GET' || url.pathname !== '/api/v1/recommendations') {
+		const stories = url.pathname === '/api/v1/stories' || storyTimelinePath.test(url.pathname);
+		if (request.method !== 'GET' || (!stories && url.pathname !== '/api/v1/recommendations')) {
 			return new Response('Not found', { status: 404 });
 		}
 
 		try {
 			await ensureDatabaseSchema(this.env);
+			if (stories) return await handleStoryRead(url.pathname, this.env);
 			return await handleRecommendations(request, this.env, this.recommendationSessions);
 		} catch (error) {
 			console.error(

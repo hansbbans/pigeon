@@ -170,7 +170,7 @@ function rawTokens(value: string): string[] {
 	return normalized.match(TOKEN_PATTERN) ?? [];
 }
 
-function canonicalTokens(value: string): string[] {
+export function canonicalTokens(value: string): string[] {
 	const raw = rawTokens(value);
 	const canonical = raw.map(canonicalToken);
 	const result: string[] = [];
