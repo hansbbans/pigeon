@@ -152,6 +152,11 @@ targets:
         type: folder
         buildPhase: resources
         group: TranscriptFixtures
+      # Reader extraction HTML fixtures, shared with test/fixtures/reader.
+      - path: ../../test/fixtures/reader
+        type: folder
+        buildPhase: resources
+        group: ReaderFixtures
     dependencies:
       - target: PigeonReader
     settings:

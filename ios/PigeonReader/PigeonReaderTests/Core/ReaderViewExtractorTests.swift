@@ -411,9 +411,18 @@ private final class RecordingURLSchemeHandler: NSObject, WKURLSchemeHandler {
 	}
 }
 
+private final class ReaderFixturesBundleToken {}
+
 @MainActor
 struct ReaderViewDefuddleTests {
 	private static func fixture(_ name: String) throws -> String {
+		if let bundled = Bundle(for: ReaderFixturesBundleToken.self).url(
+			forResource: name,
+			withExtension: "html",
+			subdirectory: "reader",
+		) {
+			return try String(contentsOf: bundled, encoding: .utf8)
+		}
 		let repoRoot = URL(fileURLWithPath: #filePath)
 			.deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
 			.deletingLastPathComponent().deletingLastPathComponent()
