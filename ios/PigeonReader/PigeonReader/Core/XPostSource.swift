@@ -10,9 +10,16 @@ nonisolated enum XPostSource {
 		"twitter.com", "www.twitter.com", "mobile.twitter.com",
 	]
 
-	/// The API address for a link to a post (`/<handle>/status/<id>`, also
-	/// `/i/web/status/<id>`), or nil for any other link.
-	static func apiURL(for url: URL) -> URL? {
+	struct Post: Equatable, Sendable {
+		/// `https://x.com/<handle>/status/<id>`: the form Defuddle's X extractor
+		/// recognizes, whatever form the shared link took.
+		let url: URL
+		let apiURL: URL
+	}
+
+	/// The post a link points to (`/<handle>/status/<id>`, also `/statuses/`
+	/// and `/i/web/status/<id>`), or nil for any other link.
+	static func post(for url: URL) -> Post? {
 		guard let scheme = url.scheme?.lowercased(), scheme == "https" || scheme == "http",
 			var host = url.host?.lowercased() else {
 			return nil
@@ -30,7 +37,11 @@ nonisolated enum XPostSource {
 			isPostID(parts[2]) else {
 			return nil
 		}
-		return URL(string: "https://api.fxtwitter.com/\(parts[0])/status/\(parts[2])")
+		guard let postURL = URL(string: "https://x.com/\(parts[0])/status/\(parts[2])"),
+			let apiURL = URL(string: "https://api.fxtwitter.com/\(parts[0])/status/\(parts[2])") else {
+			return nil
+		}
+		return Post(url: postURL, apiURL: apiURL)
 	}
 
 	/// True when an API response describes a post. FxTwitter answers some

@@ -5,6 +5,7 @@ Branch `claude/x-articles`, worktree `~/code/pigeon-x-articles`. Report: Hans sh
 - [x] Live check: the save reached production (13:39 UTC, `extraction_state = pending`, no body). X answers the app's fetch with its "JavaScript is not available" page, so Defuddle's sync parse finds 0 words and every attempt fails.
 - [x] Defuddle 0.19.6 already renders X posts and X Articles from FxTwitter's JSON, but only in `parseAsync()` with network access. iOS now fetches `api.fxtwitter.com/<handle>/status/<id>` itself and hands the JSON to `parseAsync()` through a `fetch` that answers only that request (the extraction shell's CSP still blocks real requests).
 - [x] Tests: article fixture, short post, failed lookups, link matching (red before, green after); live run against the real post 5 of 5: 2,926 words, 24 headings, 13 images.
+- [x] Review fixes: Defuddle gets `x.com/<handle>/status/<id>` whatever form the link took (`/statuses/` gave 0 words before); a short link (t.co) that lands on a post reads the post; the test payload lives in the test file, so CI runs the iOS job when it changes.
 - [ ] PR, CI, merge. Then a TestFlight build so the phone picks up the stuck save on its next sweep.
 - [ ] Follow-up (not in this PR): the web app extracts saved links the same way and also fails on X posts.
 

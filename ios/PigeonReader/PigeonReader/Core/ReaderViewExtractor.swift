@@ -32,8 +32,8 @@ final class ReaderViewExtractor: NSObject, ReaderViewExtracting {
 		guard let destination = OutboundDestination(url: url) else {
 			throw ReaderViewError.invalidURL
 		}
-		if let apiURL = XPostSource.apiURL(for: destination.url) {
-			return try await extractXPost(url: destination.url, apiURL: apiURL)
+		if let post = XPostSource.post(for: destination.url) {
+			return try await extractXPost(post)
 		}
 
 		var request = URLRequest(url: destination.url)
@@ -47,6 +47,10 @@ final class ReaderViewExtractor: NSObject, ReaderViewExtracting {
 			let finalDestination = OutboundDestination(url: responseURL),
 			["http", "https"].contains(responseURL.scheme?.lowercased()) else {
 			throw ReaderViewError.invalidResponse
+		}
+		// A short link (t.co and the like) that lands on an X post.
+		if let post = XPostSource.post(for: finalDestination.url) {
+			return try await extractXPost(post)
 		}
 		guard 200..<300 ~= httpResponse.statusCode else {
 			throw ReaderViewError.httpStatus(httpResponse.statusCode)
@@ -64,8 +68,8 @@ final class ReaderViewExtractor: NSObject, ReaderViewExtracting {
 	/// X's own page is a JavaScript shell with nothing to read, so the post
 	/// comes from FxTwitter's API and Defuddle renders it: the whole article
 	/// when the post is an X Article, the post's text otherwise.
-	private func extractXPost(url: URL, apiURL: URL) async throws -> ReaderViewDocument {
-		var request = URLRequest(url: apiURL, timeoutInterval: 20)
+	private func extractXPost(_ post: XPostSource.Post) async throws -> ReaderViewDocument {
+		var request = URLRequest(url: post.apiURL, timeoutInterval: 20)
 		request.httpMethod = "GET"
 		request.setValue("application/json", forHTTPHeaderField: "Accept")
 		request.setValue("Pigeon Reader/1.0", forHTTPHeaderField: "User-Agent")
@@ -86,7 +90,7 @@ final class ReaderViewExtractor: NSObject, ReaderViewExtracting {
 		return try await extract(
 			html: "<!doctype html><html><head></head><body></body></html>",
 			title: nil,
-			baseURL: url,
+			baseURL: post.url,
 			xPostPayload: String(decoding: data, as: UTF8.self),
 		)
 	}
