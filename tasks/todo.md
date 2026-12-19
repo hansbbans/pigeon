@@ -401,3 +401,10 @@ Review. Reproduced all five initial regressions before the fix. Checked the rank
 - [x] Verify Worker, replay, web controls and iOS locally.
 
 Review note. Checked the same ranking with and without bodies, persisted page order across restart, feedback scope and undo, and the five-run discovery tests. The existing recommendations Durable Object keeps headline vectors local. No schema change or external model is required. Review caught flattened RSS sections, feed aliases in iOS, metadata-only web rows and asymmetric tracking links. Fixed all four. The Worker suite passed with 1,397 tests, the dedicated simulator passed 1,208 unit tests and the local web check covered 39 pages plus three feedback menu screenshots. Read-only historical replay had one meaningful read across six For You sessions, too little to claim an improvement.
+
+# Reader features — schema v20 (2026-12-19)
+
+- [x] Add storage for Daily Edition, What's Changed Since I Read This, Best Links Across Subscriptions and Follow Unfolding Stories.
+- [x] Verify fresh installs and v19 upgrades, including repeat startup and unchanged sync triggers.
+
+Review note. The v19 upgrade preserves existing tables, triggers and sync events. Fresh and upgraded schemas match. Five migration runs covered concurrent startup, rollback and retry. `npm run check` passed with two opt-in browser tests skipped and two moderate audit findings.
