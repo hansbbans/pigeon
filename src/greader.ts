@@ -28,8 +28,9 @@ function isMissingTableError(error: unknown, tableName: string): boolean {
 	return message.includes('no such table') && message.includes(tableName);
 }
 
-function isPigeonClient(request: Request): boolean {
-	return request.headers.has('X-Pigeon-Client');
+function contentOptions(request: Request) {
+	const client = request.headers.get('X-Pigeon-Client');
+	return { singleBody: client !== null, nativeIds: client?.startsWith('pigeon-web/') === true };
 }
 
 /**
@@ -765,7 +766,7 @@ interface ResponseItemBody {
 async function loadResponseItems(
 	rowids: number[],
 	env: Env,
-	options: { singleBody: boolean },
+	options: { singleBody: boolean; nativeIds: boolean },
 ): Promise<
 	Array<{
 		id: string;
@@ -879,8 +880,8 @@ async function loadResponseItems(
 					isPaywalled: paywallFlag(item.is_paywalled, item.html_content),
 					...readingLengthFields(item),
 					...savedMetadataFields(item, 'imageUrl'),
-					// Removing a saved item takes its UUID, never the reusable reader id.
-					...(item.feed_key === SAVED_FEED_KEY ? { nativeId: item.id } : {}),
+					// Pigeon needs the native ID for story follows and reading context.
+					...(options.nativeIds || item.feed_key === SAVED_FEED_KEY ? { nativeId: item.id } : {}),
 					...(item.has_transcript === 1 ? { hasTranscript: true } : {}),
 					...(item.original_url
 						? {
@@ -983,7 +984,7 @@ async function handleStreamItemContents(request: Request, env: Env): Promise<Res
 	if (rowids.length === 0) {
 		return Response.json(createItemsEnvelope([], 'user/-/state/com.google/reading-list'));
 	}
-	const responseItems = await loadResponseItems(rowids, env, { singleBody: isPigeonClient(request) });
+	const responseItems = await loadResponseItems(rowids, env, contentOptions(request));
 	return Response.json(createItemsEnvelope(responseItems, 'user/-/state/com.google/reading-list'));
 }
 
@@ -1030,14 +1031,15 @@ async function handleStreamContents(request: Request, url: URL, env: Env): Promi
 		excludeSaved: excludesSavedFeed(params),
 		env,
 	});
-	const singleBody = isPigeonClient(request);
+	const options = contentOptions(request);
+	const { singleBody } = options;
 	const rows = await rowsWithinBodyBudget(env, page.rows, singleBody ? 1 : 2);
 	const cutShort = rows.length < page.rows.length;
 	const continuation = cutShort ? continuationAfter(rows[rows.length - 1], stream) : page.continuation;
 	const items = await loadResponseItems(
 		rows.map((row) => row.rowid),
 		env,
-		{ singleBody },
+		options,
 	);
 
 	return Response.json({

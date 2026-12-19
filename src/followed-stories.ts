@@ -197,7 +197,7 @@ function timeline(row: StoryRow, pool: Awaited<ReturnType<typeof candidates>>, g
 		}
 	}
 	return {
-		story: { ...story, totalMatchesCount: events.length, newUpdatesCount, weeklyDigestReady },
+		story: { ...story, totalMatchesCount: events.length, latestUpdateAt: events.at(-1)?.receivedAt ?? null, newUpdatesCount, weeklyDigestReady },
 		generatedAt, sourcesCount: new Set(matches.map(item => item.feed_key)).size, articlesCount: events.length,
 		materialCount, recapCount: events.length - materialCount, openQuestions, events,
 	};
