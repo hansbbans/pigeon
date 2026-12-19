@@ -90,6 +90,31 @@ test('seed supplies clean title and anchors, stays visible outside the window on
 	assert.equal((await request('', 'POST', { fromItemId: 'missing' })).status, 404);
 });
 
+test('inactive seed items are indistinguishable from missing items even with explicit keywords', async () => {
+	const { add, request, json } = await fixture();
+	add('hidden', 'Aurora launches', 10, '', 'inactive');
+	for (const fromItemId of ['hidden', 'missing']) {
+		const response = await request('', 'POST', { fromItemId, keywords: ['Aurora'] });
+		assert.equal(response.status, 404);
+		assert.deepEqual(await response.json(), { error: 'Item not found' });
+	}
+	assert.deepEqual((await json()).stories, []);
+});
+
+test('seeds need meaningful anchors or explicit keywords, even with a custom title', async () => {
+	const { add, request, json } = await fixture();
+	for (const title of ['The', 'Subscribe', 'Weekly newsletter', 'FOR YOU', 'CLICK HERE']) {
+		add(title, title, 10, 'Subscribe to our newsletter. Read more.');
+		assert.equal((await request('', 'POST', { fromItemId: title })).status, 400, title);
+	}
+	assert.equal((await request('', 'POST', { fromItemId: 'The', title: 'Aurora project' })).status, 400);
+	assert.deepEqual((await json()).stories, []);
+	const seeded = await json('', 'POST', { fromItemId: 'The', keywords: ['Aurora'] });
+	assert.deepEqual(seeded.keywords, ['Aurora']);
+	const manual = await json('', 'POST', { title: 'day one' });
+	assert.deepEqual(manual.keywords, ['day one']);
+});
+
 test('chronological milestones, clean excerpts, attributed questions and cadence agree on both reads', async () => {
 	const { add, database, json, forwarded } = await fixture();
 	const story = await json('', 'POST', { title: 'Foldable phone', keywords: ['Apple', 'foldable', 'folding screen'] });
@@ -206,6 +231,37 @@ test('seed extraction retains names and product versions without newsletter fill
 	assert.ok(story.keywords.includes('New York Times'));
 	assert.ok(story.keywords.includes('GPT 5'));
 	assert.doesNotMatch(story.keywords.join(','), /newsletter|subscribe|weekly/i);
+});
+
+test('release-only counts an opening announcement once while retaining the origin label', async () => {
+	const { add, json, database } = await fixture();
+	const { id } = await json('', 'POST', { title: 'Aurora project', keywords: ['Aurora'], cadence: 'release_only' });
+	database.prepare('UPDATE followed_stories SET created_at = ?').run(ago(120));
+	add('launch', 'Aurora goes live', 60);
+	add('copy', 'Aurora goes live', 50, '', 'b');
+	const result = await json('/' + id + '/timeline');
+	assert.deepEqual(result.events.map(e => e.milestoneKind), ['origin', 'recap']);
+	assert.equal(result.story.newUpdatesCount, 1);
+	assert.deepEqual((await json()).stories[0], result.story);
+});
+
+test('resolved stories keep the timeline without new updates or weekly digests', async () => {
+	const { add, json, database } = await fixture();
+	const { id } = await json('', 'POST', { title: 'Aurora project', keywords: ['Aurora'], cadence: 'until_resolved' });
+	const path = '/' + id;
+	await json(path, 'PATCH', { status: 'resolved' });
+	database.prepare('UPDATE followed_stories SET created_at = ?, resolved_at = ?').run(ago(11_000), ago(60));
+	add('before', 'Aurora project', 90);
+	add('after', 'Aurora goes live', 30);
+	for (const cadence of ['until_resolved', 'weekly_edition', 'release_only', 'material_changes']) {
+		await json(path, 'PATCH', { cadence });
+		const result = await json(path + '/timeline');
+		assert.deepEqual(result.events.map(e => e.itemId), ['before', 'after']);
+		assert.equal(result.events[1].isNew, false);
+		assert.equal(result.story.newUpdatesCount, 0);
+		assert.equal(result.story.weeklyDigestReady, false);
+		assert.deepEqual((await json()).stories[0], result.story);
+	}
 });
 
 test('speculation and duplicate release coverage do not inflate release counts', async () => {

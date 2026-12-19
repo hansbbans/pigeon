@@ -1,5 +1,5 @@
 import { htmlToBoundedText } from './preview-text';
-import { canonicalTokens, extractTopicFeatures, MAX_TOPIC_EXCERPT_CHARS } from './topic-matching';
+import { canonicalTokens, extractTopicFeatures, isStopOrBoilerplateWord, MAX_TOPIC_EXCERPT_CHARS } from './topic-matching';
 
 const wrapper = /\b(?:unsubscribe|subscribe|newsletter|view (?:this )?in (?:your )?browser|manage preferences|sponsored by|what do you think|tell us what|forward to a friend|read more|click here|was this helpful)\b/i;
 const generic = /^(?:the|and|newsletter|daily|weekly|subscribe|unsubscribe|update[s]?|digest|edition|announce[sd]?|launch(?:es|ed)?|release[sd]?|unveils?|report[sd]?|says?|news|breaking|exclusive|available|officially|plans?|coming|next|big|company|expected|could|may|might|browser|tests?|reveals?|recap|analysis|opinion|still|gets?|learn|things?|find|know|take|tells?|sues?|challenges?)$/i;
@@ -34,7 +34,7 @@ export function extractStoryKeywords(title: string, excerpt: string): string[] {
 		}
 		let previous = '';
 		for (const word of words) {
-			const named = /[A-Z].*[A-Z]|[a-z][A-Z]|\p{L}\d/u.test(word);
+			const named = /[A-Z].*[A-Z]|[a-z][A-Z]|\p{L}\d/u.test(word) && !isStopOrBoilerplateWord(word.toLowerCase());
 			const version = previous && /^(?:\d{1,4}|[A-Z])$/.test(word);
 			if (generic.test(word) || (!named && !version && !extractTopicFeatures({ title: word }).size)) {
 				previous = '';
@@ -119,5 +119,5 @@ export function classifyArticle(article: ReturnType<typeof analyzeArticle>, seen
 	}
 	for (const { words } of article.evidence) for (const word of words) seen.add(word);
 	const milestoneKind = first ? 'origin' : launch ? 'release' : opinion ? 'perspective' : novel ? 'development' : 'recap';
-	return { milestoneKind, keyExcerpt };
+	return { milestoneKind, keyExcerpt, isRelease: launch };
 }

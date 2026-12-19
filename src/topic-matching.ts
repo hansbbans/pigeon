@@ -142,7 +142,7 @@ function canonicalToken(token: string): string {
 function uncachedCanonicalToken(token: string): string {
 	let normalized = token.normalize('NFKC').toLowerCase();
 	// Stop words like "this" and "does" must survive intact so isUsefulTopicToken can drop them.
-	if (STOP_WORDS.has(normalized) || BOILERPLATE_WORDS.has(normalized) || IRREGULAR_PLURAL_TOKENS.has(normalized)) {
+	if (isStopOrBoilerplateWord(normalized) || IRREGULAR_PLURAL_TOKENS.has(normalized)) {
 		return ALIAS_TO_CANONICAL.get(normalized) ?? normalized;
 	}
 	if (normalized.length >= 4 && normalized.endsWith('ies')) {
@@ -234,8 +234,12 @@ function learningTokens(article: TopicArticleText): string[] {
 	return canonicalTokens(text);
 }
 
+export function isStopOrBoilerplateWord(token: string): boolean {
+	return STOP_WORDS.has(token) || BOILERPLATE_WORDS.has(token);
+}
+
 function isUsefulTopicToken(token: string): boolean {
-	return token.length >= 3 && !STOP_WORDS.has(token) && !BOILERPLATE_WORDS.has(token) || SHORT_TOPIC_WORDS.has(token);
+	return token.length >= 3 && !isStopOrBoilerplateWord(token) || SHORT_TOPIC_WORDS.has(token);
 }
 
 // Dates, time estimates and generic words often survive wrapper removal.

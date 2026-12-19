@@ -90,20 +90,20 @@ export async function handleStoryMutation(request: Request, env: Env, id?: strin
 		return updated ? Response.json(storyFields(updated)) : missing();
 	}
 
-	let lead = '';
-	let subject = '';
 	if (typeof fromItemId === 'string') {
-		const seed = await env.DB.prepare(`SELECT subject, ${excerptSQL} AS excerpt FROM items i WHERE id = ?`)
+		const seed = await env.DB.prepare(`SELECT i.subject, ${excerptSQL} AS excerpt
+			FROM items i JOIN feeds f ON f.feed_key = i.feed_key WHERE i.id = ? AND f.is_active = 1`)
 			.bind(fromItemId).first<{ subject: string; excerpt: string }>();
 		if (!seed) return Response.json({ error: 'Item not found' }, { status: 404 });
-		subject = htmlToBoundedText(seed.subject) ?? '';
+		const subject = htmlToBoundedText(seed.subject) ?? '';
 		title ||= subject.slice(0, 120).replace(/[\uD800-\uDBFF]$/, '').trim();
-		lead = cleanExcerpt(seed.excerpt);
+		if (!keywords.length) keywords = extractStoryKeywords(subject, cleanExcerpt(seed.excerpt));
+	} else if (title && !keywords.length) {
+		keywords = extractStoryKeywords(title, '');
+		// Only an explicitly entered manual title can stand alone as an exact phrase.
+		if (!keywords.length && title.length <= 60 && storyTokens(title).length) keywords = [title];
 	}
 	if (!title) return invalid('A title is required');
-	if (!keywords.length) keywords = extractStoryKeywords(subject || title, lead);
-	// With no salient tokens, keep a short manual title as one exact phrase.
-	if (!keywords.length && title.length <= 60 && storyTokens(title).length) keywords = [title];
 	if (!keywords.length) return invalid('Supply at least one specific keyword');
 	// Count and insert in one statement so competing creations cannot exceed the cap.
 	const story = await env.DB.prepare(`INSERT INTO followed_stories
@@ -170,17 +170,19 @@ function timeline(row: StoryRow, pool: Awaited<ReturnType<typeof candidates>>, g
 	const since = toISO8601(story.lastViewedAt ?? story.createdAt);
 	const seen = new Set<string>();
 	const matches = pool.filter(item => item.id === story.seedItemId || (item.recent && item.matches(terms)));
+	let newUpdatesCount = 0;
 	const events = matches.map((item, index) => {
-		const { milestoneKind, keyExcerpt } = classifyArticle(item.analyze(), seen, index === 0);
+		const { milestoneKind, keyExcerpt, isRelease } = classifyArticle(item.analyze(), seen, index === 0);
+		const isMaterial = milestoneKind !== 'recap';
+		const isNew = story.status !== 'resolved' && item.received_at > since;
+		if (isNew && (story.cadence === 'release_only' ? isRelease : isMaterial)) newUpdatesCount++;
 		return {
 			itemId: item.id, readerId: googleReaderItemId(item.rowid), feedKey: item.feed_key,
 			source: item.source, title: item.subject, originalURL: item.original_url, receivedAt: item.received_at,
 			isRead: !!item.is_read, isStarred: !!item.is_starred, milestoneKind, keyExcerpt,
-			isMaterial: milestoneKind !== 'recap', isNew: item.received_at > since,
+			isMaterial, isNew,
 		};
 	});
-	const newUpdatesCount = events.filter(event => event.isNew &&
-		(story.cadence === 'release_only' ? event.milestoneKind === 'release' : event.isMaterial)).length;
 	const weeklyDigestReady = story.cadence === 'weekly_edition' && newUpdatesCount > 0 &&
 		Date.parse(generatedAt) - Date.parse(since) >= 7 * DAY_MS;
 	const materialCount = events.filter(event => event.isMaterial).length;
