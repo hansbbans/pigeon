@@ -1,4 +1,5 @@
 import PostalMime from 'postal-mime';
+import { storeExtractedLinksForItem } from './link-backfill';
 import type { Env } from './types';
 import { resolveFeedKey, resolveFeedDisplayName } from './normalize';
 import { applyRoutingRules } from './routing-rules';
@@ -192,7 +193,7 @@ export async function handleIncomingEmail(
 		const now = new Date().toISOString();
 		const iconUrl = getFaviconForEmail(fromAddress);
 
-		await env.DB.batch([
+		const results = await env.DB.batch<{ id: string }>([
 				env.DB.prepare(
 					`INSERT INTO feeds (feed_key, display_name, from_email, icon_url, site_url, first_seen_at, last_item_at, item_count)
 					 VALUES (?, ?, ?, ?, ?, ?, ?, 0)
@@ -225,7 +226,8 @@ export async function handleIncomingEmail(
 				 ON CONFLICT(message_id) DO UPDATE SET
 				   original_url = excluded.original_url,
 				   content_version = items.content_version + 1
-				 WHERE items.original_url IS NULL AND excluded.original_url IS NOT NULL`,
+				 WHERE items.original_url IS NULL AND excluded.original_url IS NOT NULL
+				 RETURNING id`,
 			).bind(
 				id,
 				feedKey,
@@ -248,6 +250,13 @@ export async function handleIncomingEmail(
 				 WHERE feed_key = ?`,
 			).bind(feedKey, feedKey, feedKey),
 		]);
+
+		// A conflict may fill in an older item's URL. Only an insert returns our new UUID.
+		if (results?.[1]?.results?.[0]?.id === id) {
+			await storeExtractedLinksForItem(env.DB, {
+				id, feedKey, html: storedHtml, receivedAt, feedSiteUrl: siteUrl, itemOriginalUrl: originalUrl,
+			}).catch(error => console.error('[Email] Link extraction failed', error instanceof Error ? error.message : String(error)));
+		}
 
 		console.log(
 			`Email stored | feed_key=${feedKey} subject="${storedSubject}" size=${size} content_size=${contentSize} message_id=${messageId}`,

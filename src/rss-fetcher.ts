@@ -7,6 +7,7 @@
  */
 
 import { fetchBoundedFeedResource } from './feed-network';
+import { storeItemLinks, type LinkItem } from './link-backfill';
 import { ensureDatabaseSchema } from './migrations';
 import { storedPaywallFlag } from './paywall';
 import {
@@ -38,8 +39,12 @@ export interface FeedToFetch {
 	conditional_checked_at?: string | null;
 	/** Newest stored item's publish time; absent for callers that do not schedule by cadence. */
 	last_item_at?: string | null;
+	/** An empty feed can use insert-only writes, without invalidating any scans. */
+	has_items?: number;
 	refresh_lease_token?: string | null;
 	queryReservation?: RefreshQueryReservation;
+	/** Cron pools changed items until every feed has had a chance to persist. */
+	queueLinkItem?: (item: LinkItem) => void;
 }
 
 /** Shared invocation allowance; reservations happen synchronously before D1 awaits. */
@@ -105,6 +110,7 @@ interface RssItemIdentity {
 }
 
 interface SuccessfulContent {
+	linkItems: Map<string, LinkItem>;
 	statements: D1PreparedStatement[];
 	format: FeedFormat | null;
 	siteUrl: string | null;
@@ -195,6 +201,7 @@ export async function buildRssItemStatements(
 		leaseToken?: string | null;
 		/** Receives each written item's `message_id`, in order. */
 		messageIds?: string[];
+		linkItems?: Map<string, LinkItem>;
 	} = {},
 ): Promise<D1PreparedStatement[]> {
 	assertBoundedIdentifier(feedKey, 'Feed key');
@@ -212,7 +219,7 @@ export async function buildRssItemStatements(
 		const sql = bufferedSql.replace('VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)', source);
 		const values = bufferedRows.flat();
 		if (options.leaseToken) values.push(feedKey, options.leaseToken);
-		statements.push(db.prepare(sql).bind(...values));
+		statements.push(db.prepare(options.linkItems ? sql + ' RETURNING id, message_id, received_at, original_url, content_version' : sql).bind(...values));
 		bufferedRows = [];
 	};
 	for (const item of items) {
@@ -295,16 +302,21 @@ export async function buildRssItemStatements(
 					media_kind, is_paywalled
 				) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`;
 
+		const receivedAt = item.pubDate || fallbackReceivedAt;
+		const itemOriginalUrl = boundedStoredUrl(originalUrl);
+		options.linkItems?.set(identity.messageId, {
+			id: identity.id, feedKey, html: content, receivedAt, feedSiteUrl: parsed.link, itemOriginalUrl,
+		});
 		const values = [
 			identity.id,
 			identity.messageId,
 			feedKey,
 			truncateUtf8(item.title, MAX_TEXT_METADATA_BYTES),
 			item.author ? truncateUtf8(item.author, MAX_TEXT_METADATA_BYTES) : null,
-			item.pubDate || fallbackReceivedAt,
+			receivedAt,
 			content,
 			textContent,
-			boundedStoredUrl(originalUrl),
+			itemOriginalUrl,
 			mediaKindForFeedItem(parsed.sourceUrl, originalUrl),
 			storedPaywallFlag(content),
 		];
@@ -314,6 +326,33 @@ export async function buildRssItemStatements(
 		if (!options.compactWrites) flushRows();
 	}
 	flushRows();
+	if (options.updateExisting && options.linkItems?.size) {
+		statements.unshift(...invalidateChangedLinks(db, feedKey, options.leaseToken, options.linkItems));
+	}
+	return statements;
+}
+
+// Compare against the old body in the same transaction as the upsert. Even if
+// extraction is deferred, changed articles are unscanned and unchanged ones keep their links.
+function invalidateChangedLinks(
+	db: D1Database, feedKey: string, leaseToken: string | null | undefined, linkItems: Map<string, LinkItem>,
+): D1PreparedStatement[] {
+	const statements: D1PreparedStatement[] = [];
+	const incoming = [...linkItems];
+	// Two parameters per item and two for lease ownership, within D1's 100.
+	const batchSize = 49;
+	for (let start = 0; start < incoming.length; start += batchSize) {
+		const chunk = incoming.slice(start, start + batchSize);
+		const changed = `SELECT i.id FROM (VALUES ${chunk.map(() => '(?, ?)').join(', ')}) incoming
+			JOIN items i ON i.message_id = incoming.column1
+			WHERE i.html_content IS NOT incoming.column2
+			${leaseToken ? 'AND EXISTS (SELECT 1 FROM feeds WHERE feed_key = ? AND refresh_lease_token = ?)' : ''}`;
+		const params = chunk.flatMap(([messageId, item]) => [messageId, item.html]);
+		if (leaseToken) params.push(feedKey, leaseToken);
+		for (const table of ['item_links', 'item_link_scans']) {
+			statements.push(db.prepare(`DELETE FROM ${table} WHERE item_id IN (${changed})`).bind(...params));
+		}
+	}
 	return statements;
 }
 
@@ -401,6 +440,7 @@ export async function fetchAndStoreRssFeed(env: Env, feed: FeedToFetch): Promise
 			});
 			return finalizeRefresh(env, feed, result, {
 				statements: [],
+				linkItems: new Map(),
 				format: null,
 				siteUrl: null,
 				etag: response.headers.get('ETag'),
@@ -443,16 +483,18 @@ export async function fetchAndStoreRssFeed(env: Env, feed: FeedToFetch): Promise
 		// Two entries with one identity would otherwise overwrite each other on every changed poll.
 		const items = deduplicateParsedItems(filteredItems);
 		const messageIds: string[] = [];
+		const linkItems = new Map<string, LinkItem>();
 		const statements = await buildRssItemStatements(
 			env.DB,
 			feed.feed_key,
 			{ link: parsed.link, sourceUrl: resource.finalUrl.href },
 			items,
 			attemptedAt,
-			{ updateExisting: true, compactWrites: true, leaseToken: feed.refresh_lease_token, messageIds },
+			{ updateExisting: feed.has_items !== 0, compactWrites: true, leaseToken: feed.refresh_lease_token, messageIds, linkItems },
 		);
 
 		const content: SuccessfulContent = {
+			linkItems,
 			statements,
 			format: parsed.format,
 			siteUrl: boundedStoredUrl(parsed.link ?? null),
@@ -758,10 +800,29 @@ async function persistRefresh(
 			return 'lease_lost';
 		}
 	}
-	const results = await env.DB.batch(statements);
+	const results = await env.DB.batch<{
+		id: string; message_id: string; received_at: string; original_url: string | null; content_version: number;
+	}>(statements);
 	const feedUpdateResult = results?.[statements.length - 1];
 	if (feedUpdateResult?.meta?.changes === 0) return 'lease_lost';
 	if (feedUpdateResult?.meta?.changes === 1) reservation?.finish();
+	if (content && results) {
+		const changed: LinkItem[] = [];
+		for (const result of results.slice(0, content.statements.length)) {
+			for (const row of result.results ?? []) {
+				const incoming = content.linkItems.get(row.message_id);
+				if (!incoming) continue;
+				const item = {
+					...incoming, id: row.id, receivedAt: row.received_at, itemOriginalUrl: row.original_url,
+					contentVersion: row.content_version,
+				};
+				if (feed.queueLinkItem) feed.queueLinkItem(item);
+				else changed.push(item);
+			}
+		}
+		await storeItemLinks(env.DB, changed, reservation?.budget)
+			.catch(error => console.error('[RSS Fetcher] Link extraction failed', error instanceof Error ? error.message : String(error)));
+	}
 	return 'saved';
 }
 

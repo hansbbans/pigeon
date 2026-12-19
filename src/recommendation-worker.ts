@@ -1,9 +1,11 @@
 import { DurableObject } from 'cloudflare:workers';
 
+import { handleBestLinks } from './best-links';
 import { handleDailyEdition } from './daily-edition';
 import { handleStoryRead, storyTimelinePath } from './followed-stories';
 import { ensureDatabaseSchema } from './migrations';
 import { handleRecommendations, RecommendationSessions } from './recommendations';
+import { methodError } from './shared';
 import { handleWhatsNew } from './whats-new';
 import type { Env } from './types';
 
@@ -25,6 +27,8 @@ export class RecommendationEngine extends DurableObject<Env> {
 
 	async fetch(request: Request): Promise<Response> {
 		const { pathname } = new URL(request.url);
+		const bestLinks = pathname === '/api/v1/best-links';
+		if (bestLinks && request.method !== 'GET') return methodError('GET');
 		const stories = pathname === '/api/v1/stories' || storyTimelinePath.test(pathname);
 		const recommendations = pathname === '/api/v1/recommendations';
 		if ((stories || recommendations) && request.method !== 'GET') {
@@ -33,6 +37,7 @@ export class RecommendationEngine extends DurableObject<Env> {
 
 		try {
 			await ensureDatabaseSchema(this.env);
+			if (bestLinks) return await handleBestLinks(request, this.env);
 			if (stories) return await handleStoryRead(pathname, this.env);
 			if (recommendations) return await handleRecommendations(request, this.env, this.recommendationSessions);
 			if (pathname === '/api/v1/edition' || pathname === '/api/v1/edition/complete') {

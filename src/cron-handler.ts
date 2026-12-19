@@ -1,6 +1,8 @@
 /** Durable, fair, bounded scheduler for external feed refreshes. */
 
 import { runYouTubeDurationBackfill } from './item-metadata-backfill';
+import { MAX_LINK_HTML } from './link-extraction';
+import { runItemLinkBackfill, storeItemLinks, type LinkItem } from './link-backfill';
 import { runPaywallFlagBackfill } from './paywall-backfill';
 import { fetchAndStoreRssFeed, RefreshQueryBudget, type FeedToFetch } from './rss-fetcher';
 import { safeHost, selectFeedsFairly } from './refresh-policy';
@@ -108,6 +110,16 @@ export async function handleCronTrigger(env: Env): Promise<void> {
 	// Reserve the three latest-schema checks performed by a cold Worker isolate.
 	const budget = new RefreshQueryBudget(47);
 	const leased: RefreshCandidate[] = [];
+	// Keep optional link writes behind refresh, push and existing maintenance.
+	// Overflow stays unmarked for the regular newest-first scan.
+	const newItems: LinkItem[] = [];
+	let remainingChars = 200_000;
+	const queueLinkItem = (item: LinkItem) => {
+		const html = item.html.slice(0, MAX_LINK_HTML);
+		if (newItems.length >= 15 || html.length > remainingChars) return;
+		newItems.push({ ...item, html });
+		remainingChars -= html.length;
+	};
 	try {
 		if (await runDailyRetention(env.DB, now, budget)) {
 			console.log(`[Cron] Completed daily retention for ${utcDay(now)}`);
@@ -119,7 +131,8 @@ export async function handleCronTrigger(env: Env): Promise<void> {
 		if (!budget.reserve(1)) return;
 		const { results } = await env.DB.prepare(
 			`SELECT feed_key, source_url, site_url, etag, last_modified, fetch_interval_minutes,
-			        consecutive_failures, content_hash, conditional_checked_at, next_fetch_at, last_item_at
+			        consecutive_failures, content_hash, conditional_checked_at, next_fetch_at, last_item_at,
+			        EXISTS (SELECT 1 FROM items i WHERE i.feed_key = feeds.feed_key) AS has_items
 			 FROM feeds
 			 WHERE source_type = 'rss'
 			   AND is_active = 1
@@ -180,7 +193,7 @@ export async function handleCronTrigger(env: Env): Promise<void> {
 			console.log(`[Cron] Refreshing ${leased.length} feeds with bounded host concurrency`);
 			await runWithRefreshLimits(leased, async (feed) => {
 				try {
-					const result = await fetchAndStoreRssFeed(env, feed);
+					const result = await fetchAndStoreRssFeed(env, { ...feed, queueLinkItem });
 					if (result.outcome === 'budget_deferred') console.log(`[Cron] Deferred ${feed.feed_key} to preserve the query budget`);
 					return result;
 				} finally {
@@ -215,6 +228,13 @@ export async function handleCronTrigger(env: Env): Promise<void> {
 		if (flagged) console.log(`[Cron] Stored paywall flags for ${flagged} articles`);
 	} catch (error) {
 		console.error('[Cron] Paywall flag backfill failed', error instanceof Error ? error.message : String(error));
+	}
+	try {
+		await storeItemLinks(env.DB, newItems, budget);
+		const scanned = await runItemLinkBackfill(env.DB, budget);
+		if (scanned) console.log(`[Cron] Scanned links for ${scanned} articles`);
+	} catch (error) {
+		console.error('[Cron] Link backfill failed', error instanceof Error ? error.message : String(error));
 	}
 }
 
