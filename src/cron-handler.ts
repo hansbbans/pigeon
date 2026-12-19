@@ -131,7 +131,8 @@ export async function handleCronTrigger(env: Env): Promise<void> {
 		if (!budget.reserve(1)) return;
 		const { results } = await env.DB.prepare(
 			`SELECT feed_key, source_url, site_url, etag, last_modified, fetch_interval_minutes,
-			        consecutive_failures, content_hash, conditional_checked_at, next_fetch_at, last_item_at
+			        consecutive_failures, content_hash, conditional_checked_at, next_fetch_at, last_item_at,
+			        EXISTS (SELECT 1 FROM items i WHERE i.feed_key = feeds.feed_key) AS has_items
 			 FROM feeds
 			 WHERE source_type = 'rss'
 			   AND is_active = 1

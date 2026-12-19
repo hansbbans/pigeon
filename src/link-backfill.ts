@@ -8,6 +8,7 @@ export interface LinkItem {
 	feedKey: string;
 	html: string;
 	receivedAt: string;
+	contentVersion?: number;
 	feedSiteUrl?: string | null;
 	itemOriginalUrl?: string | null;
 }
@@ -20,7 +21,7 @@ export async function storeExtractedLinksForItem(db: D1Database, item: LinkItem)
 export async function storeItemLinks(db: D1Database, items: LinkItem[], budget?: RefreshQueryBudget) {
 	if (!items.length || (budget && !budget.reserve(2))) return { scanned: 0, inserted: 0 };
 	const articles = items.map(item => ({
-		id: item.id, feed: item.feedKey, time: item.receivedAt,
+		id: item.id, feed: item.feedKey, time: item.receivedAt, version: item.contentVersion ?? 0,
 		links: extractArticleLinks(item).map(link => ({ ...link, id: crypto.randomUUID() })),
 	}));
 	const batches = articles.some(article => article.links.length) ? batchJsonArrayByBytes(articles) : [];
@@ -30,21 +31,24 @@ export async function storeItemLinks(db: D1Database, items: LinkItem[], budget?:
 		batches.splice(1);
 		articles.length = batches[0].length;
 	}
+	// An RSS refresh can replace the body between a scan and these writes.
+	// Guard both links and markers so a delayed scan cannot restore stale links.
+	const currentItem = `JOIN items i ON i.id = a.value ->> 'id' AND i.content_version = a.value ->> 'version'`;
 	const writes = batches.map(({ json }) => db.prepare(
 		`INSERT OR IGNORE INTO item_links
 		 (id, item_id, feed_key, canonical_url, raw_url, domain, anchor_text, context_snippet, is_sponsored, received_at)
 		 SELECT l.value ->> 'id', a.value ->> 'id', a.value ->> 'feed',
 		        l.value ->> 'canonicalUrl', l.value ->> 'rawUrl', l.value ->> 'domain',
 		        l.value ->> 'anchorText', l.value ->> 'contextSnippet', l.value ->> 'isSponsored', a.value ->> 'time'
-		 FROM json_each(?) a, json_each(a.value, '$.links') l`,
+		 FROM json_each(?) a ${currentItem}, json_each(a.value, '$.links') l`,
 	).bind(json));
 	writes.push(db.prepare(
 		`INSERT OR REPLACE INTO item_link_scans (item_id, scanned_at)
-		 SELECT value, ? FROM json_each(?)`,
-	).bind(new Date().toISOString(), JSON.stringify(articles.map(item => item.id))));
+		 SELECT i.id, ? FROM json_each(?) a ${currentItem}`,
+	).bind(new Date().toISOString(), JSON.stringify(articles.map(({ id, version }) => ({ id, version })))));
 	const results = await db.batch(writes);
 	const inserted = results.slice(0, -1).reduce((sum, result) => sum + result.meta.changes, 0);
-	return { inserted, scanned: articles.length };
+	return { inserted, scanned: results.at(-1)!.meta.changes };
 }
 
 export async function runItemLinkBackfill(db: D1Database, budget: RefreshQueryBudget): Promise<number> {
@@ -68,7 +72,7 @@ export async function scanRecentItems(
 		 ), sized AS (
 		   SELECT id, SUM(size) OVER (ORDER BY received_at DESC, id) AS total FROM candidates
 		 )
-		 SELECT i.id, i.feed_key AS feedKey, i.received_at AS receivedAt, i.original_url AS itemOriginalUrl,
+		 SELECT i.id, i.content_version AS contentVersion, i.feed_key AS feedKey, i.received_at AS receivedAt, i.original_url AS itemOriginalUrl,
 		        f.site_url AS feedSiteUrl, SUBSTR(i.html_content, 1, ?) AS html
 		 FROM sized JOIN items i ON i.id = sized.id JOIN feeds f ON f.feed_key = i.feed_key
 		 WHERE sized.total <= ?`,

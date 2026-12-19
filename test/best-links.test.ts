@@ -5,7 +5,7 @@ import { generateApiToken } from '../src/api-auth';
 import { handleBestLinks } from '../src/best-links';
 import { handleCronTrigger } from '../src/cron-handler';
 import { handleIncomingEmail } from '../src/email-handler';
-import { runItemLinkBackfill, storeExtractedLinksForItem } from '../src/link-backfill';
+import { runItemLinkBackfill, storeExtractedLinksForItem, storeItemLinks, type LinkItem } from '../src/link-backfill';
 import { canonicalizeOutboundUrl, extractArticleLinks } from '../src/link-extraction';
 import { handleNativeApiRequest } from '../src/native-api';
 import { fetchAndStoreRssFeed, RefreshQueryBudget } from '../src/rss-fetcher';
@@ -39,6 +39,16 @@ test('rejects credentials, excessive length, redirects, newsletter actions and s
 	}
 });
 
+test('rejects shorteners and nested account actions while keeping editorial slugs', () => {
+	for (const path of [
+		'tinyurl.com/test', 'ow.ly/a', 'buff.ly/b', 'rb.gy/c', 'is.gd/d', 'goo.gl/e', 'shorturl.at/f',
+		'rebrand.ly/g', 'snip.ly/h', 'dlvr.it/i', 'ift.tt/j', 'trib.al/k', 'www.tinyurl.com/l',
+		'a.com/account/unsubscribe?token=123', 'a.com/email/preferences', 'a.com/user/manage-subscription',
+		'a.com/opt-out', 'a.com/legal/privacy-policy/', 'a.com/terms-of-service',
+	]) assert.equal(canonicalizeOutboundUrl('https://' + path), null, path);
+	assert.ok(canonicalizeOutboundUrl('https://nottinyurl.com/news/privacy-policy-changes'));
+});
+
 test('extracts local context, removes navigation, ignores hidden markup and deduplicates canonical links', () => {
 	const links = extractArticleLinks({
 		itemOriginalUrl: 'https://www.writer.org/issue?utm_medium=email', feedSiteUrl: 'https://writer.org/',
@@ -59,6 +69,22 @@ test('sponsor cues are scoped to headings, paragraphs, anchors and destinations'
 		<p>Our editorial pick ${anchor(post + '/2')}</p><p>${anchor(post + '/3')} — use code DEAL</p>
 		<p>${anchor(post + '/4', 'Paid partner')}</p><p>${anchor(post + '?ref=affiliate')}</p>`;
 	assert.deepEqual(extractArticleLinks({ html }).map(l => l.isSponsored), [true, false, true, true, true]);
+});
+
+test('sponsorship attributes apply only to the tagged anchor', () => {
+	const html = `<a rel="sponsored" href="${post}/1">A</a>
+		<a href="${post}/2" rel='nofollow SPONSORED noopener'>B</a>
+		<a data-sponsored="true" href="${post}/3">C</a>
+		<a data-sponsored="false" rel="unsponsored" href="${post}/4">D</a>`;
+	assert.deepEqual(extractArticleLinks({ html }).map(l => l.isSponsored), [true, true, true, false]);
+});
+
+test('standalone sponsor labels cover one block and stop at headings and double breaks', () => {
+	const html = `<p>Sponsored by</p><p>${anchor(post + '/1')}</p><p>${anchor(post + '/2')}</p>
+		<h3>Together with Acme</h3><p>${anchor(post + '/3')}<br><br>${anchor(post + '/4')}</p>
+		Sponsored by ${anchor(post + '/5')}<br />   <br/>${anchor(post + '/6')}
+		<p>Sponsored by</p><h3>Reading</h3><p>${anchor(post + '/7')}</p>`;
+	assert.deepEqual(extractArticleLinks({ html }).map(l => l.isSponsored), [true, false, true, false, true, false, false]);
 });
 
 test('bounds input, canonical links, label and context even for a large digest', () => {
@@ -88,7 +114,8 @@ function setup() {
 		assert.equal(response.status, 200);
 		return response.json() as Promise<{ generatedAt: string; windowDays: number; minSources: number; links: Array<{
 			canonicalUrl: string; title: string; score: number; recommendationCount: number; firstLinkedBy: object;
-			firstLinkedAt: string; lastLinkedAt: string; isSaved: boolean; citations: Array<{ contextSnippet: string }>;
+			firstLinkedAt: string; lastLinkedAt: string; isSaved: boolean;
+			citations: Array<{ itemId: string; itemTitle: string; anchorText: string; contextSnippet: string }>;
 		}> }>;
 	};
 	const count = (table: string) => Number(database.prepare('SELECT COUNT(*) AS n FROM ' + table).get()!.n);
@@ -135,6 +162,30 @@ test('first load ranks distinct publications, includes writer context and leaves
 	assert.equal((await get()).links[0].isSaved, false);
 	database.exec("UPDATE feeds SET is_active = 0 WHERE feed_key = 'a'");
 	assert.equal((await get()).links[0].recommendationCount, 2);
+});
+
+test('a popular link keeps exact votes and dates with only the first and eight latest bounded citations', async t => {
+	const { database, get, ago } = setup();
+	t.after(() => database.close());
+	database.prepare(`WITH RECURSIVE numbers(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM numbers WHERE n < 4000)
+		INSERT INTO items (id, message_id, feed_key, subject, html_content, received_at)
+		SELECT printf('%04d', n), n, CASE n WHEN 1 THEN 'a' WHEN 2 THEN 'b' ELSE 'c' END,
+		       ?, '', CASE WHEN n <= 2 THEN ? ELSE ? END FROM numbers`).run('s'.repeat(500), ago(5), ago(1));
+	database.prepare(`INSERT INTO item_links
+		(id, item_id, feed_key, canonical_url, raw_url, domain, anchor_text, context_snippet, received_at)
+		SELECT id, id, feed_key, ?, ?, 'example.org', ?, ?, received_at FROM items`)
+		.run(post, post, 'a'.repeat(500), 'c'.repeat(500));
+	const [link] = (await get()).links;
+	assert.equal(link.recommendationCount, 3);
+	assert.equal(link.firstLinkedAt, ago(5));
+	assert.equal(link.lastLinkedAt, ago(1));
+	assert.deepEqual(link.firstLinkedBy, { feedKey: 'a', source: 'Alpha', itemId: '0001', itemTitle: 's'.repeat(200) });
+	assert.deepEqual(link.citations.map(c => c.itemId), ['0001', '3993', '3994', '3995', '3996', '3997', '3998', '3999', '4000']);
+	for (const citation of link.citations) {
+		assert.equal(citation.itemTitle.length, 200);
+		assert.equal(citation.anchorText.length, 160);
+		assert.equal(citation.contextSnippet.length, 280);
+	}
 });
 
 test('recent affinity changes which equally popular link wins before applying limit', async t => {
@@ -194,8 +245,8 @@ test('cron reserves three statements, fits the newest bodies and marks empty art
 	assert.equal(count('item_links'), 1);
 });
 
-test('email and RSS index inserts only and keep ingesting when link writes fail', async t => {
-	const { database, count, env } = setup();
+test('RSS replaces stale links, email ignores duplicates and both tolerate indexing failures', async t => {
+	const { database, count, env, ago, get } = setup();
 	t.after(() => database.close());
 	const deliver = (id: string, html: string) => handleIncomingEmail({
 		from: 'writer@example.com', to: 'pigeon@example.com',
@@ -215,17 +266,36 @@ test('email and RSS index inserts only and keep ingesting when link writes fail'
 		`<rss version="2.0"><channel><title>Blog</title><link>https://writer.example.com/</link>${items}</channel></rss>`,
 		{ headers: { 'Content-Type': 'application/rss+xml' } },
 	));
-	const refresh = async (guid: string, url: string) => {
+	const refresh = async (guid: string, url: string, queueLinkItem?: (item: LinkItem) => void) => {
 		items = `<item><guid>${guid}</guid><title>New</title><link>https://writer.example.com/${guid}</link>
-			<description><![CDATA[${anchor(url)}]]></description></item>`;
-		const result = await fetchAndStoreRssFeed(env, { feed_key: 'b', source_url: source, etag: null, last_modified: null });
+			<pubDate>${new Date(ago(1)).toUTCString()}</pubDate><description><![CDATA[${anchor(url)}]]></description></item>`;
+		const result = await fetchAndStoreRssFeed(env, { feed_key: 'b', source_url: source, etag: null, last_modified: null, queueLinkItem });
 		assert.equal(result.outcome, 'success');
 	};
-	await refresh('one', post);
-	await refresh('one', post + '/changed');
+	const rssLinks = async () => {
+		const { links } = await get('?minSources=1');
+		return links.map(l => l.canonicalUrl).filter(url => url !== post);
+	};
+	await refresh('one', post + '/old');
+	assert.deepEqual(await rssLinks(), [post + '/old']);
+	await refresh('one', post + '/new');
+	assert.deepEqual(await rssLinks(), [post + '/new']);
+	const linkId = () => database.prepare("SELECT id FROM item_links WHERE feed_key = 'b'").get()?.id;
+	const indexed = linkId();
+	await refresh('one', post + '/new');
+	assert.equal(linkId(), indexed, 'an unchanged poll keeps the previous scan');
+	const pending: LinkItem[] = [];
+	await refresh('one', post + '/queued', item => pending.push(item));
+	assert.equal(pending.length, 1);
+	assert.equal(count('item_links'), 1);
+	assert.equal(count('item_link_scans'), 1);
+	await refresh('one', post + '/latest', () => {});
+	assert.deepEqual(await storeItemLinks(env.DB, pending), { inserted: 0, scanned: 0 });
+	assert.deepEqual(await rssLinks(), [post + '/latest']);
 	assert.equal(count('item_links'), 2);
 	assert.equal(count('item_link_scans'), 2);
-	database.exec('DROP TABLE item_link_scans');
+	database.exec(`CREATE TRIGGER reject_marker BEFORE INSERT ON item_link_scans
+		BEGIN SELECT RAISE(ABORT, 'marker write failed'); END`);
 	const errors = t.mock.method(console, 'error', () => {});
 	await deliver('second', anchor(post));
 	await refresh('two', post);

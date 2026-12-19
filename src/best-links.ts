@@ -21,6 +21,7 @@ interface RankedCitation extends Citation {
 	domain: string;
 	recommendationCount: number;
 	score: number;
+	firstLinkedAt: string;
 	lastLinkedAt: string;
 }
 
@@ -89,21 +90,28 @@ export async function handleBestLinks(request: Request, env: Env, now = new Date
 		   WHERE il.received_at BETWEEN ? AND ? AND il.is_sponsored = 0
 		     AND f.is_active = 1 AND ${notSavedFeedSql('f.source_type')} AND f.feed_key <> ?
 		 ), votes AS (
-		   SELECT canonical_url, feed_key, MAX(received_at) AS latest
+		   SELECT canonical_url, feed_key, MIN(received_at) AS earliest, MAX(received_at) AS latest
 		   FROM eligible GROUP BY canonical_url, feed_key
 		 ), ranked AS (
-		   SELECT canonical_url, COUNT(*) AS recommendationCount, MAX(latest) AS lastLinkedAt,
+		   SELECT canonical_url, COUNT(*) AS recommendationCount, MIN(earliest) AS firstLinkedAt, MAX(latest) AS lastLinkedAt,
 		          COUNT(*) + AVG(COALESCE(events * 1.0 / (events + 5), 0)) AS score
 		   FROM votes LEFT JOIN affinity USING (feed_key)
 		   GROUP BY canonical_url HAVING COUNT(*) >= ?
 		   ORDER BY score DESC, lastLinkedAt DESC, canonical_url LIMIT ?
+		 ), citations AS (
+		   SELECT r.*, e.id,
+		          ROW_NUMBER() OVER (PARTITION BY canonical_url ORDER BY received_at DESC, id DESC) AS newest,
+		          ROW_NUMBER() OVER (PARTITION BY canonical_url ORDER BY received_at, id) AS oldest
+		   FROM ranked r JOIN eligible e USING (canonical_url)
 		 )
-		 SELECT r.canonical_url AS canonicalUrl, il.domain, r.score, r.recommendationCount, r.lastLinkedAt,
-		        i.id AS itemId, il.feed_key AS feedKey, ${FEED_TITLE_SQL} AS source, i.subject AS itemTitle,
-		        il.received_at AS receivedAt, il.anchor_text AS anchorText, il.context_snippet AS contextSnippet
-		 FROM ranked r JOIN eligible e USING (canonical_url)
-		 JOIN item_links il ON il.id = e.id JOIN items i ON i.id = il.item_id JOIN feeds f ON f.feed_key = il.feed_key
-		 ORDER BY r.score DESC, r.lastLinkedAt DESC, r.canonical_url, il.received_at, i.id`,
+		 SELECT c.canonical_url AS canonicalUrl, il.domain, c.score, c.recommendationCount, c.firstLinkedAt, c.lastLinkedAt,
+		        i.id AS itemId, il.feed_key AS feedKey, ${FEED_TITLE_SQL} AS source, SUBSTR(i.subject, 1, 200) AS itemTitle,
+		        il.received_at AS receivedAt, SUBSTR(il.anchor_text, 1, 160) AS anchorText,
+		        SUBSTR(il.context_snippet, 1, 280) AS contextSnippet
+		 FROM citations c JOIN item_links il ON il.id = c.id
+		 JOIN items i ON i.id = il.item_id JOIN feeds f ON f.feed_key = il.feed_key
+		 WHERE c.newest <= 8 OR c.oldest = 1
+		 ORDER BY c.score DESC, c.lastLinkedAt DESC, c.canonical_url, c.oldest`,
 	).bind(new Date(now.getTime() - 30 * DAY).toISOString(), generatedAt, since, generatedAt, SAVED_FEED_KEY, minSources, limit)
 		.all<RankedCitation>();
 
@@ -115,12 +123,12 @@ export async function handleBestLinks(request: Request, env: Env, now = new Date
 		groups.set(row.canonicalUrl, group);
 	}
 	const links = [...groups.values()].map(rows => {
-		const { canonicalUrl, domain, recommendationCount, score, lastLinkedAt, receivedAt, feedKey, source, itemId, itemTitle } = rows[0];
+		const { canonicalUrl, domain, recommendationCount, score, firstLinkedAt, lastLinkedAt, feedKey, source, itemId, itemTitle } = rows[0];
 		const citations = rows.map(({ itemId, feedKey, source, itemTitle, receivedAt, anchorText, contextSnippet }) =>
 			({ itemId, feedKey, source, itemTitle, receivedAt, anchorText, contextSnippet }));
 		return {
 			canonicalUrl, url: canonicalUrl, domain, title: displayTitle(canonicalUrl, domain, citations),
-			recommendationCount, firstLinkedAt: receivedAt, lastLinkedAt,
+			recommendationCount, firstLinkedAt, lastLinkedAt,
 			firstLinkedBy: { feedKey, source, itemId, itemTitle },
 			isSaved: saved.has(canonicalUrl), score, citations,
 		};
