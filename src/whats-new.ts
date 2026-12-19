@@ -100,6 +100,16 @@ function words(text: string) {
 	return new Set([...extractTopicFeatures({ title: text })].filter(token => !token.includes(' ')));
 }
 
+// Numbered headings describe the format, not the subject. Drop them from
+// both topic and model matching, but keep the original text for attribution.
+const NUMBERED_LABEL = /\b(?:(?:top|best|rank|ranking|list|part|day|step|week|chapter|issue|episode|season|volume|page)[\s#.-]*\d+(?:\.\d+)*|\d+\s+(?:ways|tips|reasons|things))\b/gi;
+
+function storyText(text: string) {
+	// "Atlas v12" and "Atlas version 12" become "Atlas 12". A bare
+	// number cannot become a product unless a specific name precedes it.
+	return text.slice(0, 400).replace(NUMBERED_LABEL, ' ').replace(/\b(?:version|v)[\s.-]*(?=\d)/gi, ' ');
+}
+
 function article(row: Row) {
 	const receivedAt = apiTimestamp(row.received_at)!;
 	const credit: Attribution = {
@@ -107,8 +117,8 @@ function article(row: Row) {
 		publishedAt: apiTimestamp(row.published_at) ?? receivedAt,
 	};
 	const parts = extractStorySentences(row.body);
-	const title = row.title.slice(0, 400);
-	const lead = parts.join(' ').slice(0, 400);
+	const title = storyText(row.title);
+	const lead = storyText(parts.join(' '));
 	const features = extractTopicFeatures({ title, text: lead });
 	const headline = words(title);
 	const terms = new Set([...features].filter(f => !f.includes(' ')));
@@ -126,12 +136,10 @@ function article(row: Row) {
 			// and GPT 5 together, without treating March 14 as a product.
 			const previous = tokens[i - 1];
 			if (/^\p{L}.*\d/u.test(token)) {
-				const code = token.toLowerCase().replace('-', '');
-				products.add(code);
-				if (code.length <= 3 && /^\p{Lu}/u.test(previous ?? '')) products.add(previous.toLowerCase() + code);
+				products.add(token.toLowerCase().replace('-', ''));
 			}
 			if (/^\d/.test(token) && /^\p{Lu}/u.test(previous ?? '') && !MONTH.test(previous)
-				&& terms.has(previous.toLowerCase())) products.add((previous + token).toLowerCase());
+				&& !BROAD.has(previous.toLowerCase()) && words(previous).size) products.add((previous + token).toLowerCase());
 		}
 	}
 	return {
@@ -153,7 +161,9 @@ function sameStory(a: Article, b: Article): boolean {
 	const shared = overlap(a.terms, b.terms);
 	const product = overlap(a.products, b.products);
 	if (!product && a.products.size && b.products.size) return false;
-	if (product && (shared >= 2 || [...a.products].some(p => b.products.has(p) && p.length >= 4))) return true;
+	// A model code needs a separate shared name or topic (e.g. Atlas for X7).
+	if (product && [...a.terms].some(term => b.terms.has(term) && !BROAD.has(term)
+		&& !a.products.has(term) && !b.products.has(term))) return true;
 	if (shared < 2) return false;
 	const titles = overlap(a.headline, b.headline);
 	if (overlap(a.names, b.names) && (titles >= 2 || shared >= 4)) return true;
@@ -222,7 +232,6 @@ function compare(reads: Article[], coverage: Article[]) {
 	for (const read of reads) for (const sentence of sentences(read)) known.add(sentence);
 	const repeatedItems: Attribution[] = [];
 	const candidates: { item: Article; sentence: Sentence; score: number }[] = [];
-	let contributingCount = 0;
 	for (const item of coverage) {
 		const lines = sentences(item);
 		if (!lines.length) continue;
@@ -233,10 +242,9 @@ function compare(reads: Article[], coverage: Article[]) {
 			const score = 1 - similarity + (concrete ? 0.4 : 0) + (sentence.kind === 'fact' ? 0 : 0.35);
 			return [{ item, sentence, score }];
 		});
-		if (fresh.length <= lines.length * 0.1) {
+		if (!fresh.length) {
 			repeatedItems.push(item.credit);
 		} else {
-			contributingCount++;
 			for (const sentence of lines) known.add(sentence);
 		}
 		candidates.push(...fresh);
@@ -257,7 +265,32 @@ function compare(reads: Article[], coverage: Article[]) {
 			newDevelopments.push({ ...item.credit, text: sentence.text, kind: sentence.kind });
 		}
 	}
+	const contributingCount = new Set(newDevelopments.map(bullet => bullet.itemId)).size;
 	return { newDevelopments, contributingCount, repeatedItems };
+}
+
+async function peerPool(db: D1Database, targets: Article[], now: number) {
+	if (!targets.length) return [];
+	// Windows ending at the same instant can share the newest 250 rows.
+	// Limit each distinct window before fetching the union of article bodies.
+	const windows = new Map<number, number>();
+	for (const { received } of targets) {
+		const from = Math.max(now - 21 * DAY, received - PEER_WINDOW);
+		const to = Math.min(now, received + PEER_WINDOW);
+		windows.set(to, Math.min(from, windows.get(to) ?? from));
+	}
+	const windowQuery = `SELECT * FROM (
+		SELECT i.rowid FROM items i ${ACTIVE}
+		 WHERE i.received_at BETWEEN ? AND ? AND i.content_pruned_at IS NULL AND i.is_read = 0
+		 ORDER BY i.received_at DESC, i.rowid DESC LIMIT ${POOL_LIMIT}
+	)`;
+	const bounds = [...windows].flatMap(([to, from]) => [new Date(from).toISOString(), new Date(to).toISOString()]);
+	const pool = await db.prepare(
+		`SELECT ${COLUMNS} FROM items i ${ACTIVE}
+		  WHERE i.rowid IN (${Array(windows.size).fill(windowQuery).join(' UNION ALL ')})
+		  ORDER BY i.received_at DESC, i.rowid DESC`,
+	).bind(...bounds).all<Row>();
+	return pool.results.map(article);
 }
 
 async function deltas(db: D1Database, ids: string[]) {
@@ -268,38 +301,28 @@ async function deltas(db: D1Database, ids: string[]) {
 	const targets = results.map(article);
 	const now = Date.now();
 	const history = await priorReads(db, now);
-	const matches = targets.map(target => ({
-		target, reads: history.filter(read => read.credit.itemId !== target.credit.itemId &&
-			read.received <= target.received && sameStory(target, read)),
-	}));
-	const matched = matches.filter(m => m.reads.length);
-	let peers: Article[] = [];
-	if (matched.length) {
-		const dates = matched.map(m => m.target.received);
-		const from = Math.max(now - 21 * DAY, Math.min(...dates) - PEER_WINDOW);
-		const to = Math.min(now, Math.max(...dates) + PEER_WINDOW);
-		const pool = await db.prepare(
-			`SELECT ${COLUMNS} FROM items i ${ACTIVE}
-			  WHERE i.received_at BETWEEN ? AND ? AND i.content_pruned_at IS NULL
-			  ORDER BY i.received_at DESC, i.rowid DESC LIMIT ${POOL_LIMIT}`,
-		).bind(new Date(from).toISOString(), new Date(to).toISOString()).all<Row>();
-		peers = pool.results.map(article);
-	}
+	const matches = targets.map(target => {
+		// A read target is known coverage but cannot establish its own baseline.
+		const reads = history.filter(read => read.credit.itemId === target.credit.itemId || sameStory(target, read));
+		const first = reads.find(read => read.credit.itemId !== target.credit.itemId);
+		return { target, reads, first };
+	});
+	const peers = await peerPool(db, matches.filter(m => m.first).map(m => m.target), now);
 	// Several badges can refer to the very same story. Compare its sentences
 	// once per request, preserving the chronological attribution order.
 	const comparisons = new Map<string, ReturnType<typeof compare>>();
-	return matches.map(({ target, reads }) => {
+	return matches.map(({ target, reads, first }) => {
 		const itemId = target.credit.itemId;
-		if (!reads.length) return { itemId, hasPriorReading: false, baseline: null, newDevelopments: [],
+		if (!first) return { itemId, hasPriorReading: false, baseline: null, newDevelopments: [],
 			contributingCount: 0, repeatedCount: 0, repeatedItems: [], summaryLine: null, isMostlyRepeated: false };
-		const first = reads[0];
 		const { title, source, originalURL } = first.credit;
 		const baseline = { itemId: first.credit.itemId, title, source, originalURL, readAt: first.readAt! };
 		const known = new Set(reads.map(r => r.credit.itemId));
 		const after = Date.parse(baseline.readAt);
-		const coverage = peers.filter(p => p.credit.itemId !== itemId && !known.has(p.credit.itemId)
-			&& p.received > after && Math.abs(p.received - target.received) <= PEER_WINDOW && sameStory(target, p));
-		coverage.push(target);
+		const coverage = peers.filter(p => Math.abs(p.received - target.received) <= PEER_WINDOW)
+			.slice(0, POOL_LIMIT)
+			.filter(p => p.credit.itemId !== itemId && p.received > after && sameStory(target, p));
+		if (!known.has(itemId)) coverage.push(target);
 		coverage.sort((a, b) => a.received - b.received || a.credit.itemId.localeCompare(b.credit.itemId));
 		const key = JSON.stringify([[...known], coverage.map(p => p.credit.itemId)]);
 		const result = comparisons.get(key) ?? compare(reads, coverage);

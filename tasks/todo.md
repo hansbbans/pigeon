@@ -1,13 +1,3 @@
-# What's changed since I read this (2026-12-19)
-
-Branch `claude/whats-new-api`. Worker API only, using the existing recommendation Durable Object and D1 schema.
-
-- [x] Route authenticated detail and batch requests, keeping credentials in the public Worker.
-- [x] Match prior reads and follow-up coverage, attribute new sentences and count repeats.
-- [x] Check both routes with local Workers and D1, exercise a 50-item batch and review the diff.
-
-Review fixed false matches on calendar dates, missed matches on short product codes and incomplete sentences at the excerpt boundary. The 250-read, 250-peer stress case used three queries after schema initialization. Integration and merge stay with the parent task.
-
 # CI lanes: Xcode Cloud first, the Mac as fallback (2026-12-19)
 
 Branch `claude/xcode-cloud-lane`, worktree `~/code/pigeon-xcode-cloud-lane`. Hans wants pull-request iOS checks to run on Xcode Cloud and fall back to the `pigeon-ci` Mac when Xcode Cloud gives no verdict (for example when the free hours run out). How it works: `CLAUDE.md`, "CI lanes".

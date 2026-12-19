@@ -1,10 +1,8 @@
 import * as assert from 'node:assert/strict';
 import { test, type TestContext } from 'node:test';
-import { build } from 'esbuild';
-import { Miniflare, convertV4MiniflareOptions } from 'miniflare';
 
 import { generateApiToken } from '../src/api-auth';
-import { handleNativeApiRequest } from '../src/native-api';
+import worker from '../src/index';
 import { extractStorySentences, handleWhatsNew } from '../src/whats-new';
 import { createSchemaDatabase, SqliteD1 } from './helpers/sqlite-d1';
 
@@ -51,7 +49,7 @@ function fixture(t: TestContext) {
 	async function request(path: string, method = 'GET', body?: string, auth = true, binding = true) {
 		const headers = new Headers({ cookie: 'session=test' });
 		if (auth) headers.set('authorization', 'GoogleLogin auth=pigeon/' + await generateApiToken(password));
-		return handleNativeApiRequest(new Request('https://pigeon.example' + path, { method, headers, body }),
+		return worker.fetch(new Request('https://pigeon.example' + path, { method, headers, body }),
 			(binding ? env : { ...env, RECOMMENDATIONS: undefined }) as never);
 	}
 	async function detail(id: string) {
@@ -163,6 +161,7 @@ test('value changes survive high overlap, repeats and developments are capped, b
 	assert.equal(delta.repeatedItems.length, 20);
 	assert.equal(delta.repeatedItems[0].itemId, ids.at(-1));
 	assert.equal(delta.newDevelopments.length, 5);
+	assert.equal(delta.contributingCount, 5);
 	assert.ok(delta.newDevelopments.every(b => b.text.includes('$51')));
 	limits.queries = 0;
 	assert.equal(Object.keys(await batch(ids)).length, 50);
@@ -186,41 +185,90 @@ test('both routes require credentials, validate methods and handle a missing bin
 	}
 });
 
-test('the public Worker forwards both requests through a real local RecommendationEngine binding', async t => {
-	async function bundle(entry: string) {
-		const result = await build({ entryPoints: [entry], bundle: true, write: false, format: 'esm',
-			external: ['cloudflare:*'], target: 'es2022' });
-		return result.outputFiles[0].text;
+test('later confirmed reads are known coverage even when the target arrived first', async t => {
+	const { article, event, detail, batch } = fixture(t);
+	article('early', 96, announcement, { read: true });
+	event('early', 'explicit_open', 94);
+	article('target', 72, pricing + ' ' + benchmark);
+	article('later', 48, pricing + ' ' + disagreement, { read: true });
+	event('later', 'active_reading', 42);
+	const delta = await detail('target');
+	assert.deepEqual(delta.newDevelopments.map(b => [b.itemId, b.text]), [['target', benchmark]]);
+	assert.equal(delta.contributingCount, 1);
+	assert.equal(delta.repeatedCount, 0);
+	const badges = await batch(['target', 'later']);
+	assert.equal(badges.target.newDevelopmentsCount, 1);
+	assert.equal(badges.target.baselineItemId, 'later');
+	assert.deepEqual((await detail('later')).newDevelopments.map(b => b.itemId), ['target']);
+});
+
+test('a newer batch target cannot crowd peers out of an older target’s window', async t => {
+	const { article, event, batch } = fixture(t);
+	article('read', 490, announcement, { read: true });
+	event('read', 'explicit_open', 480);
+	article('older', 460, pricing);
+	article('peer', 450, benchmark);
+	for (let i = 0; i < 250; i++) article('noise' + i, 10, '', { title: 'Tourist destinations' });
+	article('recent', 2, disagreement);
+	const alone = await batch(['older']);
+	assert.equal(alone.older.newDevelopmentsCount, 2);
+	const together = await batch(['recent', 'older']);
+	assert.deepEqual(together.older, alone.older);
+	assert.deepEqual(together.recent, (await batch(['recent'])).recent);
+});
+
+test('50 distinct windows fit the D1 parameter and query budgets', async t => {
+	const { article, event, batch, limits } = fixture(t);
+	article('read', 490, announcement, { read: true });
+	event('read', 'explicit_open', 480);
+	const ids = Array.from({ length: 50 }, (_, i) => 'item' + i);
+	for (const [i, id] of ids.entries()) article(id, 460 - i, pricing);
+	const single = await batch([ids[0]]);
+	limits.queries = 0;
+	const badges = await batch(ids);
+	assert.deepEqual(badges[ids[0]], single[ids[0]]);
+	assert.equal(Object.keys(badges).length, 50);
+	assert.ok(limits.queries <= 4);
+});
+
+test('one selected fact among nine repeats counts as a contribution in detail and batch', async t => {
+	const { article, event, detail, batch } = fixture(t);
+	article('read', 72, announcement, { read: true });
+	event('read', 'explicit_open', 70);
+	article('mixed', 48, (announcement + ' ').repeat(9) + pricing);
+	article('copy', 24, pricing);
+	const delta = await detail('mixed');
+	assert.deepEqual(delta.newDevelopments.map(b => b.itemId), ['mixed']);
+	assert.equal(delta.contributingCount, 1);
+	assert.deepEqual(delta.repeatedItems.map(i => i.itemId), ['copy']);
+	const badges = await batch(['mixed', 'copy']);
+	assert.equal(badges.mixed.isMostlyRepeated, false);
+	assert.equal(badges.copy.isMostlyRepeated, true);
+});
+
+test('numbered lists, sections and unqualified versions do not identify a story', async t => {
+	const { article, event, batch } = fixture(t);
+	const labels = ['Top 10', 'Top10', 'Best 5', '10 ways', 'Part 2', 'Day 3', 'Step 1', 'Week 4',
+		'Chapter 2', 'Issue 5', 'Episode 12', 'Version 12', 'v12.4', 'V 12', 'X1234'];
+	for (const label of labels) {
+		article('base-' + label, 48, '', { title: label + ' AI companies', read: true });
+		event('base-' + label, 'explicit_open', 44);
+		article(label, 12, '', { title: label + ' tourist destinations' });
 	}
-	const runtime = { modules: true, compatibilityDate: '2024-12-01' } as const;
-	const mf = new Miniflare(convertV4MiniflareOptions({ workers: [
-		{ ...runtime, name: 'pigeon', script: await bundle('src/index.ts'), bindings: { API_PASSWORD: password },
-			durableObjects: { RECOMMENDATIONS: { className: 'RecommendationEngine', scriptName: 'pigeon-recommendations', useSQLite: true } } },
-		{ ...runtime, name: 'pigeon-recommendations', script: await bundle('src/recommendation-worker.ts'), d1Databases: ['DB'],
-			durableObjects: { RECOMMENDATIONS: { className: 'RecommendationEngine', useSQLite: true } } },
-	] }));
-	t.after(() => mf.dispose());
-	const db = await mf.getD1Database('DB', 'pigeon-recommendations');
-	const { database } = createSchemaDatabase();
-	t.after(() => database.close());
-	const tables = database.prepare("SELECT sql FROM sqlite_schema WHERE type = 'table' AND name NOT LIKE 'sqlite_%'").all();
-	const version = database.prepare("SELECT value FROM _meta WHERE key = 'schema_version'").get()!.value;
-	await db.batch([
-		...tables.map(row => db.prepare(String(row.sql))),
-		db.prepare("INSERT INTO _meta VALUES ('schema_version', ?)").bind(version),
-		db.prepare("INSERT INTO feeds(feed_key,display_name) VALUES ('feed','Meridian News')"),
-		db.prepare(`INSERT INTO items(id, feed_key, subject, html_content, received_at, is_read)
-			VALUES ('a', 'feed', 'Atlas X7 launch', ?, ?, 1), ('b', 'feed', 'Atlas X7 follow-up', ?, ?, 0)`)
-			.bind(announcement, ago(18), pricing, ago(1)),
-	]);
-	const headers = { authorization: 'GoogleLogin auth=pigeon/' + await generateApiToken(password) };
-	const url = 'https://pigeon.example';
-	const detail = await mf.dispatchFetch(url + detailPath('b'), { headers });
-	assert.equal(detail.status, 200);
-	assert.equal((await detail.json()).newDevelopments[0].text, pricing);
-	const batch = await mf.dispatchFetch(url + batchPath, { headers, method: 'POST', body: JSON.stringify({ itemIds: ['a', 'b'] }) });
-	assert.equal(batch.status, 200);
-	assert.equal((await batch.json()).items.b.baselineItemId, 'a');
+	assert.deepEqual(await batch(labels), {});
+});
+
+test('a named product still distinguishes versions and counts multiple bullets once', async t => {
+	const { article, event, detail } = fixture(t);
+	article('base', 48, '', { title: 'Atlas version 12 announced', read: true });
+	event('base', 'explicit_open', 44);
+	article('other', 20, benchmark, { title: 'Atlas v13 announced' });
+	article('follow', 12, disagreement + ' ' + benchmark, { title: 'Atlas v12 tested' });
+	const delta = await detail('follow');
+	assert.equal(delta.baseline?.itemId, 'base');
+	assert.deepEqual(delta.newDevelopments.map(b => b.itemId), ['follow', 'follow']);
+	assert.equal(delta.contributingCount, 1);
+	assert.equal((await detail('other')).hasPriorReading, false);
 });
 
 test('matching calendar dates and broad title-case phrases are insufficient evidence', async t => {
