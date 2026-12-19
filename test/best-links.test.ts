@@ -86,7 +86,8 @@ test('sponsorship attributes apply only to the tagged anchor', () => {
 
 test('only short sponsor labels carry over to the next block', () => {
 	for (const label of [
-		'Sponsored', 'Sponsored content', 'Sponsored post', 'Sponsored by Acme', 'Sponsored by Acme Inc.',
+		'Sponsored', 'Sponsored content', 'Sponsored post', 'Sponsored by', 'Sponsored by:',
+		'Sponsored by Acme', 'Sponsored by Acme Inc.',
 		'Sponsored by Trust & Will', 'Sponsored by Dr. Squatch',
 		'Our sponsor', 'Our sponsor Acme', 'Brought to you by Acme', 'Together with Acme',
 		'In partnership with Acme', 'Presented by Acme:', 'Paid partner', 'Advertisement',
@@ -102,14 +103,14 @@ test('only short sponsor labels carry over to the next block', () => {
 		'Sponsored content is prohibited', 'Our sponsors will change', 'Sponsored by Acme. Read on',
 		'Sponsored by Acme!', 'Sponsored by Acme?', 'Sponsored by ' + 'A'.repeat(66),
 		'In partnership with ' + 'A'.repeat(61),
-		'Sponsored by', 'Advertisement: Acme', 'Sponsored content — Acme Co.', 'Paid partner - Acme Ltd.', 'Our sponsor: Acme Inc.:',
+		'Advertisement: Acme', 'Sponsored content — Acme Co.', 'Paid partner - Acme Ltd.', 'Our sponsor: Acme Inc.:',
 	]) {
 		assert.equal(extractArticleLinks({ html: `${text}<br><br>${anchor(post, 'Editorial')}` })[0].isSponsored, false, text);
 	}
 });
 
 test('standalone sponsor labels cover one block and stop at headings and double breaks', () => {
-	const html = `<p>Sponsored</p><p>${anchor(post + '/1')}</p><p>${anchor(post + '/2')}</p>
+	const html = `<p>Sponsored by</p><p>${anchor(post + '/1')}</p><p>${anchor(post + '/2')}</p>
 		<h3>Together with Acme</h3><p>${anchor(post + '/3')}<br><br>${anchor(post + '/4')}</p>
 		Sponsored by ${anchor(post + '/5')}<br />   <br/>${anchor(post + '/6')}
 		<p>Sponsored</p><h3>Reading</h3><p>${anchor(post + '/7')}</p>`;

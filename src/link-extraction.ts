@@ -51,7 +51,7 @@ const promotion = /\b(?:sponsored|brought to you by|in partnership with|paid par
 function isSponsorLabel(text: string): boolean {
 	const label = text.replace(/ ?[:–—-]$/, '');
 	if (label.length > 80 || /[!?]|(?<!\b(?:Dr|Mr|Ms|Mrs|St))\. /i.test(label)) return false;
-	return /^(?:sponsored|sponsored content|sponsored post|paid partner|our sponsor|advertisement)$/i.test(label)
+	return /^(?:sponsored|sponsored by|sponsored content|sponsored post|paid partner|our sponsor|advertisement)$/i.test(label)
 		|| /^(?:sponsored by|brought to you by|in partnership with|together with|presented by|our sponsor|paid partner)\s+[\p{L}\p{N}].{0,64}$/iu.test(label);
 }
 
