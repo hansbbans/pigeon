@@ -661,7 +661,7 @@ const CANDIDATE_COLUMNS = `i.rowid, i.id, i.feed_key,
 	i.received_at, i.is_read, i.is_starred,
 	i.word_count, i.media_kind, i.duration_seconds, i.content_version, i.is_paywalled`;
 
-async function loadRecommendationCandidates(
+export async function loadRecommendationCandidates(
 	env: Env,
 	view: RecommendationView,
 	limit: number,
@@ -717,6 +717,18 @@ function datedCandidates(candidates: RecommendationCandidate[]): RecommendationC
 		if (!receivedAt) return [];
 		return [receivedAt === candidate.received_at ? candidate : { ...candidate, received_at: receivedAt }];
 	});
+}
+
+// Edition snapshots keep read stories in place. Recheck the source and date
+// without applying the unread filter or loading article bodies.
+export async function loadEditionMetadata(env: Env, ids: string[]) {
+	const { results } = await env.DB.prepare(
+		`SELECT ${CANDIDATE_COLUMNS}
+		   FROM json_each(?) requested JOIN items i ON i.id = requested.value
+		   JOIN feeds f ON f.feed_key = i.feed_key
+		  WHERE f.is_active = 1 AND ${notSavedFeedSql('f.source_type')}`,
+	).bind(JSON.stringify(ids)).all<RecommendationCandidate>();
+	return new Map(datedCandidates(results).map(row => [row.id, row]));
 }
 
 async function loadRecommendationContent(
@@ -861,6 +873,7 @@ async function continueRecommendations(env: Env, sessions: RecommendationSession
 // candidates and reconstructs history as of each list session.
 export async function rankCandidates(
 	env: Env, candidates: RecommendationCandidate[], view: RecommendationView, limit: number, now: string,
+	format: 'recommendations' | 'edition' = 'recommendations',
 ) {
 	const [itemSignals, history, monitoredTopics, preferences] = await Promise.all([
 		loadItemSignals(env, candidates.map((candidate) => candidate.feed_key)),
@@ -979,7 +992,9 @@ export async function rankCandidates(
 		}
 		return compareRankedRecency(left, right);
 	});
-	if (view !== 'for-you') return ranked;
+	// Editions apply followed-story boosts before grouping the entire pool,
+	// including fresh stories below the For You threshold.
+	if (view !== 'for-you' || format === 'edition') return ranked;
 	const grouped = groupCoverage(ranked.filter(item => item.score > FOR_YOU_SCORE_THRESHOLD || explore.has(item.id)));
 	const qualified = grouped.filter(item => item.score > FOR_YOU_SCORE_THRESHOLD);
 	const reserve = grouped.filter(item => item.score <= FOR_YOU_SCORE_THRESHOLD);

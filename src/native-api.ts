@@ -32,6 +32,11 @@ export async function handleNativeApiRequest(request: Request, env: Env): Promis
 		}
 		return forwardRecommendations(request, env);
 	}
+	if (path === '/api/v1/edition' || path === '/api/v1/edition/complete') {
+		const method = path === '/api/v1/edition' ? 'GET' : 'POST';
+		if (request.method !== method) return methodError(method);
+		return forwardRecommendations(request, env);
+	}
 	if (path === '/api/v1/image-proxy') {
 		if (request.method !== 'GET') return methodError('GET');
 		return handleImageProxy(request);
