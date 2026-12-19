@@ -1,3 +1,4 @@
+import { createEditorial } from './browser-editorial';
 import { THEME_STORAGE_KEY, renderBrowserAppClientScript } from './browser-app-client';
 import { renderBrowserOfflineScript } from './browser-offline';
 import { renderBrowserNotificationsScript } from './browser-notifications';
@@ -1371,6 +1372,7 @@ export function renderBrowserAppRuntimeScript(): string {
 
   function showCardsHome() {
     if (!isCardsLook()) return;
+    editorialOpenId++;
     cardsHomeShown = true;
     cardsScrollMemory = null;
     setMobilePane('stream', false);
@@ -1507,6 +1509,7 @@ export function renderBrowserAppRuntimeScript(): string {
   }
 
   function getArticleQuery(viewId = activeViewId) {
+    if (editorial.isView(viewId)) return { q: '', filter: 'all' };
     const view = views.find((candidate) => candidate.id === viewId);
     // Read It Later: every filter and sort is a server query over the whole saved list.
     if (view?.kind === 'saved') return { q: articleSearchQuery, filter: savedFilters.status === 'archive' ? 'read' : 'unread',
@@ -1885,6 +1888,7 @@ export function renderBrowserAppRuntimeScript(): string {
   }
 
   function clearAccountCache() {
+    editorial.reset();
     persistReadingData();
     pendingNotificationAction=null;document.getElementById('notification-confirm-button').disabled=false;document.getElementById('notification-action-panel').classList.add('hidden');
     if(offlineLibrary)offlineLibrary.close();offlineLibrary=null;offlineOpening=null;offlineSession=false;offlineBusy=false;offlineQueuedCount=0;offlineEnableButton.disabled=false;offlineSyncButton.disabled=false;
@@ -2040,7 +2044,13 @@ export function renderBrowserAppRuntimeScript(): string {
   }
 
   function sendEngagementEvent(event) {
-    sendReadingEvents('/api/v1/engagement', [{ id: crypto.randomUUID(), occurredAt: new Date().toISOString(), ...event }]);
+    const events = [{ id: crypto.randomUUID(), occurredAt: new Date().toISOString(), ...event }];
+    const pending = event.type === 'explicit_open' && editorial.beforeRead(loadedItemsById[event.itemId]?.nativeId);
+    if (!pending) return sendReadingEvents('/api/v1/engagement', events);
+    const generation = accountGeneration, token = session.token;
+    void pending.then(() => {
+      if (requestBelongsToCurrentSession(generation, token)) sendReadingEvents('/api/v1/engagement', events);
+    });
   }
 
   function flushImpressions() {
@@ -2210,6 +2220,71 @@ export function renderBrowserAppRuntimeScript(): string {
 
   // Subscriptions minus the Read It Later feed: what feed settings and notifications list.
   function getFeedSubscriptions(){return subscriptions.filter(subscription=>subscription.sourceType!=='saved');}
+  // The serialized helpers can contain esbuild's name-preservation calls.
+  function __name(target) { return target; }
+  let editorialOpenId = 0;
+  const editorial = (${createEditorial.toString()})({
+    createNode, json: onlineAuthenticatedJson, message: showToast, save: saveEditorialLink, open: openEditorialArticle,
+    baseUrl: config.baseUrl || window.location.href,
+    normalize: client.normalizeBrowserItemId, list: articlesList, reader: readerCopy,
+    menu: document.getElementById('article-actions-menu'), get storage() { return window.localStorage; },
+    resetScroll() { restoreArticleScrollTop(0); editorialOpenId++; },
+  });
+
+  async function saveEditorialLink(url, story) {
+    if (!story || editorial.http(story.originalURL)) return saveLink(url, story?.title);
+    // Email-only issues have no external page to extract. Save the rendered
+    // body and use the app's notification deep link as the stable address.
+    const id = client.normalizeBrowserItemId(story.readerId);
+    const generation = accountGeneration, token = session.token;
+    try {
+      await ensureArticleContent([id]);
+      if (!requestBelongsToCurrentSession(generation, token)) return false;
+      const item = articleCache.get(id);
+      if (item?.nativeId !== story.id || !item.content?.content) throw new Error();
+      return saveLink(url, story.title, null, { html: item.content.content, site: story.source });
+    } catch {
+      if (requestBelongsToCurrentSession(generation, token)) showToast('Could not save the issue. Try again.', 'error');
+      return false;
+    }
+  }
+
+  // A citation can be outside the current stream. Hold it like a notification
+  // article so opening it never inserts a row into the underlying collection.
+  async function openEditorialArticle(nativeId, readerId, keyboard) {
+    const request = ++editorialOpenId;
+    const view = activeViewRequestId, generation = accountGeneration, token = session.token;
+    const current = () => request === editorialOpenId && view === activeViewRequestId && requestBelongsToCurrentSession(generation, token);
+    try {
+      if (!readerId) {
+        const result = await onlineAuthenticatedJson('/api/v1/library/articles', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ids: [nativeId] }),
+        });
+        if (!current()) return;
+        readerId = result.articles.find(item => item.id === nativeId)?.readerId;
+      }
+      if (!readerId) throw new Error();
+      const id = client.normalizeBrowserItemId(readerId);
+      await ensureArticleContent([id]);
+      if (!current()) return;
+      const item = articleCache.get(id);
+      if (!item || (item.nativeId && item.nativeId !== nativeId)) throw new Error();
+      notePassedOverStory(id);
+      if (isCardsLook() && !isCardsStoryOpen()) cardsScrollMemory = { identity: renderedArticleListIdentity, scrollTop: getArticleScrollTop() };
+      selectedItemId = id;
+      noteCardsStoryOpened(id);
+      heldReaderArticle = { itemId: id, viewId: activeViewId, queryKey: getViewQueryKey(activeViewId) };
+      setMobilePane('reader', true);
+      renderArticles();
+      renderReader();
+      noteArticleOpened(id, keyboard);
+      noteReaderShown();
+      maybeAutoMarkRead();
+    } catch {
+      if (current()) showToast('Could not open this article. Try again.', 'error');
+    }
+  }
+
   function isOfflineReading(){return Boolean(offlineLibrary&&(offlineSession||window.navigator?.onLine===false));}
   function canReadOfflinePath(input){return String(input).startsWith('/reader/api/0/')||String(input).startsWith('/api/v1/browser/articles?')||String(input).startsWith('/api/v1/browser/articles/count?');}
   async function offlineJSON(input,init) {
@@ -2831,7 +2906,7 @@ export function renderBrowserAppRuntimeScript(): string {
 
     const activeView = getActiveView();
     // Archiving a whole reading list at once is not a Read It Later action.
-    if (!activeView || activeView.kind === 'saved') {
+    if (!activeView || activeView.kind === 'saved' || editorial.isView(activeView.id)) {
       markAllAsReadButton.classList.add('hidden');
       markAllAsReadButton.disabled = true;
       markAllAsReadButton.setAttribute('aria-disabled', 'true');
@@ -2930,6 +3005,7 @@ export function renderBrowserAppRuntimeScript(): string {
       renderArticles();
       renderReader();
     }
+    if (editorial.isView(activeViewId)) return editorial.move(selectedItemId, direction);
     const navigableIds = getNavigableItemIds();
     // In Cards nothing is chosen until a story is opened: the first step goes to
     // the first story drawn (a Front Page's lead), not past the one picked on arrival.
@@ -3436,6 +3512,19 @@ export function renderBrowserAppRuntimeScript(): string {
 
   function renderArticles() {
     renderOfflineBanner();
+    const special = editorial.isView(activeViewId) && session.status === 'authenticated';
+    articlesList.classList.toggle('is-editorial', special);
+    readerGrid.setAttribute('data-editorial', String(special));
+    if (special) {
+      articlesList.classList.remove('is-front-page', 'is-cards');
+      readerGrid.setAttribute('data-page', isCardsLook() && cardsHomeShown ? 'home' : 'list');
+      articlesStatus.textContent = '';
+      renderedArticleCards = [];
+      editorial.highlight(selectedItemId);
+      renderArticleWindowControls();
+      renderMarkAllAsReadAction();
+      return;
+    }
     const preservedScrollTop = getArticleScrollTop();
     const visibleItemIds = getVisibleItemIds();
     if (!hasHeldReaderSelection() && (!selectedItemId || !visibleItemIds.includes(selectedItemId))) {
@@ -3610,6 +3699,9 @@ export function renderBrowserAppRuntimeScript(): string {
       !shouldContinueLoadingWindow(),
     );
     restoreArticleScrollTop(preservedScrollTop);
+    if (activeViewId === 'for-you') editorial.badges(renderedArticleCards.map(card => ({
+      id: loadedItemsById[card.id]?.nativeId, node: card.node,
+    })));
     restoreFolderListAnchor(folderAnchor);
     revealKeyboardSelectedRow();
     refreshArticleContextMenu();
@@ -4193,7 +4285,7 @@ export function renderBrowserAppRuntimeScript(): string {
   }
 
   // Saving never navigates or touches the reader; the server dedupes by URL.
-  function saveLink(url, linkText, sourceItemId = null) {
+  function saveLink(url, linkText, sourceItemId = null, content = null) {
     if (isOfflineReading() || window.navigator?.onLine === false) {
       showToast('You are offline. The link was not saved.', 'error');
       return Promise.resolve(false);
@@ -4204,19 +4296,20 @@ export function renderBrowserAppRuntimeScript(): string {
     const token = session.token;
     const job = Promise.resolve().then(async () => {
       try {
-        const body = { url };
+        const body = content ? { url, content } : { url };
         const title = savedTitleFromLinkText(linkText, url);
         if (title) body.title = title;
         const response = await authenticatedFetch('/api/v1/saved', {
           method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
         });
+        const saved = response.ok ? await response.json().catch(() => null) : null;
         if (!requestBelongsToCurrentSession(generation, token)) return false;
         if (!response.ok) throw new Error('Save failed: ' + response.status);
         if (sourceItemId) noteOutboundLink(url, sourceItemId);
         showToast('Saved to Read It Later');
         void refreshSavedNavigation(generation, token);
         if (isSavedView()) void revalidateActiveView({ refreshUnread: false });
-        return true;
+        return saved?.url || url;
       } catch (_error) {
         if (requestBelongsToCurrentSession(generation, token)) showToast('Could not save the link. Try again.', 'error');
         return false;
@@ -4238,7 +4331,7 @@ export function renderBrowserAppRuntimeScript(): string {
       return;
     }
     saveActiveViewState();
-    await loadSubscriptionsAndUnreadCounts({ forceUnread: true });
+    await loadSubscriptionsAndUnreadCounts({ forceUnread: true, savedNavigation: true });
   }
 
   // [{ id, count, at }], newest attempt last. An array, not an object: numeric
@@ -4377,6 +4470,7 @@ export function renderBrowserAppRuntimeScript(): string {
   // Uses the same collection path as read and star changes, so in-flight
   // pages of the open list stay owned by their own request bookkeeping.
   function forgetRemovedSavedItem(itemId) {
+    editorial.forgetSave(loadedItemsById[itemId]?.alternate?.[0]?.href);
     const visible = getVisibleItemIds();
     const index = visible.indexOf(itemId);
     const nextId = index < 0 ? null : visible[index + 1] || visible[index - 1] || null;
@@ -4879,6 +4973,9 @@ export function renderBrowserAppRuntimeScript(): string {
 
   function renderReader() {
     renderArticleActions();
+    const current = loadedItemsById[selectedItemId];
+    readerCopy.setAttribute('data-reading-theme', readingPreferences?.theme === 'sepia' ? 'sepia' : getReaderFrameTheme());
+    editorial.reader(current?.nativeId && !isOfflineReading() && isReaderPaneOnScreen() ? current : undefined);
     setReaderEmpty(!selectedItemId);
     readerCoverage.textContent = '';
     const discovery = activeViewId === 'for-you' && recommendationDetails.get(selectedItemId)?.discovery;
@@ -4932,8 +5029,7 @@ export function renderBrowserAppRuntimeScript(): string {
 
     const hasFullArticle = articleCache.has(selectedItemId);
 
-    const articleHref =
-      item.alternate && item.alternate[0] && item.alternate[0].href ? item.alternate[0].href : '';
+    const articleHref = editorial.http(item.alternate?.[0]?.href);
     const activeView = getActiveView();
     const sourceTitle = item.origin && item.origin.title ? item.origin.title : 'Source';
 
@@ -5466,6 +5562,12 @@ export function renderBrowserAppRuntimeScript(): string {
       return;
     }
 
+    // Do not replace an open form or timeline on tab visibility changes.
+    if (editorial.isView(activeView.id)) {
+      if (options?.refreshUnread !== false) void refreshUnreadCounts();
+      if (options?.explicit || options?.reconnected) await editorial.reload();
+      return;
+    }
     const generation = accountGeneration;
     const token = session.token;
     const requestId = activeViewRequestId;
@@ -5760,6 +5862,22 @@ export function renderBrowserAppRuntimeScript(): string {
     const requestId = activeViewRequestId + 1;
     activeViewRequestId = requestId;
     cancelContentLoads();
+    if (editorial.isView(activeView.id)) {
+      itemIds = [];
+      nextItemIdsContinuation = '';
+      activeItemIdsPageRequest = null;
+      isLoadingItemIdsPage = false;
+      selectedItemId = null;
+      heldReaderArticle = null;
+      activeLoadedQueryKey = getViewQueryKey(activeView.id);
+      renderedArticleListIdentity = activeLoadedQueryKey;
+      loadMoreButton.classList.add('hidden');
+      renderFeeds();
+      renderArticles();
+      renderReader();
+      return editorial.enter(activeView.id);
+    }
+    void editorial.enter('');
     if (activeView.kind === 'last-7-days') viewDayBounds.set(activeView.id, client.getViewDayBounds(activeView));
     const state = getViewState(activeView.id);
     activeLoadedQueryKey = state.queryKey;
@@ -5992,6 +6110,7 @@ export function renderBrowserAppRuntimeScript(): string {
       else manuallyUnreadItemIds.add(itemId);
     }
     if (field === 'read') {
+      editorial.readChanged(itemId, target);
       if (forYouPoolLoads.size || forYouPool?.read.has(itemId)) forYouReadVersions.set(itemId, { version, read: target });
       recordForYouReadState(itemId, target);
     }
@@ -6447,9 +6566,11 @@ export function renderBrowserAppRuntimeScript(): string {
     if (autoReadAttempt === attempt || queuedAutoRead) return;
     const owner = { itemId: selectedItemId, selectionId: readerActionSelectionId, generation: accountGeneration, token: session.token, policy };
     queuedAutoRead = owner;
-    Promise.resolve().then(() => {
+    const comparison = editorial.beforeRead(loadedItemsById[owner.itemId]?.nativeId);
+    (comparison || Promise.resolve()).then(() => {
       if (queuedAutoRead !== owner) return;
       queuedAutoRead = null;
+      if (comparison && owner.itemId !== selectedItemId) { maybeAutoMarkRead(); return; }
       if (!requestBelongsToCurrentSession(owner.generation, owner.token) || owner.itemId !== selectedItemId ||
           owner.selectionId !== readerActionSelectionId || manuallyUnreadItemIds.has(owner.itemId) ||
           getAutoReadPolicy(loadedItemsById[owner.itemId], owner.policy === 'end') !== owner.policy || document.visibilityState === 'hidden' || window.navigator?.onLine === false ||
@@ -6517,7 +6638,7 @@ export function renderBrowserAppRuntimeScript(): string {
 
   function buildViews(unreadcounts) {
     return client.buildFeedViews(subscriptions, unreadcounts, currentWindowUnreadCount('today'), currentWindowUnreadCount('last-7-days'),
-      currentForYouUnreadCount());
+      currentForYouUnreadCount()).concat(editorial.views);
   }
 
   function ownsForYouPool() {
@@ -6687,7 +6808,7 @@ export function renderBrowserAppRuntimeScript(): string {
         activeViewId = 'all';
       }
       renderFeeds();
-      await loadActiveView({ refreshUnread: false });
+      if (!options?.savedNavigation || !editorial.isView(activeViewId)) await loadActiveView({ refreshUnread: false });
       if (!requestBelongsToCurrentSession(generation, token)) {
         return false;
       }
@@ -6719,7 +6840,7 @@ export function renderBrowserAppRuntimeScript(): string {
       }
     }
     if (viewId === activeViewId) {
-      void revalidateActiveView();
+      void revalidateActiveView({ explicit: true });
       return;
     }
 
@@ -6735,6 +6856,7 @@ export function renderBrowserAppRuntimeScript(): string {
   }
 
   async function selectArticle(itemId, options) {
+    editorialOpenId++;
     if (!getVisibleItemIds().includes(itemId)) {
       return;
     }
@@ -6745,11 +6867,11 @@ export function renderBrowserAppRuntimeScript(): string {
     noteCardsStoryOpened(itemId);
     selectedItemId = itemId;
     selectedCopy = options?.sectionKey ? { itemId, key: options.sectionKey } : null;
-    noteArticleOpened(itemId, Boolean(options?.keyboard));
     keyboardRevealSelection = options?.keyboard ? { itemId, viewId: activeViewId, generation: accountGeneration } : null;
     saveActiveViewState();
     renderArticles();
     renderReader();
+    noteArticleOpened(itemId, Boolean(options?.keyboard));
     noteReaderShown();
     saveActiveViewState();
     if (!articleCache.has(itemId)) {
@@ -7110,6 +7232,7 @@ export function renderBrowserAppRuntimeScript(): string {
   }
 
   function setMobilePane(pane, moveFocus) {
+    if (pane !== 'reader') editorialOpenId++;
     const previousPane = readerGrid.getAttribute('data-mobile-pane');
     readerGrid.setAttribute('data-mobile-pane', pane);
     if (!moveFocus) return;
@@ -7378,7 +7501,7 @@ export function renderBrowserAppRuntimeScript(): string {
     });
     window.addEventListener('online', () => {
       if(offlineLibrary)void syncOfflineLibrary(false);
-      void revalidateActiveView();
+      void revalidateActiveView({ reconnected: true });
     });
   }
   if (typeof document.addEventListener === 'function') {
