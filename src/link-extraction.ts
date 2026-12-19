@@ -49,12 +49,10 @@ const navigation = /\b(?:view (?:this (?:email|post) )?in (?:your )?browser|unsu
 const promotion = /\b(?:sponsored|brought to you by|in partnership with|paid partner(?:ship)?|our sponsor|(?:promo|discount|use) code|advertisement|presented by|together with|affiliate)\b|\bad:/i;
 
 function isSponsorLabel(text: string): boolean {
-	if (text.length > 80 || /\b(?:is|are|was|were|will|can|should|prohibited|banned|never|not|don['’]t)\b/i.test(text)) return false;
-	// A company suffix can end a label with a period without ending a sentence.
-	const label = text.replace(/ *[:–—-]$/, '').replace(/\b(inc|co|ltd)\.$/i, '$1');
-	if (/[!?]|\.(?: |$)/.test(label)) return false;
-	return /^(?:sponsored|advertisement|our sponsor|paid partner(?:ship)?|brought to you by|together with|in partnership with|presented by)(?:[ :–—-].*)?$/i.test(label)
-		|| /^ad(?: *[:–—-].*)?$/i.test(label);
+	const label = text.replace(/ ?[:–—-]$/, '');
+	if (label.length > 80 || /[!?]|(?<!\b(?:Dr|Mr|Ms|Mrs|St))\. /i.test(label)) return false;
+	return /^(?:sponsored|sponsored content|sponsored post|paid partner|our sponsor|advertisement)$/i.test(label)
+		|| /^(?:sponsored by|brought to you by|in partnership with|together with|presented by|our sponsor|paid partner)\s+[\p{L}\p{N}].{0,64}$/iu.test(label);
 }
 
 function hasSponsorAttribute(attributes: string): boolean {

@@ -87,26 +87,32 @@ test('sponsorship attributes apply only to the tagged anchor', () => {
 test('only short sponsor labels carry over to the next block', () => {
 	for (const label of [
 		'Sponsored', 'Sponsored content', 'Sponsored post', 'Sponsored by Acme', 'Sponsored by Acme Inc.',
+		'Sponsored by Trust & Will', 'Sponsored by Dr. Squatch',
 		'Our sponsor', 'Our sponsor Acme', 'Brought to you by Acme', 'Together with Acme',
-		'In partnership with Acme', 'Presented by Acme:', 'Paid partner', 'Advertisement', 'Advertisement: Acme',
-		'Sponsored content — Acme Co.', 'Paid partner - Acme Ltd.', 'Our sponsor: Acme Inc.:',
+		'In partnership with Acme', 'Presented by Acme:', 'Paid partner', 'Advertisement',
+		'  Sponsored   content — ', 'Paid partner Acme Ltd.', 'Our sponsor Acme Inc.:',
+		'Together with 3M', 'Sponsored by Élan', 'In partnership with ' + 'A'.repeat(60) + ':',
+		// An explicit introducer accepts any name, even words that could also be a clause.
+		'Our sponsor will change',
 	]) {
 		assert.equal(extractArticleLinks({ html: `${label}<br><br>${anchor(post)}` })[0].isSponsored, true, label);
 	}
 	for (const text of [
-		'Sponsored posts are prohibited in this newsletter.', '<h2>How sponsored posts work</h2>',
-		'Sponsored content is prohibited', 'Our sponsor will change', 'Sponsored by Acme. Read on',
-		'Sponsored by ' + 'A'.repeat(81),
+		'Sponsored posts are prohibited in this newsletter.', 'Sponsored posts explained', '<h2>How sponsored posts work</h2>',
+		'Sponsored content is prohibited', 'Our sponsors will change', 'Sponsored by Acme. Read on',
+		'Sponsored by Acme!', 'Sponsored by Acme?', 'Sponsored by ' + 'A'.repeat(66),
+		'In partnership with ' + 'A'.repeat(61),
+		'Sponsored by', 'Advertisement: Acme', 'Sponsored content — Acme Co.', 'Paid partner - Acme Ltd.', 'Our sponsor: Acme Inc.:',
 	]) {
 		assert.equal(extractArticleLinks({ html: `${text}<br><br>${anchor(post, 'Editorial')}` })[0].isSponsored, false, text);
 	}
 });
 
 test('standalone sponsor labels cover one block and stop at headings and double breaks', () => {
-	const html = `<p>Sponsored by</p><p>${anchor(post + '/1')}</p><p>${anchor(post + '/2')}</p>
+	const html = `<p>Sponsored</p><p>${anchor(post + '/1')}</p><p>${anchor(post + '/2')}</p>
 		<h3>Together with Acme</h3><p>${anchor(post + '/3')}<br><br>${anchor(post + '/4')}</p>
 		Sponsored by ${anchor(post + '/5')}<br />   <br/>${anchor(post + '/6')}
-		<p>Sponsored by</p><h3>Reading</h3><p>${anchor(post + '/7')}</p>`;
+		<p>Sponsored</p><h3>Reading</h3><p>${anchor(post + '/7')}</p>`;
 	assert.deepEqual(extractArticleLinks({ html }).map(l => l.isSponsored), [true, false, true, false, true, false, false]);
 });
 
