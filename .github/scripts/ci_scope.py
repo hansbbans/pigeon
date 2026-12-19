@@ -6,6 +6,8 @@ import os
 from pathlib import Path, PurePosixPath
 import subprocess
 
+import ci_lane
+
 RELEASE_TOOLING = {
     "pigeon": {
         "scripts/app-store-connect-verify.mjs", "scripts/release-new-build-to-testflight.mjs",
@@ -166,6 +168,10 @@ def validate_gate(repo, needs):
         result = needs.get(job, {}).get("result")
         if required not in ("true", "false"):
             errors.append(f"Missing/invalid {job} classification")
+        elif job == "native":
+            # The native job has two lanes: Xcode Cloud passed and the job was
+            # skipped, or the job itself passed. The rules are in ci_lane.py.
+            errors.extend(ci_lane.lane_errors(needs, ["native"], required == "true"))
         elif result != ("success" if required == "true" else "skipped"):
             errors.append(f"{job}: expected {'success' if required == 'true' else 'intentional skip'}, received {result}")
     return errors

@@ -94,6 +94,18 @@ class ScopeTests(unittest.TestCase):
                 self.assertEqual(classify("pigeon", [other]), {"native": False, "worker": True, "unknown": []})
         self.assertTrue(classify("pigeon", ["test/fixtures/transcript/../email.eml"])["native"])
 
+    def test_xcode_cloud_lane_files_run_native_validation(self):
+        # The lane rules and their tests are CI itself; ci_scripts/ is what Xcode
+        # Cloud runs around the build. None of them may skip the iOS job.
+        for path in [".github/scripts/ci_lane.py", ".github/scripts/test_ci_lane.py",
+                     "ios/PigeonReader/ci_scripts/ci_post_clone.sh", "ios/PigeonReader/ci_scripts/ci_pre_xcodebuild.sh"]:
+            with self.subTest(path=path):
+                result = classify("pigeon", [path, "README.md"])
+                self.assertTrue(result["native"])
+                self.assertTrue(result["worker"])
+                self.assertEqual(result["unknown"], [path])
+                self.assertEqual(safari_scope("pigeon", [path]), path.startswith(".github/"))
+
     def test_empty_and_forced_scope_run_full_validation(self):
         for repo in ("pigeon", "todomd", "swole"):
             for paths, force in [([], False), (["README.md"], True)]:
@@ -160,10 +172,16 @@ class ScopeTests(unittest.TestCase):
 
 
 class GateTests(unittest.TestCase):
-    def needs(self, native="true", worker="true", suite="smoke", safari="true"):
-        return {"scope": {"result": "success", "outputs": {"native": native, "worker": worker, "ui_suite": suite, "safari": safari}},
+    AS_SELECTED = object()
+
+    def needs(self, native="true", worker="true", suite="smoke", safari="true", lane="local", cloud="skipped", verdict=None, ios=AS_SELECTED):
+        # ios is the native job's result; by default it ran exactly when it was selected.
+        if ios is self.AS_SELECTED:
+            ios = "success" if native == "true" else "skipped"
+        return {"scope": {"result": "success", "outputs": {"native": native, "worker": worker, "ui_suite": suite, "safari": safari, "lane": lane}},
                 "tooling": {"result": "success"},
-                "native": {"result": "success" if native == "true" else "skipped"},
+                "cloud": {"result": cloud, "outputs": {} if verdict is None else {"verdict": verdict}},
+                "native": {"result": ios},
                 "worker": {"result": "success" if worker == "true" else "skipped"},
                 "safari": {"result": "success" if safari == "true" else "skipped"}}
 
@@ -179,6 +197,9 @@ class GateTests(unittest.TestCase):
                 needs = self.needs()
                 needs[job]["result"] = status
                 self.assertTrue(validate_gate("pigeon", needs), (job, status))
+        # On the Mac lane the Xcode Cloud wait job must not have run at all.
+        for status in ("success", "failure", "cancelled", None):
+            self.assertTrue(validate_gate("pigeon", self.needs(cloud=status)), status)
 
     def test_scope_output_missing_invalid_or_empty_does_not_pass(self):
         for value in (None, "", "yes", True):
@@ -206,11 +227,98 @@ class GateTests(unittest.TestCase):
         self.assertEqual(validate_gate("todomd", needs), [])
 
     def test_intentional_skips_cannot_mask_failed_suites(self):
-        for job in ("native", "worker", "safari"):
+        for job in ("native", "worker", "safari", "cloud"):
             for status in ("failure", "cancelled", "success"):
                 needs = self.needs("false", "false", safari="false")
                 needs[job]["result"] = status
-                self.assertTrue(validate_gate("pigeon", needs))
+                self.assertTrue(validate_gate("pigeon", needs), (job, status))
+
+    # The native job has two lanes (ci_lane.py). With iOS validation selected the
+    # gate passes on exactly two outcomes: Xcode Cloud passed and the native job
+    # was skipped, or the native job passed.
+
+    def test_mac_lane_passes_when_the_native_job_passed(self):
+        for repo in ("pigeon", "todomd", "swole"):
+            self.assertEqual(validate_gate(repo, self.needs(lane="local")), [])
+
+    def test_cloud_lane_passes_when_xcode_cloud_passed_and_the_native_job_was_skipped(self):
+        for repo in ("pigeon", "todomd", "swole"):
+            self.assertEqual(validate_gate(repo, self.needs(lane="cloud", cloud="success", verdict="pass", ios="skipped")), [])
+
+    def test_cloud_lane_passes_when_xcode_cloud_gave_no_verdict_and_the_native_job_passed(self):
+        for repo in ("pigeon", "todomd", "swole"):
+            self.assertEqual(validate_gate(repo, self.needs(lane="cloud", cloud="success", verdict="fallback", ios="success")), [])
+
+    def test_cloud_lane_changes_nothing_for_the_other_suites(self):
+        # Worker-only and docs-only changes select no iOS validation, so the cloud job is skipped.
+        for lane in ("local", "cloud"):
+            self.assertEqual(validate_gate("pigeon", self.needs("false", "true", safari="false", lane=lane)), [])
+            self.assertEqual(validate_gate("pigeon", self.needs("false", "false", safari="false", lane=lane)), [])
+        # A cloud pass does not excuse the Worker or Safari jobs.
+        for job in ("worker", "safari"):
+            for status in ("failure", "cancelled", "skipped", None):
+                needs = self.needs(lane="cloud", cloud="success", verdict="pass", ios="skipped")
+                needs[job]["result"] = status
+                self.assertTrue(validate_gate("pigeon", needs), (job, status))
+
+    def test_cloud_lane_failures_do_not_pass(self):
+        for case in (
+            # Xcode Cloud reported a failure, or the wait job did not finish.
+            {"cloud": "failure", "ios": "skipped"},
+            {"cloud": "failure"},
+            {"cloud": "cancelled", "ios": "skipped"},
+            {"cloud": "cancelled"},
+            {"cloud": "skipped", "ios": "skipped"},
+            {"cloud": "skipped"},
+            {"cloud": None, "ios": "skipped"},
+            # A missing, empty or unexpected verdict.
+            {"cloud": "success", "ios": "skipped"},
+            {"cloud": "success"},
+            {"cloud": "success", "verdict": "", "ios": "skipped"},
+            {"cloud": "success", "verdict": ""},
+            {"cloud": "success", "verdict": "Pass", "ios": "skipped"},
+            {"cloud": "success", "verdict": "true", "ios": "skipped"},
+            # Xcode Cloud passed, but the native job was not skipped.
+            {"cloud": "success", "verdict": "pass"},
+            {"cloud": "success", "verdict": "pass", "ios": "failure"},
+            {"cloud": "success", "verdict": "pass", "ios": "cancelled"},
+            {"cloud": "success", "verdict": "pass", "ios": None},
+            # Xcode Cloud gave no verdict, and the native job did not pass.
+            {"cloud": "success", "verdict": "fallback", "ios": "skipped"},
+            {"cloud": "success", "verdict": "fallback", "ios": "failure"},
+            {"cloud": "success", "verdict": "fallback", "ios": "cancelled"},
+            {"cloud": "success", "verdict": "fallback", "ios": None},
+        ):
+            with self.subTest(case):
+                for repo in ("pigeon", "todomd", "swole"):
+                    self.assertTrue(validate_gate(repo, self.needs(lane="cloud", **case)), repo)
+
+    def test_lane_output_missing_empty_or_invalid_does_not_pass(self):
+        for lane in (None, "", "Cloud", "true", "mac"):
+            with self.subTest(lane):
+                self.assertTrue(validate_gate("pigeon", self.needs(lane=lane)))
+                self.assertTrue(validate_gate("pigeon", self.needs(lane=lane, cloud="success", verdict="pass", ios="skipped")))
+                self.assertTrue(validate_gate("pigeon", self.needs("false", "false", safari="false", lane=lane)))
+        needs = self.needs()
+        del needs["scope"]["outputs"]["lane"]
+        for repo in ("pigeon", "todomd", "swole"):
+            self.assertTrue(validate_gate(repo, needs), repo)
+
+    def test_cloud_job_must_be_skipped_when_ios_validation_is_not_selected(self):
+        for lane in ("local", "cloud"):
+            for cloud, verdict in (("success", "pass"), ("success", "fallback"), ("success", None), ("failure", None), ("cancelled", None), (None, None)):
+                with self.subTest(lane=lane, cloud=cloud, verdict=verdict):
+                    needs = self.needs("false", "true", safari="false", lane=lane, cloud=cloud, verdict=verdict)
+                    self.assertTrue(validate_gate("pigeon", needs))
+            # The native job running anyway is not a pass either.
+            self.assertTrue(validate_gate("pigeon", self.needs("false", "true", safari="false", lane=lane, ios="success")))
+
+    def test_native_classification_is_still_required(self):
+        for value in (None, "", "yes", True):
+            for extra in ({}, {"lane": "cloud", "cloud": "success", "verdict": "pass", "ios": "skipped"}):
+                needs = self.needs(**extra)
+                needs["scope"]["outputs"]["native"] = value
+                self.assertIn("Missing/invalid native classification", validate_gate("pigeon", needs))
 
 
 if __name__ == "__main__":
