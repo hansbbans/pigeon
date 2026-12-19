@@ -32,6 +32,9 @@ final class ReaderViewExtractor: NSObject, ReaderViewExtracting {
 		guard let destination = OutboundDestination(url: url) else {
 			throw ReaderViewError.invalidURL
 		}
+		if let apiURL = XPostSource.apiURL(for: destination.url) {
+			return try await extractXPost(url: destination.url, apiURL: apiURL)
+		}
 
 		var request = URLRequest(url: destination.url)
 		request.httpMethod = "GET"
@@ -58,7 +61,44 @@ final class ReaderViewExtractor: NSObject, ReaderViewExtracting {
 		return try await extract(html: sourceHTML, title: nil, baseURL: finalDestination.url)
 	}
 
+	/// X's own page is a JavaScript shell with nothing to read, so the post
+	/// comes from FxTwitter's API and Defuddle renders it: the whole article
+	/// when the post is an X Article, the post's text otherwise.
+	private func extractXPost(url: URL, apiURL: URL) async throws -> ReaderViewDocument {
+		var request = URLRequest(url: apiURL, timeoutInterval: 20)
+		request.httpMethod = "GET"
+		request.setValue("application/json", forHTTPHeaderField: "Accept")
+		request.setValue("Pigeon Reader/1.0", forHTTPHeaderField: "User-Agent")
+		let (data, response) = try await httpClient.data(for: request)
+		try Task.checkCancellation()
+		guard let httpResponse = response as? HTTPURLResponse else {
+			throw ReaderViewError.invalidResponse
+		}
+		guard 200..<300 ~= httpResponse.statusCode else {
+			throw ReaderViewError.httpStatus(httpResponse.statusCode)
+		}
+		guard data.count <= Self.maximumResponseBytes else {
+			throw ReaderViewError.responseTooLarge
+		}
+		guard XPostSource.isPost(data) else {
+			throw ReaderViewError.unsupportedContent
+		}
+		return try await extract(
+			html: "<!doctype html><html><head></head><body></body></html>",
+			title: nil,
+			baseURL: url,
+			xPostPayload: String(decoding: data, as: UTF8.self),
+		)
+	}
+
 	func extract(html: String, title: String?, baseURL: URL?) async throws -> ReaderViewDocument {
+		try await extract(html: html, title: title, baseURL: baseURL, xPostPayload: nil)
+	}
+
+	/// `xPostPayload` is FxTwitter's JSON for an X post. Defuddle then runs its
+	/// asynchronous X extractor, whose one request is answered from the payload;
+	/// the shell's CSP still blocks every real request.
+	private func extract(html: String, title: String?, baseURL: URL?, xPostPayload: String?) async throws -> ReaderViewDocument {
 		let sourceHTML = html.trimmingCharacters(in: .whitespacesAndNewlines)
 		guard sourceHTML.isEmpty == false else {
 			throw ReaderViewError.extractionFailed
@@ -76,7 +116,11 @@ final class ReaderViewExtractor: NSObject, ReaderViewExtracting {
 			try? await session.evaluateScript(defuddleSource + "\nwindow.__PigeonDefuddle = Defuddle;\nnull;")
 		}
 		try Task.checkCancellation()
-		guard let serializedPayload = try await session.evaluateJavaScript(Self.extractionScript(html: wrappedHTML, baseURL: extractionBaseURL)),
+		let script = try Self.extractionScript(html: wrappedHTML, baseURL: extractionBaseURL, xPostPayload: xPostPayload)
+		let serialized = xPostPayload == nil
+			? try await session.evaluateJavaScript(script)
+			: try await session.evaluateAsyncJavaScript(script)
+		guard let serializedPayload = serialized,
 			let payloadData = serializedPayload.data(using: .utf8),
 			let payloadObject = try? JSONSerialization.jsonObject(with: payloadData, options: [.fragmentsAllowed]),
 			let payload = payloadObject as? [String: Any] else {
@@ -133,16 +177,19 @@ final class ReaderViewExtractor: NSObject, ReaderViewExtracting {
 		return try? String(contentsOf: url, encoding: .utf8)
 	}
 
-	private static func extractionScript(html: String, baseURL: URL) throws -> String {
+	private static func extractionScript(html: String, baseURL: URL, xPostPayload: String? = nil) throws -> String {
 		guard let htmlData = try? JSONSerialization.data(withJSONObject: [html]),
 			let encodedHTML = String(data: htmlData, encoding: .utf8)?.dropFirst().dropLast(),
 			let baseData = try? JSONSerialization.data(withJSONObject: [baseURL.absoluteString]),
-			let encodedBaseURL = String(data: baseData, encoding: .utf8)?.dropFirst().dropLast() else {
+			let encodedBaseURL = String(data: baseData, encoding: .utf8)?.dropFirst().dropLast(),
+			let payloadData = try? JSONSerialization.data(withJSONObject: [xPostPayload.map { $0 as Any } ?? NSNull()]),
+			let encodedXPostPayload = String(data: payloadData, encoding: .utf8)?.dropFirst().dropLast() else {
 			throw ReaderViewError.extractionFailed
 		}
+		let isXPost = xPostPayload != nil
 
 		return """
-		(function() {
+		(\(isXPost ? "async function" : "function")() {
 			\(StructuredHTMLJavaScript.sanitizationFunctions)
 			const rawHTML = \(encodedHTML);
 			const baseURL = \(encodedBaseURL);
@@ -154,16 +201,28 @@ final class ReaderViewExtractor: NSObject, ReaderViewExtracting {
 			const working = document.implementation.createHTMLDocument("");
 			working.documentElement.replaceWith(working.importNode(source.documentElement, true));
 			const textLength = (markup) => { const probe = working.createElement("template"); probe.innerHTML = markup; return (probe.content.textContent || "").trim().length; };
+			const xPostPayload = \(encodedXPostPayload);
+			const defuddleOptions = { url: baseURL };
+			if (xPostPayload !== null) {
+				defuddleOptions.fetch = async (requestURL) => {
+					if (/^https:\\/\\/api\\.fxtwitter\\.com\\//.test(String(requestURL))) {
+						return new Response(xPostPayload, { status: 200, headers: { "Content-Type": "application/json" } });
+					}
+					throw new TypeError("Reader extraction makes no network requests");
+				};
+			}
+			// A short post is still the whole post; there is no page chrome here to mistake for it.
+			const minimumTextLength = xPostPayload === null ? 80 : 1;
 			let article = null;
 			if (typeof window.__PigeonDefuddle === "function") {
 				try {
 					// Defuddle catches its own internal errors and returns the whole page body;
 					// it records them in _parseErrors (debug.errors only in debug mode, which logs).
-					const defuddle = new window.__PigeonDefuddle(working.cloneNode(true), { url: baseURL });
-					const result = defuddle.parse();
+					const defuddle = new window.__PigeonDefuddle(working.cloneNode(true), defuddleOptions);
+					const result = \(isXPost ? "await defuddle.parseAsync()" : "defuddle.parse()");
 					const failed = (defuddle._parseErrors && defuddle._parseErrors.size > 0)
 						|| Boolean(result && result.debug && result.debug.errors && result.debug.errors.length);
-					if (!failed && result && typeof result.content === "string" && textLength(result.content) >= 80) {
+					if (!failed && result && typeof result.content === "string" && textLength(result.content) >= minimumTextLength) {
 						article = {
 							title: result.title || null,
 							byline: result.author || null,
@@ -286,6 +345,34 @@ final class ReaderViewExtractionSession: NSObject, WKNavigationDelegate {
 				serializedJavaScriptContinuation = continuation
 				webView.evaluateJavaScript("JSON.stringify((\(script)))") { [weak self] result, error in
 					self?.finishSerializedJavaScript(id: evaluationID, result: result, error: error)
+				}
+			}
+		}, onCancel: { [weak self] in
+			Task { @MainActor [weak self] in
+				self?.cancelSerializedJavaScript()
+			}
+		})
+	}
+
+	/// Like `evaluateJavaScript`, for a script that evaluates to a promise.
+	func evaluateAsyncJavaScript(_ script: String) async throws -> String? {
+		try await withTaskCancellationHandler(operation: {
+			try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<String?, Error>) in
+				guard Task.isCancelled == false else {
+					continuation.resume(throwing: CancellationError())
+					return
+				}
+				nextJavaScriptID &+= 1
+				let evaluationID = nextJavaScriptID
+				activeSerializedJavaScriptID = evaluationID
+				serializedJavaScriptContinuation = continuation
+				webView.callAsyncJavaScript("return JSON.stringify(await (\(script)));", in: nil, in: .page) { [weak self] result in
+					switch result {
+					case let .success(value):
+						self?.finishSerializedJavaScript(id: evaluationID, result: value, error: nil)
+					case let .failure(error):
+						self?.finishSerializedJavaScript(id: evaluationID, result: nil, error: error)
+					}
 				}
 			}
 		}, onCancel: { [weak self] in
