@@ -33,6 +33,17 @@ export async function handleNativeApiRequest(request: Request, env: Env): Promis
 		}
 		return forwardRecommendations(request, env);
 	}
+	if (/^\/api\/v1\/items\/[^/]+\/whats-new$/.test(path)) {
+		return request.method === 'GET' ? forwardRecommendations(request, env) : methodError('GET');
+	}
+	if (path === '/api/v1/whats-new/batch') {
+		return request.method === 'POST' ? forwardRecommendations(request, env) : methodError('POST');
+	}
+	if (path === '/api/v1/edition' || path === '/api/v1/edition/complete') {
+		const method = path === '/api/v1/edition' ? 'GET' : 'POST';
+		if (request.method !== method) return methodError(method);
+		return forwardRecommendations(request, env);
+	}
 	const storyList = path === '/api/v1/stories';
 	const storyId = /^\/api\/v1\/stories\/([^/]+)$/.exec(path)?.[1];
 	if (storyTimelinePath.test(path)) {

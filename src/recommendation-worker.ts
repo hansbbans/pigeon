@@ -1,8 +1,10 @@
 import { DurableObject } from 'cloudflare:workers';
 
+import { handleDailyEdition } from './daily-edition';
 import { handleStoryRead, storyTimelinePath } from './followed-stories';
 import { ensureDatabaseSchema } from './migrations';
 import { handleRecommendations, RecommendationSessions } from './recommendations';
+import { handleWhatsNew } from './whats-new';
 import type { Env } from './types';
 
 /**
@@ -22,16 +24,21 @@ export class RecommendationEngine extends DurableObject<Env> {
 	}
 
 	async fetch(request: Request): Promise<Response> {
-		const url = new URL(request.url);
-		const stories = url.pathname === '/api/v1/stories' || storyTimelinePath.test(url.pathname);
-		if (request.method !== 'GET' || (!stories && url.pathname !== '/api/v1/recommendations')) {
+		const { pathname } = new URL(request.url);
+		const stories = pathname === '/api/v1/stories' || storyTimelinePath.test(pathname);
+		const recommendations = pathname === '/api/v1/recommendations';
+		if ((stories || recommendations) && request.method !== 'GET') {
 			return new Response('Not found', { status: 404 });
 		}
 
 		try {
 			await ensureDatabaseSchema(this.env);
-			if (stories) return await handleStoryRead(url.pathname, this.env);
-			return await handleRecommendations(request, this.env, this.recommendationSessions);
+			if (stories) return await handleStoryRead(pathname, this.env);
+			if (recommendations) return await handleRecommendations(request, this.env, this.recommendationSessions);
+			if (pathname === '/api/v1/edition' || pathname === '/api/v1/edition/complete') {
+				return await handleDailyEdition(request, this.env);
+			}
+			return await handleWhatsNew(request, this.env);
 		} catch (error) {
 			console.error(
 				'[Recommendations] Durable Object handler failed',
