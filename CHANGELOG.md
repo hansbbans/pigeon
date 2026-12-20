@@ -4,6 +4,18 @@ All notable changes to Pigeon are documented in this file.
 
 ## Unreleased
 
+## [0.1.21.0] - 2026-12-19
+
+### Added
+
+Four new features are available on the web, on iOS and through the API.
+
+- **Personalized Daily Edition** gives you 5, 15 or 30 minutes of reading each day from unread articles in your subscriptions. Start with The Big Story and see how others covered it, then browse Worth Knowing, Something Unexpected and For Later. Your progress updates as you read. When you finish, Pigeon shows "You're caught up".
+- **What's changed since I read this** appears when you open a story about an event you've read about before. It highlights new facts, updates and contrasting views, names the sources and links to the originals. It also counts follow-up articles that repeat what you already know.
+- **Best Links across subscriptions** shows links recommended by at least two of your subscriptions. See who shared each link first and what each writer said about it. Pigeon filters out sponsored links and trackers. Save a link to Read It Later with one tap.
+- **Follow unfolding stories** by entering a topic or starting from any article. Choose Material Changes, Weekly Edition, Releases Only or Until Resolved. Each story has a timeline of updates, milestones and open questions. Related articles get priority in For You and your Daily Edition.
+- Database schema 20 adds tables for daily editions, article links, link scans and followed stories.
+
 ### Fixed
 
 - iOS: a post from X (x.com or twitter.com) saved to Read It Later now gets its text. When the post is an X Article, Pigeon saves the whole article (title, headings, links and pictures) instead of the post that links to it; an ordinary post saves its text. X only serves a blank JavaScript page to apps, so before, these saves stayed bare links. Pigeon now reads posts through FxTwitter's public API, which means that service sees the address of each X post you save. Reader View for X links in feeds works the same way.
