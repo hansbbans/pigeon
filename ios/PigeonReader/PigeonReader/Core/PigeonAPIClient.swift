@@ -744,7 +744,7 @@ struct PigeonAPIClient: Sendable {
 	/// segment (reader ids contain `/`, `:` and `,`).
 	private static func itemPath(prefix: String, id: String, suffix: String) -> String {
 		let encoded = id.addingPercentEncoding(withAllowedCharacters: .alphanumerics.union(CharacterSet(charactersIn: "-._~"))) ?? id
-		return "\(prefix)/\(encoded)/\(suffix)"
+		return "\(prefix)/\(encoded)" + (suffix.isEmpty ? "" : "/" + suffix)
 	}
 
 	/// An endpoint whose path is already percent-encoded; `appending(path:)`
@@ -1006,4 +1006,108 @@ private struct EventsEnvelope<Event: Encodable>: Encodable {
 
 private struct PersonalizationTopicsUpdate: Codable, Sendable {
 	let monitoredTopics: [String]
+}
+
+// MARK: - Editorial features
+
+extension PigeonAPIClient {
+	func fetchDailyEdition(
+		budget: DailyEditionBudget = .fifteen, date: String? = nil, refresh: Bool = false,
+	) async throws -> DailyEditionResponse {
+		var query = [URLQueryItem(name: "budget", value: String(budget.rawValue))]
+		if let date { query.append(URLQueryItem(name: "date", value: date)) }
+		if refresh { query.append(URLQueryItem(name: "refresh", value: "1")) }
+		return try await editorialRead("api/v1/edition", query: query)
+	}
+
+	func completeDailyEdition(
+		date: String, budget: DailyEditionBudget, markItemsRead: Bool = false,
+	) async throws -> DailyEditionResponse {
+		struct Completion: Encodable {
+			let date: String
+			let budget: DailyEditionBudget
+			let markItemsRead: Bool
+		}
+		return try await sendEncodedJSON(
+			path: "api/v1/edition/complete", method: "POST",
+			body: Completion(date: date, budget: budget, markItemsRead: markItemsRead),
+		)
+	}
+
+	func fetchWhatsNew(itemID: String) async throws -> WhatsNewResponse {
+		try await editorialRead(Self.itemPath(prefix: "api/v1/items", id: itemID, suffix: "whats-new"))
+	}
+
+	func fetchWhatsNewBatch(itemIDs: [String]) async throws -> WhatsNewBatchResponse {
+		try await sendEncodedJSON(path: "api/v1/whats-new/batch", method: "POST", body: ["itemIds": itemIDs])
+	}
+
+	func fetchBestLinks(days: Int = 14, limit: Int = 30, minSources: Int = 2) async throws -> BestLinksResponse {
+		try await editorialRead("api/v1/best-links", query: [
+			URLQueryItem(name: "days", value: String(days)),
+			URLQueryItem(name: "limit", value: String(limit)),
+			URLQueryItem(name: "minSources", value: String(minSources)),
+		])
+	}
+
+	func fetchFollowedStories() async throws -> FollowedStoriesResponse {
+		try await editorialRead("api/v1/stories")
+	}
+
+	func createFollowedStory(
+		title: String? = nil, keywords: [String]? = nil, fromItemID: String? = nil, cadence: StoryCadence = .materialChanges,
+	) async throws -> FollowedStory {
+		struct Creation: Encodable {
+			let title: String?
+			let keywords: [String]?
+			let fromItemId: String?
+			let cadence: StoryCadence
+		}
+		return try await sendEncodedJSON(
+			path: "api/v1/stories", method: "POST",
+			body: Creation(title: title, keywords: keywords, fromItemId: fromItemID, cadence: cadence),
+		)
+	}
+
+	func updateFollowedStory(
+		id: String, title: String? = nil, keywords: [String]? = nil, cadence: StoryCadence? = nil,
+		status: StoryStatus? = nil, markViewed: Bool? = nil,
+	) async throws -> FollowedStory {
+		struct Update: Encodable {
+			let title: String?
+			let keywords: [String]?
+			let cadence: StoryCadence?
+			let status: StoryStatus?
+			let markViewed: Bool?
+		}
+		return try await sendEncodedJSON(
+			path: Self.storyPath(id), method: "PATCH",
+			body: Update(title: title, keywords: keywords, cadence: cadence, status: status, markViewed: markViewed),
+		)
+	}
+
+	func deleteFollowedStory(id: String) async throws {
+		var request = makeAuthorizedRequest(url: try encodedEndpointURL(path: Self.storyPath(id)))
+		request.httpMethod = "DELETE"
+		let (data, response) = try await httpClient.data(for: request)
+		try Self.validate(response: response, data: data)
+	}
+
+	func fetchStoryTimeline(id: String) async throws -> StoryTimelineResponse {
+		try await editorialRead(Self.storyPath(id) + "/timeline")
+	}
+
+	private static func storyPath(_ id: String) -> String {
+		itemPath(prefix: "api/v1/stories", id: id, suffix: "")
+	}
+
+	private func editorialRead<Response: Decodable & Sendable>(
+		_ path: String, query: [URLQueryItem] = [],
+	) async throws -> Response {
+		let url = try encodedEndpointURL(path: path)
+		let request = makeAuthorizedRequest(url: query.isEmpty ? url : url.appending(queryItems: query))
+		let (data, response) = try await httpClient.data(for: request)
+		try Self.validate(response: response, data: data)
+		return try await Self.decodeOffMain(Response.self, from: data)
+	}
 }

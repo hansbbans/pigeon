@@ -4,6 +4,9 @@ import UIKit
 
 struct ArticleReaderView: View {
 	let article: Recommendation
+	var isEditorial = false
+	@State private var citation: EditorialArticle?
+	@State private var followSeed: Recommendation?
 	@Environment(ReaderAppModel.self) private var model
 	@Environment(\.horizontalSizeClass) private var horizontalSizeClass
 	@Environment(\.openURL) private var openURL
@@ -53,9 +56,13 @@ struct ArticleReaderView: View {
 			compactBackBar
 			if visibleMode == .website, let originalURL = current.safeOriginalURL {
 				VStack(spacing: 0) {
-					readerHeader(for: current, mode: visibleMode)
-						.padding(.horizontal)
-						.padding(.vertical, 16)
+					ScrollView {
+						readerHeader(for: current, mode: visibleMode)
+							.padding(.horizontal)
+							.padding(.vertical, 16)
+					}
+					.scrollBounceBehavior(.basedOnSize)
+					.frame(maxHeight: 320)
 					Divider()
 
 					ArticleWebsiteView(articleID: current.id, url: originalURL)
@@ -185,9 +192,9 @@ struct ArticleReaderView: View {
 		)
 		.navigationTitle(current.source)
 		.navigationBarTitleDisplayMode(.inline)
-		.navigationBarBackButtonHidden(true)
+		.navigationBarBackButtonHidden(!isEditorial)
 		.background {
-			if isCompactReader {
+			if isCompactReader && !isEditorial {
 				ReaderBackSwipeRecognizer(onBack: showFeedIfCompact)
 			}
 		}
@@ -215,15 +222,19 @@ struct ArticleReaderView: View {
 		.toolbar {
 			ToolbarItem(placement: .topBarTrailing) {
 				Menu("More", systemImage: "ellipsis.circle") {
-					Button("Previous story", systemImage: "chevron.up") {
-						navigateFromBoundary(.previous, from: current)
+					if !isEditorial {
+						Button("Previous story", systemImage: "chevron.up") {
+							navigateFromBoundary(.previous, from: current)
+						}
+						.disabled(model.canNavigateArticle(.previous) == false)
+						Button("Next story", systemImage: "chevron.down") {
+							navigateFromBoundary(.next, from: current)
+						}
+						.disabled(model.canNavigateArticle(.next) == false)
+						Divider()
 					}
-					.disabled(model.canNavigateArticle(.previous) == false)
-					Button("Next story", systemImage: "chevron.down") {
-						navigateFromBoundary(.next, from: current)
-					}
-					.disabled(model.canNavigateArticle(.next) == false)
-					Divider()
+					Button("Follow Story", systemImage: "bookmark.circle") { followSeed = current }
+					.accessibilityIdentifier("article-follow-story")
 					Button(
 						current.isStarred ? "Unstar" : "Star",
 						systemImage: current.isStarred ? "star.fill" : "star",
@@ -242,14 +253,29 @@ struct ArticleReaderView: View {
 						ArticlePreferenceActions(article: current)
 					}
 
-					Divider()
-					Button("Settings", systemImage: "gearshape") {
-						model.isShowingSettings = true
+					if !isEditorial {
+						Divider()
+						Button("Settings", systemImage: "gearshape") {
+							model.isShowingSettings = true
+						}
+						.keyboardShortcut(",", modifiers: .command)
 					}
-					.keyboardShortcut(",", modifiers: .command)
 				}
 				.accessibilityIdentifier("article-reader-more")
 			}
+		}
+		.sheet(item: $citation) { route in
+			NavigationStack {
+				EditorialReader(id: route.id)
+					.toolbar {
+						ToolbarItem(placement: .cancellationAction) {
+							Button("Close", systemImage: "xmark") { citation = nil }
+						}
+					}
+			}
+		}
+		.sheet(item: $followSeed) { seed in
+			FollowStorySheet(article: seed)
 		}
 		.sheet(isPresented: $isShowingReadingSettings) {
 			ReaderReadingSettingsView(settings: model.readerTypography)
@@ -284,7 +310,7 @@ struct ArticleReaderView: View {
 			await loadReaderViewIfNeeded(for: current)
 		}
 		.task(id: "reader-prewarm-\(current.id)") {
-			await prepareNextArticle(after: current)
+			if !isEditorial { await prepareNextArticle(after: current) }
 		}
 		.task(id: model.readerPreparation.contentIdentity(for: current)) {
 			if let previousArticleID = activeArticleID,
@@ -352,15 +378,21 @@ struct ArticleReaderView: View {
 	}
 
 	private func readerHeader(for article: Recommendation, mode: ReaderMode) -> some View {
-		ArticleReaderHeaderView(
-			article: article,
-			selectedMode: mode,
-			hasOriginalURL: article.safeOriginalURL != nil,
-			textScale: model.readerTypography.textScale,
-			canUseReaderView: YouTubeVideo(url: article.safeOriginalURL) == nil,
-			onSelectMode: selectMode,
-			onOpenOriginal: openOriginal,
-		)
+		VStack(alignment: .leading, spacing: 12) {
+			ArticleReaderHeaderView(
+				article: article,
+				selectedMode: mode,
+				hasOriginalURL: article.safeOriginalURL != nil,
+				textScale: model.readerTypography.textScale,
+				canUseReaderView: YouTubeVideo(url: article.safeOriginalURL) == nil,
+				onSelectMode: selectMode,
+				onOpenOriginal: openOriginal,
+			)
+			WhatsNewCardView(article: article) { source in
+				model.pauseActiveReading(for: article.id)
+				citation = source
+			}
+		}
 	}
 
 	private func articleBody(
@@ -557,7 +589,7 @@ struct ArticleReaderView: View {
 			return
 		}
 		if let cached = model.readerPreparation.cachedReaderDocument(for: article) {
-			guard model.selectedArticleID == article.id, selectedMode == .readerView else { return }
+			guard isEditorial || model.selectedArticleID == article.id, selectedMode == .readerView else { return }
 			readerDocument = cached
 			readerDocumentArticleID = article.id
 			readerViewArticleID = article.id
@@ -653,7 +685,7 @@ struct ArticleReaderView: View {
 		article: Recommendation,
 		mode: ReaderMode,
 	) {
-		guard model.selectedArticleID == article.id else {
+		guard isEditorial || model.selectedArticleID == article.id else {
 			return
 		}
 		let key = readerContentKey(article: article, mode: mode)
@@ -688,7 +720,7 @@ struct ArticleReaderView: View {
 		article: Recommendation,
 		mode: ReaderMode,
 	) {
-		guard model.selectedArticleID == article.id else {
+		guard isEditorial || model.selectedArticleID == article.id else {
 			return
 		}
 		let contentOrigin = minY + outerScrollOffset
@@ -743,7 +775,7 @@ struct ArticleReaderView: View {
 		direction: ReaderBoundaryNavigationDirection,
 		article: Recommendation,
 	) {
-		guard boundaryNavigationInProgress == false,
+		guard !isEditorial, boundaryNavigationInProgress == false,
 			boundaryPullController.state == nil,
 			startedAt.isAtTop || startedAt.isAtBottom else {
 			return
@@ -907,7 +939,7 @@ struct ArticleReaderView: View {
 	private func saveInlineDestination(_ destination: OutboundDestination) async throws -> SaveForLaterOutcome {
 		let articleID = currentArticle.id
 		let outcome = try await model.saveForLater(destination.url, sourceArticleID: articleID)
-		guard model.selectedArticleID == articleID else {
+		guard isEditorial || model.selectedArticleID == articleID else {
 			return outcome
 		}
 		withAnimation(ReaderMotion.animation(reduceMotion: reduceMotion)) {
@@ -920,15 +952,14 @@ struct ArticleReaderView: View {
 		horizontalSizeClass != .regular
 	}
 
-	/// Reading time accrues only while the article can be seen: the scene is
-	/// active and Home is not covering a regular-width split view.
 	private var isReadingVisible: Bool {
-		scenePhase == .active && model.preferredCompactColumn != .sidebar
+		ReadingMonitorID.isVisible(scenePhase: scenePhase, isEditorial: isEditorial,
+			column: model.preferredCompactColumn, citation: citation)
 	}
 
 	@ViewBuilder
 	private var compactBackBar: some View {
-		if isCompactReader {
+		if isCompactReader && !isEditorial {
 			HStack {
 				Button(action: showFeedIfCompact) {
 					Label(model.selectedCollection.title, systemImage: "chevron.backward")

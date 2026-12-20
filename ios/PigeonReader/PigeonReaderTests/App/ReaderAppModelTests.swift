@@ -11080,11 +11080,12 @@ struct ReaderAppModelTests {
 
 		model.setReaderMode(.readerView, for: "alpha")
 		#expect(model.readerMode(for: "feed/7") == .readerView)
-		#expect(store.mode(for: "feed/7", session: try #require(model.session)) == .readerView)
+		let session = try #require(model.session)
+		#expect(store.mode(for: "feed/7", session: session) == .readerView)
 
 		model.setReaderMode(.website, for: "feed/7")
 		#expect(model.readerMode(for: "alpha") == .website)
-		#expect(store.mode(for: "alpha", session: try #require(model.session)) == .website)
+		#expect(store.mode(for: "alpha", session: session) == .website)
 	}
 
 	@Test func readerModeFindsALegacyKeyAfterNavigationLoads() throws {

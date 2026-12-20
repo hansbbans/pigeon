@@ -13,6 +13,7 @@ struct ReaderHomeTilesView: View {
 	@Environment(ReaderAppModel.self) private var model
 	@Environment(\.accessibilityReduceMotion) private var reduceMotion
 	@Environment(\.dynamicTypeSize) private var dynamicTypeSize
+	@State private var editorial: EditorialDestination?
 	@State private var editorRoute: LibraryEditorRoute?
 	/// Width of the scroll view, measured so wide windows get more columns.
 	@State private var availableWidth: Double?
@@ -28,6 +29,24 @@ struct ReaderHomeTilesView: View {
 					availableWidth: availableWidth,
 					onSelect: { model.select(item: $0) },
 				)
+
+				let layout = dynamicTypeSize.isAccessibilitySize
+					? AnyLayout(VStackLayout(spacing: 10)) : AnyLayout(HStackLayout(spacing: 10))
+				layout {
+					ForEach(EditorialDestination.allCases) { destination in
+						Button { editorial = destination } label: {
+							VStack(spacing: 8) {
+								Image(systemName: destination.symbol)
+								Text(destination.title).font(.subheadline.weight(.medium))
+							}
+							.frame(maxWidth: .infinity, minHeight: 72)
+							.padding(.vertical, 4)
+							.background(ReaderHomeTileStyle.background, in: ReaderHomeTileStyle.shape)
+						}
+						.buttonStyle(ReaderHomeTileButtonStyle())
+						.accessibilityIdentifier(destination.id)
+					}
+				}
 
 				if tiles.folders.isEmpty == false {
 					VStack(alignment: .leading, spacing: 10) {
@@ -99,6 +118,7 @@ struct ReaderHomeTilesView: View {
 		.refreshable {
 			await model.refreshLibrary()
 		}
+		.sheet(item: $editorial) { EditorialSheet(destination: $0) }
 		.sheet(item: $editorRoute) { route in
 			LibraryManagementView(route: route)
 		}

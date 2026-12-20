@@ -175,7 +175,7 @@ private struct FrontPageMasthead: View {
 	}
 }
 
-private struct FrontPageRule: View {
+struct FrontPageRule: View {
 	let thickness: Double
 
 	var body: some View {

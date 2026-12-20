@@ -1772,6 +1772,10 @@ actor OfflineLibraryStore: OfflineLibraryStoring, OfflineLibraryBootstrapProvidi
 		let bodyPruned: Bool
 	}
 
+	func cachedArticle(identifier: String, accountID: String) async throws -> Recommendation? {
+		try loadArticle(identifier: identifier, accountID: accountID, database: openDatabase())?.article
+	}
+
 	private func loadArticle(
 		identifier: String,
 		accountID: String,

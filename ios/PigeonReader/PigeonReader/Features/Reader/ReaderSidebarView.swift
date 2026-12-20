@@ -12,6 +12,7 @@ struct ReaderSidebarView: View {
 	@Environment(ReaderAppModel.self) private var model
 	@Environment(\.accessibilityReduceMotion) private var reduceMotion
 	@Environment(\.readerWindowHorizontalSizeClass) private var windowHorizontalSizeClass
+	@State private var editorial: EditorialDestination?
 	@State private var editorRoute: LibraryEditorRoute?
 	@State private var folderPendingDeletion: String?
 	@State private var feedPendingUnsubscribe: FeedSubscription?
@@ -57,6 +58,16 @@ struct ReaderSidebarView: View {
 							ReaderSidebarScrollViewAnchor(proxy: sidebarNativeScrollView)
 						}
 						.keyboardShortcut(item.smartSection?.keyboardKey ?? "1", modifiers: .command)
+						.readerLibraryRowChrome()
+					}
+					ForEach(EditorialDestination.allCases) { destination in
+						Button { editorial = destination } label: {
+							Label(destination.title, systemImage: destination.symbol)
+								.frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+								.contentShape(Rectangle())
+						}
+						.buttonStyle(.plain)
+						.accessibilityIdentifier(destination.id)
 						.readerLibraryRowChrome()
 					}
 				}
@@ -158,6 +169,7 @@ struct ReaderSidebarView: View {
 				attemptFolderAdjustment(using: proxy)
 			}
 		}
+		.sheet(item: $editorial) { EditorialSheet(destination: $0) }
 		.navigationTitle("Pigeon")
 		// The split view's sidebar column has no room for a title beside its
 		// four buttons; it truncated to "Pi…".
