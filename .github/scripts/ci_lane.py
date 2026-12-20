@@ -276,12 +276,18 @@ def assess(check_runs, names, app_slug, not_before, min_failure=0):
         started = parse_time(run.get("started_at"))
         if name not in names or started is None or started < not_before:
             continue
-        key = (started, run["id"] if isinstance(run.get("id"), int) else 0)
+        # GitHub check run IDs increase monotonically as new check runs are created;
+        # Xcode Cloud posts a new check run on completion whose started_at is the
+        # action's actual start time (which can be earlier than a prior queued check
+        # run's started_at), so id takes precedence over started_at.
+        key = (run["id"] if isinstance(run.get("id"), int) else 0, started)
         if name not in newest or key > newest[name][0]:
             newest[name] = (key, run)
     runs = [newest[name][1] for name in names if name in newest]
     done = [run for run in runs if run.get("status") == "completed"]
-    failed = [run for run in done if run.get("conclusion") == "failure" and not ended_too_soon(run, min_failure)]
+    # Xcode Cloud reports test failures with conclusion "action_required" and build/error
+    # failures with "failure"; both count as real failures once past min_failure seconds.
+    failed = [run for run in done if run.get("conclusion") in ("failure", "action_required") and not ended_too_soon(run, min_failure)]
     if failed:
         return FAILED, failed
     other = [run for run in done if run.get("conclusion") != "success"]

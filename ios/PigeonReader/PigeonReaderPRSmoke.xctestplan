@@ -1,0 +1,46 @@
+{
+  "configurations" : [
+    {
+      "id" : "C4A1B2E0-9F42-4D1A-8E5F-000000000001",
+      "name" : "Configuration 1",
+      "options" : {
+
+      }
+    }
+  ],
+  "defaultOptions" : {
+    "parallelizable" : false
+  },
+  "testTargets" : [
+    {
+      "parallelizable" : false,
+      "target" : {
+        "containerPath" : "container:PigeonReader.xcodeproj",
+        "identifier" : "57DE721A92EC4D152F69036A",
+        "name" : "PigeonReaderTests"
+      }
+    },
+    {
+      "parallelizable" : false,
+      "selectedTests" : [
+        "PigeonReaderRealStartupUITests/testCachedStartupShowsSavedHomeAndRestoresStories()",
+        "PigeonReaderUITests/testTodayLoadsWithoutRefreshAndShowsLiveUnreadCount()",
+        "PigeonReaderUITests/testBackFromOpenedArticleReturnsToTheFeed()",
+        "PigeonReaderUITests/testArticleReaderKeepsActionsOnTheBottomBar()",
+        "PigeonReaderUITests/testInlineReadItLaterSaveDoesNotInterruptReading()",
+        "PigeonReaderUITests/testSidebarAddFeedOpensTheSubscribeSheet()",
+        "PigeonReaderUITests/testMoreMenuSortSubmenuStaysOpenDuringBackgroundRefresh()",
+        "PigeonNavigationMotionUITests/testCachedFeedOpensImmediatelyAndSupportsNativeBack()",
+        "PigeonNavigationMotionUITests/testExpandingAndCollapsingKeepsTheFolderInPlace()",
+        "PigeonDeepLinkUITests/testRealURLsOpenFeedFolderAndArticle()",
+        "PigeonReederUITests/testReederOpensOnTheLibraryWithoutHomeTiles()"
+      ],
+      "target" : {
+        "containerPath" : "container:PigeonReader.xcodeproj",
+        "identifier" : "534177D40E890BC16F6F6FB3",
+        "name" : "PigeonReaderUITests"
+      }
+    }
+  ],
+  "version" : 1
+}
