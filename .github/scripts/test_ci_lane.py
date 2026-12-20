@@ -153,6 +153,12 @@ class AssessTests(unittest.TestCase):
         # Same start time: the higher id is newer, whatever the list order.
         self.assertEqual(self.assess([check(conclusion="failure", id=5), check(id=4)]), "failed")
         self.assertEqual(self.assess([check(id=4), check(conclusion="failure", id=5)]), "failed")
+        # Higher id wins even when Xcode Cloud backdates started_at on the completed check run
+        # to earlier than an earlier queued check run's started_at.
+        stale_queued = check(status="queued", started="2026-12-19T12:00:25Z", id=10)
+        newer_passed = check(status="completed", conclusion="success", started="2026-12-19T12:00:18Z", completed="2026-12-19T12:21:28Z", id=20)
+        self.assertEqual(self.assess([stale_queued, newer_passed]), "passed")
+        self.assertEqual(self.assess([newer_passed, stale_queued]), "passed")
 
     def test_old_or_undated_results_are_ignored(self):
         # 12:00 update, five minutes of allowed clock difference.
