@@ -29,9 +29,22 @@ A TestFlight release checks CI evidence inside its upload job on the self-hosted
 
 ## Xcode Cloud lane
 
-The iOS job can run in one of two lanes; `CLAUDE.md` ("CI lanes") has the rules, the repository variables and the list of what each lane checks. In short: with `IOS_CI_LANE` set to `cloud`, a pull request's `Xcode Cloud result` job waits for Xcode Cloud's verdict on the head commit. A pass skips the iOS job, no verdict runs it on the Mac in the same run, and a failure fails CI. With the variable unset, which is the state today, every run uses the Mac and the `Xcode Cloud result` job is skipped. Pushes to `main`, nightly and dispatched runs, re-runs and releases always use the Mac, so release evidence never comes from Xcode Cloud.
+Shared dual-lane rules (`ci_lane.py`, repository variables, fallback behavior, and merge commands): `~/agent-kit/docs/ios-ci-lanes.md`.
 
-The required gate accepts exactly two outcomes for a selected iOS job: `Xcode Cloud result` succeeded with the verdict `pass` and the iOS job was skipped, or the iOS job succeeded (with `Xcode Cloud result` skipped on the Mac lane, or succeeded with the verdict `fallback`). A missing or unexpected lane or verdict fails the gate. The rules are in `.github/scripts/ci_lane.py` (shared unchanged with the other repositories that have the two lanes) and are called from the gate in `ci_scope.py`; fixtures are in `test_ci_lane.py` and `test_ci_scope.py`.
+With `IOS_CI_LANE` set to `cloud`, a pull request's `Xcode Cloud result` job waits for Xcode Cloud's verdict on the head commit. A pass skips the iOS job, no verdict runs it on the Mac in the same run, and a failure fails CI. Worker and Safari jobs are unchanged across lanes. With `IOS_CI_LANE` unset (the state today), every run uses the Mac and `Xcode Cloud result` is skipped. Pushes to `main`, nightly and dispatched runs, re-runs, and releases always use the Mac, so release evidence never comes from Xcode Cloud.
+
+- **Wait runner:** Leave `IOS_CI_WAIT_RUNNER` unset here—this repo is public (GitHub's `ubuntu-latest` runner is free), whereas `pigeon-ci` would hold the sole Mac runner for up to 70 minutes.
+- **Xcode Cloud workflow:** Named "PR checks", triggered on PR changes to `main` with auto-cancel on, with one Test action on the `PigeonReader` scheme (iPhone simulator) set to Required To Pass. `ios/PigeonReader/ci_scripts/ci_post_clone.sh` regenerates the project with XcodeGen; `ci_pre_xcodebuild.sh` runs display-name and signing-profile checks.
+- **Parity:**
+  - Unit + UI tests: Xcode Cloud Test action (currently all 104 UI tests vs. the Mac's 11 smoke tests—see "Not ready" below).
+  - Project generated from `project.yml`: `ci_post_clone.sh`.
+  - Display names and signing-profile mapping: `ci_pre_xcodebuild.sh`.
+  - Simulator ownership guards and smoke-list existence check: `tooling` job on both lanes.
+  - Smoke pass-count verification (`ios_smoke_tests.py verify-log`) and first-party warnings check (`fail-on-first-party-warnings.sh`): Mac-only (regressions caught on `main` push).
+  - Full UI suite and clean Release build: `main`, nightly, and dispatched runs on Mac only.
+- **Not ready / Status (2026-12-19):** Lane is `local`, no Xcode Cloud workflow exists yet (so `ci_scripts/` have never run), and an Xcode Cloud Test action cannot take `-only-testing` flags—it would run all 104 UI tests (~28 min on Mac) and burn free hours quickly. Before setting `IOS_CI_LANE=cloud`, add a smoke-only scheme or test plan matching `.github/ios-smoke-ui-tests.txt` and verify it on a real cloud build.
+
+The required gate accepts exactly two outcomes for a selected iOS job: `Xcode Cloud result` succeeded with the verdict `pass` and the iOS job was skipped, or the iOS job succeeded (with `Xcode Cloud result` skipped on the Mac lane, or succeeded with the verdict `fallback`). A missing or unexpected lane or verdict fails the gate. The rules are in `.github/scripts/ci_lane.py` (shared unchanged with the other repositories that have the two lanes—do not edit it in this repo alone) and are called from the gate in `ci_scope.py`; fixtures are in `test_ci_lane.py` and `test_ci_scope.py`. `scripts/testflight-ci-gate.mjs` accepts a `main` run that skipped `Xcode Cloud result`.
 
 ## Red main
 
