@@ -1,0 +1,395 @@
+package com.hans.pigeon.reader
+
+import android.content.SharedPreferences
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.core.content.edit
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import kotlin.math.abs
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.JsonPrimitive
+
+internal enum class Panel { LIBRARY, FEEDS, STORY, SETTINGS, SIGN_OUT, REMOVE }
+internal enum class Shelf(val label: String) {
+    UNREAD("Unread"), ALL("All"), STARRED("Starred"), SAVED("Saved"), ARCHIVE("Archive");
+
+    fun matches(entry: Entry): Boolean = with(entry.story) {
+        when (this@Shelf) {
+            UNREAD -> !saved && !isRead
+            ALL -> !saved
+            STARRED -> isStarred
+            SAVED -> entry.saving || (saved && !isRead)
+            ARCHIVE -> saved && isRead
+        }
+    }
+}
+
+internal data class OpenStory(
+    val story: Story,
+    val article: ArticleText? = null,
+    val fraction: Float = 0f,
+    val problem: String? = null,
+)
+
+internal class ReaderViewModel(
+    private val accounts: ReaderAccounts,
+    private val device: SharedPreferences,
+) : ViewModel() {
+    private val edits = Dispatchers.IO.limitedParallelism(1)
+    private var session: ReaderSession? = null
+    private var observation: Job? = null
+    private var loading: Job? = null
+    private var syncJob: Job? = null
+    private var delayed: Job? = null
+    private var downloadJob: Job? = null
+    private var readOverride = false
+    private var initialLayoutSeen = false
+    private var statusVersion = 0L
+    private var lastPosition = 0f
+    private var refreshAgain = false
+
+    var ready by mutableStateOf(false)
+        private set
+    var loggedIn by mutableStateOf(false)
+        private set
+    var signingIn by mutableStateOf(false)
+        private set
+    var panel by mutableStateOf(Panel.LIBRARY)
+        private set
+    var library by mutableStateOf(Library())
+        private set
+    var current by mutableStateOf<OpenStory?>(null)
+        private set
+    var shelf by mutableStateOf(Shelf.UNREAD)
+        private set
+    var feed by mutableStateOf<String?>(null)
+        private set
+    var search by mutableStateOf("")
+    var libraryPage by mutableStateOf(0)
+    var eInk by mutableStateOf(device.getBoolean("eInk", true))
+        private set
+    var progress by mutableStateOf<String?>(null)
+        private set
+    var downloadProgress by mutableStateOf<String?>(null)
+        private set
+    var status by mutableStateOf(SyncStatus.CURRENT)
+        private set
+    var notice by mutableStateOf<String?>(null)
+
+    init {
+        viewModelScope.launch {
+            try {
+                withContext(Dispatchers.IO) { accounts.restore() }?.let { attach(it) }
+            } catch (_: Exception) {
+                notice = "Sign in again to unlock your library."
+            } finally {
+                ready = true
+            }
+        }
+    }
+
+    fun signIn(password: String) {
+        if (signingIn || password.isEmpty()) return
+        signingIn = true
+        notice = null
+        viewModelScope.launch {
+            try {
+                val account = withContext(Dispatchers.IO) { accounts.signIn(password) }
+                attach(account)
+            } catch (e: ApiError) {
+                notice = if (e.status == 401) "Check your password and try again." else "Pigeon could not sign you in."
+            } catch (_: Exception) {
+                notice = "Could not connect securely. Check your connection and try again."
+            } finally {
+                signingIn = false
+            }
+        }
+    }
+
+    private fun attach(account: ReaderSession) {
+        cancelSessionJobs()
+        session = account
+        loggedIn = true
+        panel = Panel.LIBRARY
+        current = null
+        library = Library()
+        status = SyncStatus.CURRENT
+        observation = viewModelScope.launch {
+            account.db.updates.collectLatest {
+                val version = statusVersion
+                val snapshot = withContext(edits) { account.db.library() }
+                if (account !== session) return@collectLatest
+                val changed = library.entries !== snapshot.entries
+                library = snapshot
+                // A remote read or star can arrive while a page is open. Keep
+                // its text and place, and never replace a newer local tap.
+                val open = current ?: return@collectLatest
+                if (!changed || version != statusVersion) return@collectLatest
+                val next = snapshot.entries.firstOrNull { it.story.id == open.story.id }?.story
+                    ?: return@collectLatest
+                if (open.story.isRead != next.isRead || open.story.isStarred != next.isStarred) {
+                    current = open.copy(story = open.story.copy(isRead = next.isRead, isStarred = next.isStarred))
+                }
+            }
+        }
+        refresh()
+    }
+
+    private fun cancelSessionJobs() {
+        observation?.cancel()
+        syncJob?.cancel()
+        delayed?.cancel()
+        downloadJob?.cancel()
+        loading?.cancel()
+        progress = null
+        downloadProgress = null
+        refreshAgain = false
+    }
+
+    fun reconnect() {
+        // Keep the old account database, including edits, until reauthentication.
+        cancelSessionJobs()
+        session = null
+        current = null
+        loggedIn = false
+        library = Library()
+        notice = null
+        select(Shelf.UNREAD)
+    }
+
+    fun signOut() {
+        if (panel != Panel.SIGN_OUT) return
+        cancelSessionJobs()
+        session = null
+        ready = false
+        current = null
+        loggedIn = false
+        library = Library()
+        select(Shelf.UNREAD)
+        notice = null
+        viewModelScope.launch {
+            try {
+                withContext(edits) { accounts.signOut() }
+            } catch (_: Exception) {
+                notice = "Could not finish clearing this device."
+            } finally {
+                ready = true
+            }
+        }
+    }
+
+    fun refresh() {
+        val account = session ?: return
+        if (syncJob?.isActive == true) {
+            refreshAgain = true
+            return
+        }
+        syncJob = viewModelScope.launch {
+            try {
+                do {
+                    refreshAgain = false
+                    val result = withContext(Dispatchers.IO) {
+                        account.sync.refresh { message ->
+                            viewModelScope.launch { if (session === account) progress = message }
+                        }
+                    }
+                    if (account !== session) return@launch
+                    status = result
+                } while (refreshAgain)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                if (account === session) status = SyncStatus.RETRY
+            } finally {
+                if (account === session) progress = null
+            }
+        }
+    }
+
+    fun download(entries: List<Entry>) {
+        val account = session ?: return
+        if (downloadJob?.isActive == true) {
+            downloadJob?.cancel()
+            return
+        }
+        val ids = entries.filter { it.needsDownload }.map { it.story.id }
+        downloadJob = viewModelScope.launch {
+            try {
+                withContext(Dispatchers.IO) {
+                    account.sync.downloadAll(ids) { message ->
+                        viewModelScope.launch { if (session === account) downloadProgress = message }
+                    }
+                }
+                notice = if (ids.isEmpty()) "Available stories are already on this device." else "Download complete."
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                notice = "Download paused. Your downloaded stories are still available."
+            } finally {
+                if (account === session) downloadProgress = null
+            }
+        }
+    }
+
+    fun select(section: Shelf, feedKey: String? = null) {
+        shelf = section
+        feed = feedKey
+        libraryPage = 0
+        search = ""
+        panel = Panel.LIBRARY
+    }
+
+    fun show(destination: Panel) {
+        panel = destination
+        notice = null
+    }
+
+    fun back() {
+        when (panel) {
+            Panel.SIGN_OUT -> show(Panel.SETTINGS)
+            Panel.REMOVE -> show(Panel.STORY)
+            Panel.SETTINGS -> show(if (current == null) Panel.LIBRARY else Panel.STORY)
+            Panel.FEEDS -> show(Panel.LIBRARY)
+            Panel.STORY -> {
+                loading?.cancel()
+                current = null
+                show(Panel.LIBRARY)
+            }
+            Panel.LIBRARY -> Unit
+        }
+    }
+
+    fun open(story: Story) {
+        val account = session ?: return
+        loading?.cancel()
+        show(Panel.STORY)
+        readOverride = false
+        initialLayoutSeen = false
+        current = OpenStory(story)
+        loading = viewModelScope.launch {
+            try {
+                val loaded = withContext(Dispatchers.IO) {
+                    val cached = account.db.story(story.id)
+                    val full = if (cached?.readable == true) cached else {
+                        account.sync.download(listOf(story.id))
+                        account.db.story(story.id)
+                    }
+                    val text = full?.articleText()
+                    val problem = when {
+                        full == null -> "This story is no longer in the library."
+                        !text?.text.isNullOrBlank() -> null
+                        full.isBodyPruned -> "The full text is no longer stored by Pigeon."
+                        full.mediaKind == "video" -> "Open the original to watch this video."
+                        full.saved && full.extractionState != "done" -> "Waiting for the web or iOS reader to extract this link."
+                        else -> "The feed did not include a readable article."
+                    }
+                    OpenStory(full ?: story, text, account.db.position(story.id), problem)
+                }
+                lastPosition = loaded.fraction
+                current = loaded
+                if (loaded.problem == null && library.settings.markOnOpen(loaded.story)) setRead(true, manual = false)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                current = OpenStory(story, problem = "This story is not downloaded. Reconnect and try again.")
+            }
+        }
+    }
+
+    private fun change(block: (ReaderDatabase) -> Unit) {
+        val account = session ?: return
+        viewModelScope.launch {
+            try {
+                withContext(edits) {
+                    block(account.db)
+                    accounts.schedule()
+                }
+                if (session !== account) return@launch
+                delayed?.cancel()
+                delayed = launch {
+                    delay(900)
+                    refresh()
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                if (session === account) notice = "Could not store your change. Check free space and try again."
+            }
+        }
+    }
+
+    fun useEInk(enabled: Boolean) {
+        eInk = enabled
+        device.edit { putBoolean("eInk", enabled) }
+    }
+
+    fun setting(key: String, next: (ReadingSettings) -> JsonPrimitive) {
+        change { it.adjustSetting(key, next) }
+    }
+
+    fun setRead(value: Boolean, manual: Boolean = true) {
+        val open = current ?: return
+        statusVersion++
+        if (manual) readOverride = true
+        current = open.copy(story = open.story.copy(isRead = value))
+        change { it.enqueue(open.story.id, "set_read", value) }
+    }
+
+    fun firstLayout(id: String, fits: Boolean) {
+        val story = current?.story ?: return
+        if (initialLayoutSeen || story.id != id) return
+        initialLayoutSeen = true
+        // Match iOS for fully visible feed stories. A short saved article
+        // still requires an explicit archive. Reflow never changes status.
+        if (fits && !readOverride && !story.saved && !story.isRead && library.settings.markRead == "progress") {
+            setRead(true, manual = false)
+        }
+    }
+
+    fun toggleStar() {
+        val open = current ?: return
+        statusVersion++
+        val value = !open.story.isStarred
+        current = open.copy(story = open.story.copy(isStarred = value))
+        change { it.enqueue(open.story.id, "set_starred", value) }
+    }
+
+    fun save() {
+        val open = current ?: return
+        val link = open.story.saveLink()
+        if (link == null) {
+            notice = "No shareable link or smaller email copy is available."
+            return
+        }
+        notice = null
+        change { it.enqueue(open.story.id, "save", link = link) }
+    }
+
+    fun remove() {
+        val open = current ?: return
+        if (panel != Panel.REMOVE || !open.story.saved) return
+        change { it.enqueue(open.story.id, "remove_saved") }
+        current = null
+        show(Panel.LIBRARY)
+    }
+
+    fun moved(fraction: Float, pageTurn: Boolean) {
+        val open = current ?: return
+        if (!fraction.isFinite() || panel != Panel.STORY) return
+        val depth = fraction.coerceIn(0f, 1f)
+        if (depth == lastPosition) return
+        if (!pageTurn && depth != 0f && depth != 1f && abs(depth - lastPosition) < .01f) return
+        lastPosition = depth
+        current = open.copy(fraction = depth)
+        change { it.edit(open.story.positionKey, JsonPrimitive(depth)) }
+        if (!readOverride && library.settings.markAfterMove(open.story, depth)) setRead(true, manual = false)
+    }
+}

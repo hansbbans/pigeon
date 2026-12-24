@@ -1,0 +1,40 @@
+name: Android reader
+
+on:
+  pull_request:
+    paths:
+      - 'android/**'
+      - 'test/fixtures/api-contract/**'
+      - 'ios/PigeonReader/PigeonReader/Resources/Fonts/**'
+      - '.github/workflows/android.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'android/**'
+      - 'test/fixtures/api-contract/**'
+      - 'ios/PigeonReader/PigeonReader/Resources/Fonts/**'
+      - '.github/workflows/android.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  android:
+    name: Android unit tests, lint and debug builds
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    defaults:
+      run:
+        working-directory: android
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Install Android platform
+        run: sdkmanager 'platforms;android-35' 'build-tools;35.0.0'
+      - name: Verify reader and compile device tests
+        run: ./gradlew --no-daemon :app:testDebugUnitTest :app:lintDebug :app:assembleDebug :app:assembleDebugAndroidTest
