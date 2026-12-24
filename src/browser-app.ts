@@ -1,4 +1,5 @@
 import { createEditorial } from './browser-editorial';
+import { createBrowserReaderState } from './browser-reader-state';
 import { THEME_STORAGE_KEY, renderBrowserAppClientScript } from './browser-app-client';
 import { renderBrowserOfflineScript } from './browser-offline';
 import { renderBrowserNotificationsScript } from './browser-notifications';
@@ -390,13 +391,14 @@ ${inlineScripts}
             <input id="show-reading-time" type="checkbox" checked>
           </div>
           <p class="status-meta">M toggles read, S toggles star. An article you mark unread stays unread until you mark it read.</p>
+          <p class="status-meta">Your place, article typography, theme and reading preferences sync across Pigeon readers. Image privacy and shortcuts stay on this device.</p>
           <p class="status-meta" id="reading-preference-status" role="status" aria-live="polite"></p>
         </section>
         <details open><summary>Appearance and shortcuts</summary><form id="reading-settings-form">
           <label>Article theme<select id="reading-theme"><option value="app">Match app</option><option value="light">Light</option><option value="dark">Dark</option><option value="sepia">Sepia</option><option value="system">System</option></select></label>
           <label>Typeface<select id="reading-font"><option value="geist">Geist Serif</option><option value="allo">Allo</option><option value="system">System</option><option value="serif">Serif</option><option value="sans">Sans serif</option></select></label>
-          <label>Font size<input id="reading-fontSize" type="number" min="14" max="28"></label>
-          <label>Line height<input id="reading-lineHeight" type="number" min="1.2" max="2.2" step="0.05"></label>
+          <label>Font size<input id="reading-fontSize" type="number" min="14" max="28" step="0.1"></label>
+          <label>Line height<input id="reading-lineHeight" type="number" min="1.2" max="2.2" step="0.01"></label>
           <label>Article width<input id="reading-width" type="number" min="480" max="960"></label>
           <label>Margins<input id="reading-margins" type="number" min="0" max="64"></label>
           <label>Density<select id="reading-density"><option value="comfortable">Comfortable</option><option value="compact">Compact</option></select></label>
@@ -523,7 +525,7 @@ export function renderBrowserAppRuntimeScript(): string {
   const clearArticleFiltersButton = document.getElementById('clear-article-filters-button');
   const articleSortSelect = document.getElementById('article-sort-select');
   const articleSortField = document.getElementById('article-sort-field');
-  document.getElementById('refresh-view-button').addEventListener('click',()=>{preparedReaderKey='';clearKeptItemIds();renderArticles();void revalidateActiveView({refreshUnread:true});});
+  document.getElementById('refresh-view-button').addEventListener('click',()=>{void sharedReader?.sync();preparedReaderKey='';clearKeptItemIds();renderArticles();void revalidateActiveView({refreshUnread:true});});
   const articleBulkSelect = document.getElementById('article-bulk-select');
   const articleBulkButton = document.getElementById('article-bulk-button');
   const articleContextMenu = document.getElementById('article-context-menu');
@@ -636,6 +638,7 @@ export function renderBrowserAppRuntimeScript(): string {
   applyReaderMeasure();
   let readingRenderRequest = 0; let preparedReaderKey = ''; let readingAccountHash = ''; let readingData = {modes:{},positions:{}};
   let readingIdentityPromise = null; let positionSaveTimer = null; let consentItemId = null;
+  let sharedReader = null, readerSyncTimer = null, localReadingSettings = null;
   const extractedArticles = new Map(); const previewImages = new Map(); const readingObjectURLs = new Set();
   let frameObjectURLs=new Set();let visiblePreviewSources=new Set();
   const readerModeSelect = document.getElementById('reader-mode-select'); const readingStatus = document.getElementById('reader-reading-status');
@@ -1890,6 +1893,16 @@ export function renderBrowserAppRuntimeScript(): string {
   function clearAccountCache() {
     editorial.reset();
     persistReadingData();
+    clearTimeout(readerSyncTimer);
+    sharedReader = null;
+    if (localReadingSettings) {
+      readingPreferences = localReadingSettings.preferences;
+      autoReadSelect.value = autoReadPolicy = localReadingSettings.policy;
+      showReadingTimeCheckbox.checked = showReadingTime = localReadingSettings.time;
+      for (const key of readingFields) document.getElementById('reading-'+key).value = String(readingPreferences[key]);
+      applyReaderMeasure();
+      localReadingSettings = null;
+    }
     pendingNotificationAction=null;document.getElementById('notification-confirm-button').disabled=false;document.getElementById('notification-action-panel').classList.add('hidden');
     if(offlineLibrary)offlineLibrary.close();offlineLibrary=null;offlineOpening=null;offlineSession=false;offlineBusy=false;offlineQueuedCount=0;offlineEnableButton.disabled=false;offlineSyncButton.disabled=false;
     if(notificationPanel)notificationPanel.destroy();notificationPanel=null;
@@ -2346,6 +2359,7 @@ export function renderBrowserAppRuntimeScript(): string {
     }catch(error){if(library===offlineLibrary)offlineStatus.textContent=error.message;}
   }
   async function syncOfflineLibrary(downloadBodies) {
+    void sharedReader?.sync();
     if(offlineBusy)return;const generation=accountGeneration,token=session.token;offlineBusy=true;offlineEnableButton.disabled=true;offlineSyncButton.disabled=true;
     const current=()=>requestBelongsToCurrentSession(generation,token);
     try {const library=await openOfflineLibrary(!downloadBodies);if(!library||!current())return;
@@ -4848,6 +4862,20 @@ export function renderBrowserAppRuntimeScript(): string {
       try { const data=JSON.parse(window.localStorage.getItem('pigeon.browser.reading-account.'+readingAccountHash)||'null');
         if(data && typeof data.modes==='object' && typeof data.positions==='object') readingData=data;
       } catch(_) {}
+      if (readingPreferences) {
+        localReadingSettings = { preferences: readingPreferences, policy: autoReadPolicy, time: showReadingTime };
+        sharedReader = (${createBrowserReaderState.toString()})({
+          account: hash, get storage() { return window.localStorage; },
+          active: () => requestBelongsToCurrentSession(generation,token),
+          online: () => window.navigator?.onLine !== false,
+          exchange: body => onlineAuthenticatedJson('/api/v1/reader-state', {
+            method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+          }),
+          apply: applySharedReadingSettings,
+          storageError() { readingPreferenceStatus.textContent = 'Reader changes could not be saved on this device.'; },
+        });
+        void sharedReader.sync();
+      }
     })(); readingIdentityPromise=promise;
     try {await promise;} finally {if(readingIdentityPromise===promise)readingIdentityPromise=null;}
   }
@@ -4856,15 +4884,63 @@ export function renderBrowserAppRuntimeScript(): string {
     try {window.localStorage.setItem('pigeon.browser.reading-account.'+readingAccountHash,JSON.stringify(readingData));} catch(_) {readingStatus.textContent='Reading position could not be saved in this browser.';}
   }
   function readingFeedId(item) {return item?.origin?.streamId || item?.origin?.title || 'unknown';}
+  function queueReaderEdit(key, value) {
+    if (!sharedReader) return;
+    sharedReader.edit(key, value);
+    clearTimeout(readerSyncTimer);
+    readerSyncTimer = setTimeout(() => { void sharedReader?.sync(); }, 800);
+  }
+  function applySharedReadingSettings(settings) {
+    let changed = false;
+    if (settings.markRead && autoReadPolicy !== settings.markRead) {
+      autoReadSelect.value = autoReadPolicy = normalizeAutoReadPolicy(settings.markRead);
+      autoReadAttempt = '';
+      passedOverStories.clear();
+      readerOpenedItemIds.clear();
+    }
+    if (typeof settings.showReadingTime === 'boolean' && showReadingTime !== settings.showReadingTime) {
+      showReadingTimeCheckbox.checked = showReadingTime = settings.showReadingTime;
+      changed = true;
+    }
+    for (const key of sharedReadingFields) {
+      const value = settings[key];
+      if (value === undefined || value === readingPreferences[key]) continue;
+      if ((key === 'font' && value === 'bookerly') || (key === 'theme' && value === 'dark-gray')) continue;
+      const input = document.getElementById('reading-' + key);
+      // Preserve an unsaved change in an open settings form.
+      if (input.value === String(readingPreferences[key])) input.value = String(value);
+      readingPreferences = { ...readingPreferences, [key]: value };
+      changed = true;
+    }
+    if (changed) {
+      applyReaderMeasure();
+      if (selectedItemId) { renderArticles(); renderReader(); }
+    }
+  }
   function saveReadingPosition() {
     if(!readingAccountHash || readyReaderItemId!==selectedItemId || !selectedItemId)return;
     const id=selectedItemId,generation=accountGeneration,token=session.token;
     const height=Math.max(readerFrame.contentDocument?.documentElement?.scrollHeight||0,readerFrame.contentDocument?.body?.scrollHeight||0);
     const viewport=readerFrame.contentWindow?.innerHeight||readerFrame.contentDocument?.documentElement?.clientHeight||0;
+    if (!viewport || height <= viewport || restoredReaderScrollTop !== null || readerModeSelect.value === 'website') return;
     const value=Math.min(1,Math.max(0,readReaderFrameScrollTop()/Math.max(1,height-viewport)));
+    const nativeId = loadedItemsById[id]?.nativeId;
+    if (nativeId) {
+      readingData.positionItems ??= {};
+      readingData.positionItems[id] = nativeId;
+      const key = 'position:' + nativeId;
+      const previous = sharedReader?.value(key);
+      if (previous === undefined || value === 0 || value === 1 || Math.abs(previous - value) >= 0.01) {
+        queueReaderEdit(key, value);
+      }
+    }
     delete readingData.positions[id];readingData.positions[id]=value;
     if(offlineLibrary)void offlineLibrary.savePosition(id,value).catch(()=>{});
-    while(Object.keys(readingData.positions).length>500)delete readingData.positions[Object.keys(readingData.positions)[0]];
+    while (Object.keys(readingData.positions).length > 500) {
+      const oldest = Object.keys(readingData.positions)[0];
+      delete readingData.positions[oldest];
+      if (readingData.positionItems) delete readingData.positionItems[oldest];
+    }
     if(positionSaveTimer)clearTimeout(positionSaveTimer);
     positionSaveTimer=setTimeout(()=>{positionSaveTimer=null;if(!requestBelongsToCurrentSession(generation,token))return;
       persistReadingData();
@@ -4928,7 +5004,9 @@ export function renderBrowserAppRuntimeScript(): string {
       documentHtml=documentHtml.replace('</style>','\\n'+readingTools.frameCSS(readingPreferences)+'body{background:transparent;color:inherit}body>article{max-width:100%}</style>');
       if(readerPositionAppliedFor!==id) {
         readerPositionAppliedFor=id;
-        const fraction=Number(readingData.positions[id]);
+        const savedItem = readingData.positionItems?.[id];
+        const local = !savedItem || savedItem === item.nativeId ? readingData.positions[id] : undefined;
+        const fraction=Number(sharedReader?.value('position:' + item.nativeId) ?? local);
         if(Number.isFinite(fraction)&&fraction>0) pendingReaderPosition={id,fraction};
       }
       renderReaderFrame(id,documentHtml,true); attachFrameNavigationListener();
@@ -4956,6 +5034,7 @@ export function renderBrowserAppRuntimeScript(): string {
     }catch(error){if(id===selectedItemId&&generation===accountGeneration)readingStatus.textContent='Sharing unavailable. Use Open original to copy the website address.';}
   });
   const readingFields=['theme','font','fontSize','lineHeight','width','margins','density','imagePolicy'];
+  const sharedReadingFields = ['theme','font','fontSize','lineHeight','width','margins'];
   if(readingPreferences) {
     for(const key of readingFields)document.getElementById('reading-'+key).value=String(readingPreferences[key]);
     for(const key of ['next','previous','read','star'])document.getElementById('shortcut-'+key).value=readingPreferences.shortcuts[key];
@@ -4964,7 +5043,24 @@ export function renderBrowserAppRuntimeScript(): string {
     event.preventDefault();if(!readingTools)return;
     const next={shortcuts:{}};for(const key of readingFields)next[key]=document.getElementById('reading-'+key).value;
     for(const key of ['next','previous','read','star'])next.shortcuts[key]=document.getElementById('shortcut-'+key).value;
-    try {const previousPolicy=readingPreferences.imagePolicy;readingPreferences=readingTools.savePreferences(next,window.localStorage);preparedReaderKey='';applyReaderMeasure();
+    try {
+      const previousPolicy = readingPreferences.imagePolicy;
+      const local = { ...next };
+      const edited = sharedReadingFields.filter(key => String(readingPreferences[key]) !== String(next[key]));
+      // Remote values are an account overlay. Saving an unrelated local
+      // shortcut must not write that overlay into another account's defaults.
+      if (localReadingSettings) for (const key of sharedReadingFields) {
+        if (!edited.includes(key)) local[key] = localReadingSettings.preferences[key];
+      }
+      const saved = readingTools.savePreferences(local,window.localStorage);
+      if (localReadingSettings) localReadingSettings.preferences = saved;
+      const effective = { ...saved };
+      for (const key of sharedReadingFields) {
+        if (!edited.includes(key)) effective[key] = readingPreferences[key];
+        else queueReaderEdit(key, saved[key]);
+      }
+      readingPreferences = effective;
+      preparedReaderKey='';applyReaderMeasure();
       if(previousPolicy!==readingPreferences.imagePolicy){for(const promise of previewImages.values())void promise.then(src=>{if(src){URL.revokeObjectURL(src);readingObjectURLs.delete(src);}}).catch(()=>{});previewImages.clear();consentItemId=null;zoomPanel.classList.add('hidden');zoomImage.setAttribute('src','');renderReaderFrame(null,client.createArticleFrameDocument('<p>Preparing private reading view…</p>',theme));}
       renderArticles();renderReader();document.getElementById('reading-settings-status').textContent='Reading settings saved.';
       markUnreadButton.setAttribute('aria-keyshortcuts',readingPreferences.shortcuts.read);starArticleButton.setAttribute('aria-keyshortcuts',readingPreferences.shortcuts.star);
@@ -6553,6 +6649,9 @@ export function renderBrowserAppRuntimeScript(): string {
         !articleCache.has(selectedItemId) || readyReaderItemId !== selectedItemId ||
         getArticleState(loadedItemsById[selectedItemId], 'read') || manuallyUnreadItemIds.has(selectedItemId)) return;
     if (policy === 'progress' || policy === 'end') {
+      // A restored scroll can be past 60% or at the end of a saved item.
+      // Wait for the reader to move before marking it read or archiving it.
+      if (restoredReaderScrollTop !== null) return;
       try {
         const frameDocument = readerFrame.contentDocument;
         const height = Math.max(frameDocument?.documentElement?.scrollHeight || 0, frameDocument?.body?.scrollHeight || 0);
@@ -6883,6 +6982,7 @@ export function renderBrowserAppRuntimeScript(): string {
 
   async function restoreOrBootstrapReader() {
     const generation=accountGeneration,token=session.token;
+    if (readingTools) void loadReadingIdentity().catch(() => {});
     if(window.PigeonOffline)try{await openOfflineLibrary(true);}catch(error){if(requestBelongsToCurrentSession(generation,token))offlineStatus.textContent=error.message;}
     if(!requestBelongsToCurrentSession(generation,token))return;
     renderFeeds();
@@ -7186,6 +7286,8 @@ export function renderBrowserAppRuntimeScript(): string {
   });
   showReadingTimeCheckbox.addEventListener('change', () => {
     showReadingTime = showReadingTimeCheckbox.checked === true;
+    if (localReadingSettings) localReadingSettings.time = showReadingTime;
+    queueReaderEdit('showReadingTime', showReadingTime);
     try {
       window.localStorage.setItem(showReadingTimeStorageKey, showReadingTime ? '1' : '0');
       readingPreferenceStatus.textContent = 'Reading preference saved.';
@@ -7197,6 +7299,8 @@ export function renderBrowserAppRuntimeScript(): string {
   });
   autoReadSelect.addEventListener('change', () => {
     autoReadPolicy = normalizeAutoReadPolicy(autoReadSelect.value);
+    if (localReadingSettings) localReadingSettings.policy = autoReadPolicy;
+    queueReaderEdit('markRead', autoReadPolicy);
     autoReadSelect.value = autoReadPolicy;
     autoReadAttempt = '';
     passedOverStories.clear();
@@ -7500,6 +7604,7 @@ export function renderBrowserAppRuntimeScript(): string {
       }
     });
     window.addEventListener('online', () => {
+      void sharedReader?.sync();
       if(offlineLibrary)void syncOfflineLibrary(false);
       void revalidateActiveView({ reconnected: true });
     });
@@ -7507,6 +7612,7 @@ export function renderBrowserAppRuntimeScript(): string {
   if (typeof document.addEventListener === 'function') {
     document.addEventListener('visibilitychange', () => {
       if (!document.visibilityState || document.visibilityState === 'visible') {
+        void sharedReader?.sync();
         readingMeter.tick(Date.now(), false);
         // Coming back after 15 minutes is a new look at the list, not the same one (the iOS app uses the same interval).
         if (readingLogHiddenAt && Date.now() - readingLogHiddenAt >= 15 * 60 * 1000) impressionSession = null;
@@ -7514,6 +7620,7 @@ export function renderBrowserAppRuntimeScript(): string {
         void revalidateActiveView();
         scheduleForYouPoolRefresh();
       } else {
+        void sharedReader?.sync();
         flushReadingLog();
         readingLogHiddenAt = Date.now();
         if (impressionSession) impressionSession.since = {};

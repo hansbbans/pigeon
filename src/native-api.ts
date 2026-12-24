@@ -4,6 +4,7 @@ import { handleEngagementIngestion } from './engagement';
 import { handleReadingLogIngestion } from './reading-log';
 import { ensureDatabaseSchema } from './migrations';
 import { handleIncrementalSync } from './sync-api';
+import { handleReaderState } from './reader-state';
 import { handleLibraryArticles, handleLibraryListing } from './library-api';
 import { handleMutationBatch } from './mutation-api';
 import { handleImageProxy } from './image-proxy';
@@ -89,6 +90,7 @@ export async function handleNativeApiRequest(request: Request, env: Env): Promis
 	if (path === '/api/v1/sync' && request.method === 'GET') {
 		return handleIncrementalSync(request, env);
 	}
+	if (path === '/api/v1/reader-state') return handleReaderState(request, env.DB);
 	if (path === '/api/v1/library' && request.method === 'GET') {
 		return handleLibraryListing(request, env);
 	}
