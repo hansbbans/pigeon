@@ -97,6 +97,7 @@ nonisolated struct ReaderStreamItemReference: Decodable, Sendable {
 
 nonisolated struct ReaderStreamItem: Decodable, Sendable, Hashable {
 	let id: String
+	let nativeId: String?
 	let categories: [String]
 	let title: String
 	let author: String?
@@ -114,6 +115,7 @@ nonisolated struct ReaderStreamItem: Decodable, Sendable, Hashable {
 
 	private enum CodingKeys: String, CodingKey {
 		case id
+		case nativeId
 		case categories
 		case title
 		case author
@@ -138,6 +140,7 @@ nonisolated struct ReaderStreamItem: Decodable, Sendable, Hashable {
 	init(from decoder: Decoder) throws {
 		let container = try decoder.container(keyedBy: CodingKeys.self)
 		id = try container.decode(String.self, forKey: .id)
+		nativeId = try container.decodeIfPresent(String.self, forKey: .nativeId)
 		categories = try container.decodeIfPresent([String].self, forKey: .categories) ?? []
 		title = try container.decodeIfPresent(String.self, forKey: .title) ?? "Untitled"
 		author = Self.normalizedAuthor(try container.decodeIfPresent(String.self, forKey: .author))

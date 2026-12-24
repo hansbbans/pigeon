@@ -15,6 +15,8 @@ nonisolated struct RecommendationDiscovery: Codable, Hashable, Sendable {
 nonisolated struct Recommendation: Codable, Equatable, Hashable, Identifiable, Sendable {
 	let id: String
 	let readerId: String
+	/// Stable item UUID for a Google Reader response that uses a tag as its ID.
+	let nativeId: String?
 	let feedKey: String
 	let source: String
 	var author: String? = nil
@@ -68,9 +70,11 @@ nonisolated struct Recommendation: Codable, Equatable, Hashable, Identifiable, S
 		length: ArticleLength? = nil,
 		saved: SavedArticleMetadata? = nil,
 		hasTranscript: Bool? = nil,
+		nativeId: String? = nil,
 	) {
 		self.id = id
 		self.readerId = readerId
+		self.nativeId = nativeId
 		self.feedKey = feedKey
 		self.source = source
 		self.author = author
@@ -96,7 +100,7 @@ nonisolated struct Recommendation: Codable, Equatable, Hashable, Identifiable, S
 	}
 
 	private enum CodingKeys: String, CodingKey {
-		case id, readerId, feedKey, source, author, title, html, text, originalURL, receivedAt
+		case id, readerId, nativeId, feedKey, source, author, title, html, text, originalURL, receivedAt
 		case isRead, isStarred, score, confidence, sampleCount, explanation, learningState, discovery
 		case isBodyPruned, contentVersion, isPaywalled, length, saved, hasTranscript
 		case wordCount, mediaKind, durationSeconds
@@ -106,6 +110,7 @@ nonisolated struct Recommendation: Codable, Equatable, Hashable, Identifiable, S
 		let container = try decoder.container(keyedBy: CodingKeys.self)
 		id = try container.decode(String.self, forKey: .id)
 		readerId = try container.decode(String.self, forKey: .readerId)
+		nativeId = try container.decodeIfPresent(String.self, forKey: .nativeId)
 		feedKey = try container.decode(String.self, forKey: .feedKey)
 		source = try container.decode(String.self, forKey: .source)
 		author = try container.decodeIfPresent(String.self, forKey: .author)
@@ -141,6 +146,7 @@ nonisolated struct Recommendation: Codable, Equatable, Hashable, Identifiable, S
 		var container = encoder.container(keyedBy: CodingKeys.self)
 		try container.encode(id, forKey: .id)
 		try container.encode(readerId, forKey: .readerId)
+		try container.encodeIfPresent(nativeId, forKey: .nativeId)
 		try container.encode(feedKey, forKey: .feedKey)
 		try container.encode(source, forKey: .source)
 		try container.encodeIfPresent(author, forKey: .author)
@@ -232,6 +238,7 @@ nonisolated struct Recommendation: Codable, Equatable, Hashable, Identifiable, S
 			length: length,
 			saved: saved,
 			hasTranscript: hasTranscript,
+			nativeId: nativeId,
 		)
 	}
 }

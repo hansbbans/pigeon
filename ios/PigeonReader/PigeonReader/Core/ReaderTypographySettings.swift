@@ -104,6 +104,14 @@ nonisolated enum ReaderMarkReadBehavior: String, CaseIterable, Identifiable, Sen
 	case onOpen = "on-open"
 	case onScroll = "on-scroll"
 
+	var wireValue: String {
+		switch self {
+		case .manually: "manual"
+		case .onOpen: "opened"
+		case .onScroll: "progress"
+		}
+	}
+
 	var id: Self { self }
 	var title: String {
 		switch self {
@@ -126,6 +134,7 @@ final class ReaderTypographySettings {
 	static let defaultHorizontalMargin = 20.0
 	static let defaultColumnWidth = 640.0
 
+	@ObservationIgnored var onSharedChange: ((String, ReaderStateValue) -> Void)?
 	private let defaults: UserDefaults
 	private let textScaleKey = "pigeon.reader.typography.text-scale"
 	private let lineHeightKey = "pigeon.reader.typography.line-height"
@@ -196,48 +205,60 @@ final class ReaderTypographySettings {
 	var textScale: Double {
 		get { storedTextScale }
 		set {
+			let previous = storedTextScale
 			storedTextScale = Self.clamp(newValue, to: Self.textScaleRange)
 			defaults.set(storedTextScale, forKey: textScaleKey)
+			if previous != storedTextScale { onSharedChange?("fontSize", .number((storedTextScale * 180).rounded() / 10)) }
 		}
 	}
 
 	var lineHeight: Double {
 		get { storedLineHeight }
 		set {
+			let previous = storedLineHeight
 			storedLineHeight = Self.clamp(newValue, to: Self.lineHeightRange)
 			defaults.set(storedLineHeight, forKey: lineHeightKey)
+			if previous != storedLineHeight { onSharedChange?("lineHeight", .number((storedLineHeight * 100).rounded() / 100)) }
 		}
 	}
 
 	var horizontalMargin: Double {
 		get { storedHorizontalMargin }
 		set {
+			let previous = storedHorizontalMargin
 			storedHorizontalMargin = Self.clamp(newValue, to: Self.horizontalMarginRange)
 			defaults.set(storedHorizontalMargin, forKey: horizontalMarginKey)
+			if previous != storedHorizontalMargin { onSharedChange?("margins", .number(storedHorizontalMargin.rounded())) }
 		}
 	}
 
 	var columnWidth: Double {
 		get { storedColumnWidth }
 		set {
+			let previous = storedColumnWidth
 			storedColumnWidth = Self.clamp(newValue, to: Self.columnWidthRange)
 			defaults.set(storedColumnWidth, forKey: columnWidthKey)
+			if previous != storedColumnWidth { onSharedChange?("width", .number(storedColumnWidth.rounded())) }
 		}
 	}
 
 	var theme: ReaderTheme {
 		get { storedTheme }
 		set {
+			let previous = storedTheme
 			storedTheme = newValue
 			defaults.set(newValue.rawValue, forKey: themeKey)
+			if previous != storedTheme { onSharedChange?("theme", .text(storedTheme.rawValue)) }
 		}
 	}
 
 	var typeface: ReaderTypeface {
 		get { storedTypeface }
 		set {
+			let previous = storedTypeface
 			storedTypeface = newValue
 			defaults.set(newValue.rawValue, forKey: Self.typefaceKey)
+			if previous != storedTypeface { onSharedChange?("font", .text(storedTypeface == .geistSerif ? "geist" : storedTypeface.rawValue)) }
 		}
 	}
 
@@ -260,8 +281,10 @@ final class ReaderTypographySettings {
 	var markReadBehavior: ReaderMarkReadBehavior {
 		get { storedMarkReadBehavior }
 		set {
+			let previous = storedMarkReadBehavior
 			storedMarkReadBehavior = newValue
 			defaults.set(newValue.rawValue, forKey: markReadBehaviorKey)
+			if previous != storedMarkReadBehavior { onSharedChange?("markRead", .text(storedMarkReadBehavior.wireValue)) }
 		}
 	}
 
@@ -278,8 +301,10 @@ final class ReaderTypographySettings {
 	var showsReadingTime: Bool {
 		get { storedShowsReadingTime }
 		set {
+			let previous = storedShowsReadingTime
 			storedShowsReadingTime = newValue
 			defaults.set(newValue, forKey: Self.showsReadingTimeKey)
+			if previous != storedShowsReadingTime { onSharedChange?("showReadingTime", .flag(storedShowsReadingTime)) }
 		}
 	}
 
@@ -306,6 +331,47 @@ final class ReaderTypographySettings {
 		columnWidth = Self.defaultColumnWidth
 		theme = .system
 		typeface = .geistSerif
+	}
+
+	/// Synced values overlay this device's defaults. Only explicit local
+	/// changes go through the public setters and enter the outbox.
+	func applySharedSettings(_ value: (String) -> ReaderStateValue?) {
+		if case let .number(size) = value("fontSize") {
+			storedTextScale = Self.clamp(size / 18, to: Self.textScaleRange)
+		}
+		if case let .number(height) = value("lineHeight") {
+			storedLineHeight = Self.clamp(height, to: Self.lineHeightRange)
+		}
+		if case let .number(margin) = value("margins") {
+			storedHorizontalMargin = Self.clamp(margin, to: Self.horizontalMarginRange)
+		}
+		if case let .number(width) = value("width") {
+			storedColumnWidth = Self.clamp(width, to: Self.columnWidthRange)
+		}
+		if case let .text(theme) = value("theme"), let choice = ReaderTheme(rawValue: theme) {
+			storedTheme = choice
+		}
+		if case let .text(font) = value("font"),
+			let choice = ReaderTypeface(rawValue: font == "geist" ? "geist-serif" : font) {
+			storedTypeface = choice
+		}
+		if case let .text(policy) = value("markRead"),
+			let choice = ReaderMarkReadBehavior.allCases.first(where: { $0.wireValue == policy }) {
+			storedMarkReadBehavior = choice
+		}
+		if case let .flag(show) = value("showReadingTime") { storedShowsReadingTime = show }
+	}
+
+	func restoreDeviceSettings() {
+		let local = ReaderTypographySettings(defaults: defaults)
+		storedTextScale = local.textScale
+		storedLineHeight = local.lineHeight
+		storedHorizontalMargin = local.horizontalMargin
+		storedColumnWidth = local.columnWidth
+		storedTheme = local.theme
+		storedTypeface = local.typeface
+		storedMarkReadBehavior = local.markReadBehavior
+		storedShowsReadingTime = local.showsReadingTime
 	}
 
 	private static func clamp(_ value: Double, to range: ClosedRange<Double>) -> Double {

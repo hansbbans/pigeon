@@ -362,6 +362,7 @@ struct PigeonAPIClientTests {
 		let items = try await client.recommendations(from: "feed/7")
 
 		#expect(items.first?.explanation == "From Daily")
+		#expect(items.first?.positionKey == "position:fe5c7435-9628-45a1-a39d-41b6dc45b2af")
 		#expect(items.first?.isBodyPruned == nil)
 		#expect(items.first?.author == "Alice Appleseed")
 		#expect(items.first?.displayAuthor == "Alice Appleseed")
@@ -721,7 +722,7 @@ struct PigeonAPIClientTests {
 		let paths = requests.map(\.url.path)
 		#expect(paths.contains("/reader/api/0/stream/items/ids"))
 		#expect(paths.contains("/reader/api/0/stream/items/contents"))
-		#expect(requests.allSatisfy { $0.pigeonClient == "pigeon-reader/1" })
+		#expect(requests.allSatisfy { $0.pigeonClient == "pigeon-reader/2" })
 	}
 
 	@Test func folderRecommendationsFetchOnlyMissingOrPrunedCachedBodies() async throws {
@@ -839,7 +840,7 @@ private actor SingleStreamHTTPClient: HTTPClient {
 		case "/reader/api/0/stream/items/contents":
 			let payload = Data(
 				"""
-				{"id":"feed/7","updated":0,"items":[{"id":"tag:google.com,2005:reader/item/0000000000000001","categories":[],"title":"A useful story","author":"Alice Appleseed","published":1786272000,"summary":{"content":"<p>Hello</p>"},"content":{"content":"<p>Hello</p>"},"alternate":[],"origin":{"streamId":"feed/7","title":"Daily","htmlUrl":"https://example.com"}}]}
+				{"id":"feed/7","updated":0,"items":[{"nativeId":"fe5c7435-9628-45a1-a39d-41b6dc45b2af","id":"tag:google.com,2005:reader/item/0000000000000001","categories":[],"title":"A useful story","author":"Alice Appleseed","published":1786272000,"summary":{"content":"<p>Hello</p>"},"content":{"content":"<p>Hello</p>"},"alternate":[],"origin":{"streamId":"feed/7","title":"Daily","htmlUrl":"https://example.com"}}]}
 				""".utf8,
 			)
 			return (payload, try Self.response(for: url, statusCode: 200))

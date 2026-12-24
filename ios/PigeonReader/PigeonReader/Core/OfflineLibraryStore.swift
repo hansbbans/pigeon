@@ -1416,6 +1416,7 @@ actor OfflineLibraryStore: OfflineLibraryStoring, OfflineLibraryBootstrapProvidi
 					length: article.length,
 					saved: article.saved,
 					hasTranscript: article.hasTranscript,
+					nativeId: article.nativeId,
 				)
 				try execute(
 					"UPDATE cached_articles SET payload = ?, body_pruned = 1 WHERE account_id = ? AND id = ?",
@@ -2075,6 +2076,7 @@ actor OfflineLibraryStore: OfflineLibraryStoring, OfflineLibraryBootstrapProvidi
 			length: article.length,
 			saved: article.saved,
 			hasTranscript: article.hasTranscript,
+			nativeId: article.nativeId,
 		)
 	}
 
@@ -2459,6 +2461,7 @@ actor OfflineLibraryStore: OfflineLibraryStoring, OfflineLibraryBootstrapProvidi
 			length: article.length,
 			saved: article.saved,
 			hasTranscript: article.hasTranscript,
+			nativeId: article.nativeId,
 		)
 	}
 

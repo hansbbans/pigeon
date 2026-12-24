@@ -758,6 +758,10 @@ struct PigeonAPIClient: Sendable {
 		return try endpointURL(components: components)
 	}
 
+	func exchangeReaderState(_ request: ReaderStateRequest) async throws -> ReaderStatePage {
+		try await sendEncodedJSON(path: "api/v1/reader-state", method: "POST", body: request)
+	}
+
 	private func sendEncodedJSON<Body: Encodable, Response: Decodable>(
 		path: String,
 		method: String,
@@ -869,6 +873,7 @@ struct PigeonAPIClient: Sendable {
 			length: item.length,
 			saved: item.savedMetadata,
 			hasTranscript: item.hasTranscript,
+			nativeId: item.nativeId,
 		)
 	}
 
@@ -967,7 +972,7 @@ struct PigeonAPIClient: Sendable {
 		request.setValue("application/json", forHTTPHeaderField: "Accept")
 		// Tells the Pigeon server this is a first-party client: stream responses carry
 		// `contentVersion` and a single body instead of `summary` + `content`.
-		request.setValue("pigeon-reader/1", forHTTPHeaderField: "X-Pigeon-Client")
+		request.setValue("pigeon-reader/2", forHTTPHeaderField: "X-Pigeon-Client")
 		return request
 	}
 
