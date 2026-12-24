@@ -28,10 +28,11 @@ quarter-depth engagement events cannot restore an exact place.
 Add authenticated `POST /api/v1/reader-state`. A request contains a numeric
 `cursor` (initially 0) and up to 32 edits with `key`, `value` and the last
 observed `baseRevision` for that key (0 for a new key). An empty edit list
-pulls changes. Return the current rows for submitted keys, an ordered page
-of changes after the cursor, the page's next cursor and `hasMore`. Only
-advance the cursor with a locally committed page. A missing article cannot
-be recreated by an old edit.
+pulls changes. Return `current` rows for submitted keys, `missing` keys
+for deleted items, up to 200 ordered `changes`, the page's next `cursor` and
+`hasMore`. Rows carry `key`, `value` and `revision`. A `current` revision may
+be ahead of the page. Advance only to the page cursor after applying it
+locally. A missing article cannot be recreated by an old edit.
 
 * `position:<item UUID>` holds 0 through 1, the fraction of scrollable travel
   or page index divided by last page index. Use the stored item ID, including
@@ -48,17 +49,26 @@ be recreated by an old edit.
   changes publish settings. Installing or reconnecting sends no defaults.
   Applying a remote change must never queue an edit or move an open page.
 
+The JSON settings are `theme` (app, system, light, dark, dark-gray or
+sepia), `font` (geist, allo, bookerly, serif, sans or system), `fontSize`
+(14–28), `lineHeight` (1.2–2.2), `margins` (0–64), `width` (480–960),
+`markRead` (manual, opened or progress at 60%) and `showReadingTime`
+(boolean). Read It Later keeps its existing end-of-story archive behavior.
+
 Use one additive D1 table with a unique key per account and an increasing
 server revision. Keep one current value per key, separate from article
-triggers, `sync_changes` and its cursors. Validate types and bounds. Apply
+triggers, `sync_changes` and its cursors. Provision the table on the first
+authenticated request so a rollback can still use schema v20. Validate
+types and bounds. Apply
 the batch atomically. A write succeeds only against its observed revision.
 If two devices edit the same key offline, the first committed change wins
 and the other receives that value. This permits deliberate rereads, avoids
 device-clock ordering and makes a lost-response retry safe. Unrelated keys
 merge independently.
 
-Persist a coalesced queue per account. Acknowledge only the submitted
-version of a local edit. If the user edited again during the request, keep
+Persist a coalesced queue per account, including the last submitted
+snapshot. Replay that snapshot after a lost reply to recover its revision.
+Acknowledge only the submitted version of a local edit. If the user edited again during the request, keep
 the newer intent for the next batch. Retry on reconnect, resume and refresh.
 An older Worker returning 404 leaves the local queue intact and does not
 block existing library sync. Skip late responses after sign-out.
