@@ -1,3 +1,12 @@
+# Android reader and shared state (2026-12-24)
+
+- [x] Audit Worker, web and iOS state. Open the [sync design](../docs/android-reader-sync.md) first.
+- [ ] Add the authenticated position and settings exchange. Test conflicts, retries and old clients.
+- [ ] Connect browser and iOS restoration and explicit settings edits. Verify offline and account boundaries.
+- [ ] Build the Kotlin reader, check e-ink paging and offline replay, and provide a sideloadable debug APK.
+
+Design review covered reused row IDs, restoration writing over a remote position, stale offline edits, late replies and device-only privacy settings. Keep these changes in open PRs for review.
+
 # Editorial features on iOS (2026-12-19)
 
 | Feature | API on main | Web | iOS on `claude/ios-features-1-4` |
