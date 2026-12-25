@@ -6,8 +6,6 @@ import os
 from pathlib import Path, PurePosixPath
 import subprocess
 
-import ci_lane
-
 RELEASE_TOOLING = {
     "pigeon": {
         "scripts/app-store-connect-verify.mjs", "scripts/release-new-build-to-testflight.mjs",
@@ -35,10 +33,19 @@ ROOT_DOCS = {
 PIGEON_DOC_DIRS = {
     "00-master-plan", "01-architecture", "02-email-ingestion", "03-parsing-engine",
     "04-storage", "05-rss-serving", "06-feed-management", "07-custom-parsing-rules", "08-testing",
+    "09-deployment", "10-future", "tasks",
 }
 
 # Test fixture directories bundled into PigeonReaderTests (see project.yml).
-PIGEON_SHARED_FIXTURE_DIRS = ("test/fixtures/api-contract/", "test/fixtures/transcript/")
+PIGEON_SHARED_FIXTURE_DIRS = ("test/fixtures/api-contract/", "test/fixtures/transcript/", "test/fixtures/reader/")
+PIGEON_DOCS = {"android/README.md", "extension/README.md", "ios/PigeonReader/README.md"}
+ANDROID_SHARED_INPUTS = ("test/fixtures/api-contract/", "ios/PigeonReader/PigeonReader/Resources/Fonts/")
+ANDROID_WORKFLOW = ".github/workflows/android.yml"  # Also classify its deletion and older change ranges.
+WORKER_FILES = {
+    "package.json", "package-lock.json", "tsconfig.json", "wrangler.toml", "wrangler.recommendations.toml",
+    "scripts/dev-workers.mjs", "scripts/reading-log-report.mjs", "scripts/visual-check.mjs",
+}
+PIGEON_JOBS = ("worker", "extension", "android", "safari")
 
 
 def classify(repo, paths, force_full=False):
@@ -46,6 +53,7 @@ def classify(repo, paths, force_full=False):
         raise ValueError("Unsupported repository")
     native = force_full or not paths
     worker = native and repo == "pigeon"
+    android = extension = worker
     unknown = []
     for path in paths:
         parts = PurePosixPath(path).parts
@@ -54,23 +62,22 @@ def classify(repo, paths, force_full=False):
         docs = valid and path.endswith(".md") and (path in ROOT_DOCS or doc_dir or path in {"SwoleMCP/README.md", "scripts/testflight-monitor.md"})
         if docs or path in RELEASE_TOOLING[repo]:
             continue
-        # Shared fixtures are read by both the Worker tests and the iOS unit
-        # tests (API contract responses; Defuddle transcript parser vectors),
-        # so a change there must validate both sides.
-        if valid and repo == "pigeon" and path.startswith(PIGEON_SHARED_FIXTURE_DIRS):
-            native = worker = True
-            continue
-        # These backend inputs cannot change the native app. Other dependencies
-        # and configuration are deliberately outside this narrow allowlist; the
-        # root npm manifests are in it because only the Worker job runs npm.
-        # The browser extension (extension/, its own npm package) never reaches
-        # the iOS app: the Worker job builds and tests its JavaScript. Its Safari
-        # container app (extension/safari/, Swift built by
-        # extension/scripts/build-safari.sh) is macOS code; safari_scope()
-        # routes it to its own short Safari job, never the iOS job.
+        if valid and repo == "pigeon":
+            if path in PIGEON_DOCS:
+                continue
+            if path.startswith("android/") or path == ANDROID_WORKFLOW:
+                android = True
+                continue
+            if path.startswith(ANDROID_SHARED_INPUTS) or path in {".github/workflows/ci.yml", ".github/scripts/ci_scope.py"}:
+                android = True
+            if path.startswith("extension/"):
+                extension = True
+                continue
+            if path.startswith(PIGEON_SHARED_FIXTURE_DIRS):
+                native = worker = True
+                continue
         backend = valid and repo == "pigeon" and (
-            path in {"package.json", "package-lock.json"} or
-            path.startswith("extension/") or
+            path in WORKER_FILES or
             (path.startswith("src/") and path.endswith(".ts")) or
             (path.startswith("test/") and (path.endswith(".ts") or path.startswith("test/fixtures/"))) or
             (path.startswith("migrations/") and path.endswith(".sql"))
@@ -81,7 +88,11 @@ def classify(repo, paths, force_full=False):
             native = True
             worker = repo == "pigeon"
             unknown.append(path)
-    return {"native": native, "worker": worker, "unknown": unknown}
+    result = {"native": native, "worker": worker, "unknown": unknown}
+    if repo == "pigeon":
+        # Native main runs must still prove both npm packages for release reuse.
+        result.update(android=android, extension=extension or native)
+    return result
 
 
 def safari_scope(repo, paths, force_full=False):
@@ -96,6 +107,8 @@ def safari_scope(repo, paths, force_full=False):
         parts = PurePosixPath(path).parts
         if not parts or path.startswith("/") or ".." in parts:
             return True
+        if path == ANDROID_WORKFLOW:
+            continue
         if parts[0] == ".github" or path.startswith("extension/safari/") or path == "extension/scripts/build-safari.sh":
             return True
     return False
@@ -141,21 +154,23 @@ def scope(repo):
         safari = safari_scope(repo, [], force_full=True)
         paths = []
         reason = f"Full validation: baseline unavailable ({type(error).__name__})."
+    if repo == "pigeon":
+        result["safari"] = safari
+    jobs = ("native", *PIGEON_JOBS) if repo == "pigeon" else ("native", "worker")
     with open(os.environ["GITHUB_OUTPUT"], "a") as output:
-        output.write(f"native={str(result['native']).lower()}\nworker={str(result['worker']).lower()}\nui_suite={suite}\n")
-        if repo == "pigeon":
-            output.write(f"safari={str(safari).lower()}\n")
+        for job in jobs:
+            output.write(f"{job}={str(result[job]).lower()}\n")
+        output.write(f"ui_suite={suite}\n")
     with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as summary:
         summary.write("### CI validation scope\n\n" + reason + "\n\n")
-        summary.write(f"Native validation: **{result['native']}** ({suite} UI tests). Worker validation: **{result['worker']}**.\n\n")
-        if repo == "pigeon":
-            summary.write(f"Safari container build: **{safari}**.\n\n")
+        summary.write(f"UI suite: {suite}. Selected jobs: " + (", ".join(job for job in jobs if result[job]) or "tooling only") + ".\n\n")
         # JSON keeps newlines/control characters in filenames out of Markdown.
         summary.write("Changed paths: `" + json.dumps(paths).replace("`", "\\u0060") + "`\n")
-    print(json.dumps({**result, "safari": safari} if repo == "pigeon" else result))
+    print(json.dumps(result))
 
 
-def validate_gate(repo, needs):
+def additional_gate_errors(repo, needs):
+    """The shared ci-lane gate independently verifies native, cloud and lane."""
     errors = []
     for job in ("scope", "tooling"):
         if needs.get(job, {}).get("result") != "success":
@@ -163,15 +178,11 @@ def validate_gate(repo, needs):
     outputs = needs.get("scope", {}).get("outputs", {})
     if repo == "pigeon" and outputs.get("ui_suite") not in ("full", "smoke"):
         errors.append("Missing/invalid ui_suite classification")
-    for job in (["native", "worker", "safari"] if repo == "pigeon" else ["native"]):
+    for job in (PIGEON_JOBS if repo == "pigeon" else ()):
         required = outputs.get(job)
         result = needs.get(job, {}).get("result")
         if required not in ("true", "false"):
             errors.append(f"Missing/invalid {job} classification")
-        elif job == "native":
-            # The native job has two lanes: Xcode Cloud passed and the job was
-            # skipped, or the job itself passed. The rules are in ci_lane.py.
-            errors.extend(ci_lane.lane_errors(needs, ["native"], required == "true"))
         elif result != ("success" if required == "true" else "skipped"):
             errors.append(f"{job}: expected {'success' if required == 'true' else 'intentional skip'}, received {result}")
     return errors
@@ -179,18 +190,18 @@ def validate_gate(repo, needs):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("mode", choices=["scope", "gate"])
+    parser.add_argument("mode", choices=["scope", "products"])
     parser.add_argument("--repo", required=True, choices=sorted(RELEASE_TOOLING))
     args = parser.parse_args()
     if args.mode == "scope":
         scope(args.repo)
     else:
-        errors = validate_gate(args.repo, json.loads(os.environ["NEEDS_JSON"]))
+        errors = additional_gate_errors(args.repo, json.loads(os.environ["NEEDS_JSON"]))
         for error in errors:
             print("::error::" + error)
         if errors:
             raise SystemExit(1)
-        print("All required validation passed; excluded suites were intentionally skipped.")
+        print("Tooling and selected non-iOS suites passed.")
 
 
 if __name__ == "__main__":

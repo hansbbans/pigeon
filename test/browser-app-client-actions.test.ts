@@ -1781,8 +1781,8 @@ test('an article read in Unread stays in place, styled read, through background 
 test('opening an article with when-opened auto-read keeps its row in Unread', async (t) => {
 	const { database, harness, mutations } = await createStatefulArticleBrowser({ policy: 'opened' });
 	t.after(() => database.close());
-	// Unread keeps rows it has already shown. Finish the initial auto-read before
-	// opening the list, or Story 3 can legitimately stay there too.
+	// Login opens Story 3. Unread snapshots its membership on entry, so
+	// wait for that initial read to commit before expecting three rows.
 	await waitForBrowserCondition(() => readItemIds(database).includes('today-3'), 200);
 	await waitForWritesSettled(harness);
 	findListButtonByViewId(harness.elements.get('views-list'), 'unread')!.dispatch('click');

@@ -1,3 +1,12 @@
+# CI scope and runner contention (2026-12-25)
+
+- [x] Measure the most recent 25 Actions runs and inspect failed jobs.
+- [x] Gate Android and extension checks separately, cache dependencies and use shared iOS actions.
+- [x] Reproduce the Unread fixture race and lingering extension timers, then verify the fixes.
+- [x] Check mixed changes, missing results, cloud fallback, simulator ownership and release evidence.
+
+Review found that iOS also bundles reader HTML fixtures. They now select both Worker and native tests. Local checks covered the shared v1 contracts, shell helpers, smoke dry runs, both npm packages and TestFlight fixtures. Live Mac, cloud and Android execution remain for CI.
+
 # Android reader and shared state (2026-12-24)
 
 - [x] Audit Worker, web and iOS state. Open the [sync design](https://github.com/hansbbans/pigeon/pull/280) first.

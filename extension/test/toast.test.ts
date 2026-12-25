@@ -47,9 +47,9 @@ test('toastFor: a failure without a message still reads as a sentence', () => {
 // --- The card in the page ---------------------------------------------------
 
 function page(t: TestContext) {
-	// jsdom timers keep Node alive, including the 90-second "Saving…" fallback.
-	t.mock.timers.enable({ apis: ['setTimeout'] });
 	const dom = new JSDOM('<!doctype html><html><head><style>div { color: red; }</style></head><body><p>Article</p></body></html>', { url: 'https://example.com/a' });
+	// Closing the page cancels outstanding dismiss timers, including the
+	// 90-second saving indicator when a result has already replaced it.
 	t.after(() => dom.window.close());
 	return dom.window;
 }
@@ -99,6 +99,7 @@ test('showSaveToast: text from the server is shown as text, never as markup', (t
 });
 
 test('showSaveToast: goes away after its duration', (t) => {
+	t.mock.timers.enable({ apis: ['setTimeout'] });
 	const window = page(t);
 	inject(window, { tone: 'success', text: 'Saved to Pigeon', durationMs: 30 });
 	assert.equal(hosts(window).length, 1);
@@ -111,6 +112,7 @@ test('showSaveToast: goes away after its duration', (t) => {
 });
 
 test('showSaveToast: an earlier card\'s timer does not remove the newer card', (t) => {
+	t.mock.timers.enable({ apis: ['setTimeout'] });
 	const window = page(t);
 	inject(window, { tone: 'success', text: 'First', durationMs: 30 });
 	inject(window, { tone: 'success', text: 'Second', durationMs: 2_000 });
@@ -122,6 +124,7 @@ test('showSaveToast: an earlier card\'s timer does not remove the newer card', (
 });
 
 test('showSaveToast: clicking the card dismisses it', (t) => {
+	t.mock.timers.enable({ apis: ['setTimeout'] });
 	const window = page(t);
 	inject(window, { tone: 'waiting', text: 'Not sent yet.', durationMs: 6_000 });
 	currentCard(window.document)!.click();
