@@ -30,7 +30,7 @@ function isMissingTableError(error: unknown, tableName: string): boolean {
 
 function contentOptions(request: Request) {
 	const client = request.headers.get('X-Pigeon-Client');
-	return { singleBody: client !== null, nativeIds: client?.startsWith('pigeon-web/') === true };
+	return { singleBody: client !== null, nativeIds: client?.startsWith('pigeon-web/') === true || client === 'pigeon-reader/2' };
 }
 
 /**
