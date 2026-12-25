@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { setImmediate } from 'node:timers/promises';
 import { Badge, DEFAULT_TITLE, WAITING_COLOR, type ActionApi } from '../src/core/badge';
 import { MemoryStore } from './helpers/fakes';
 
@@ -47,7 +48,8 @@ function setup() {
 	const badge = new Badge(action, new MemoryStore(), (callback) => timers.push(callback));
 	const runTimers = async () => {
 		for (const timer of timers.splice(0)) timer();
-		await new Promise((resolve) => setTimeout(resolve, 10));
+		// clearTab runs asynchronously against the in-memory action and store.
+		await setImmediate();
 	};
 	return { action, badge, runTimers };
 }
@@ -91,20 +93,23 @@ test('a closed tab is forgotten', async () => {
 	assert.equal(action.tabs.has(9), false);
 });
 
-test('the default timer works when called as a method (browsers reject setTimeout with a foreign this)', async () => {
+test('the default timer works when called as a method (browsers reject setTimeout with a foreign this)', async (t) => {
+	t.mock.timers.enable({ apis: ['setTimeout'] });
 	const action = new FakeAction();
-	const realSetTimeout = globalThis.setTimeout;
+	const schedule = globalThis.setTimeout;
 	// Mimic the browser: setTimeout called with an object as `this` throws.
 	globalThis.setTimeout = function (this: unknown, ...args: Parameters<typeof setTimeout>) {
 		if (this !== undefined && this !== globalThis) throw new TypeError('Illegal invocation');
-		return realSetTimeout(...args);
+		return schedule(...args);
 	} as typeof setTimeout;
 	try {
 		const badge = new Badge(action, new MemoryStore());
 		await badge.showOnTab(1, '✓', '#15803d', 'Saved', 1);
 	} finally {
-		globalThis.setTimeout = realSetTimeout;
+		globalThis.setTimeout = schedule;
 	}
-	await new Promise((resolve) => realSetTimeout(resolve, 30));
+	assert.equal(action.shown(1).text, '✓');
+	t.mock.timers.tick(1);
+	await setImmediate();
 	assert.equal(action.shown(1).text, '');
 });

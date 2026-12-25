@@ -52,19 +52,16 @@ test('script loader resolves false on error without throwing and retries on the 
 	assert.equal(appended.length, 2, 'a transient failure must not disable Defuddle for the session');
 });
 
-test('a slow script that finishes after the timeout is used by later calls without reinjecting', async () => {
+test('a slow script that finishes after the timeout is used by later calls without reinjecting', async (t) => {
+	t.mock.timers.enable({ apis: ['setTimeout'] });
 	const { doc, appended } = fakeDocument('never');
 	const load = createScriptLoader(doc, '/app/defuddle.js?v=1', 20);
-	assert.equal(await load(), false);
+	const pending = load();
+	t.mock.timers.tick(20);
+	assert.equal(await pending, false);
 	appended[0].onload();
 	assert.equal(await load(), true);
 	assert.equal(appended.length, 1);
-});
-
-test('script loader resolves false after the timeout', async () => {
-	const { doc } = fakeDocument('never');
-	const load = createScriptLoader(doc, '/app/defuddle.js?v=1', 20);
-	assert.equal(await load(), false);
 });
 
 test('script loader resolves false when the document cannot take the script', async () => {

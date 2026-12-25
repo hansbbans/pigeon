@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { test } from 'node:test';
+import { test, type TestContext } from 'node:test';
 import { JSDOM } from 'jsdom';
 import type { SaveOutcome } from '../src/core/save';
 import { SAVING_TOAST, toastFor, type ToastMessage } from '../src/core/toast';
@@ -46,8 +46,11 @@ test('toastFor: a failure without a message still reads as a sentence', () => {
 
 // --- The card in the page ---------------------------------------------------
 
-function page() {
+function page(t: TestContext) {
+	// jsdom timers keep Node alive, including the 90-second "Saving…" fallback.
+	t.mock.timers.enable({ apis: ['setTimeout'] });
 	const dom = new JSDOM('<!doctype html><html><head><style>div { color: red; }</style></head><body><p>Article</p></body></html>', { url: 'https://example.com/a' });
+	t.after(() => dom.window.close());
 	return dom.window;
 }
 
@@ -57,10 +60,9 @@ function inject(window: ReturnType<typeof page>, message: ToastMessage) {
 
 const hosts = (window: ReturnType<typeof page>) => window.document.querySelectorAll(`#${TOAST_HOST_ID}`);
 const cardText = (window: ReturnType<typeof page>) => currentCard(window.document)?.querySelector('[data-pigeon-text]')?.textContent;
-const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
-test('showSaveToast: shows the message in a closed shadow root on <html>, announced to screen readers', () => {
-	const window = page();
+test('showSaveToast: shows the message in a closed shadow root on <html>, announced to screen readers', (t) => {
+	const window = page(t);
 	inject(window, { tone: 'success', text: 'Saved to Pigeon', durationMs: 3_000 });
 	assert.equal(hosts(window).length, 1);
 	assert.equal(cardText(window), 'Saved to Pigeon');
@@ -74,14 +76,14 @@ test('showSaveToast: shows the message in a closed shadow root on <html>, announ
 	assert.equal(window.document.querySelector('p')!.textContent, 'Article');
 });
 
-test('showSaveToast: errors are alerts', () => {
-	const window = page();
+test('showSaveToast: errors are alerts', (t) => {
+	const window = page(t);
 	inject(window, { tone: 'error', text: "Couldn't save.", durationMs: 6_000 });
 	assert.equal(currentCard(window.document)!.getAttribute('role'), 'alert');
 });
 
-test('showSaveToast: the result replaces "Saving…" instead of stacking a second card', () => {
-	const window = page();
+test('showSaveToast: the result replaces "Saving…" instead of stacking a second card', (t) => {
+	const window = page(t);
 	inject(window, SAVING_TOAST);
 	assert.equal(cardText(window), 'Saving to Pigeon…');
 	inject(window, { tone: 'success', text: 'Saved to Pigeon', durationMs: 3_000 });
@@ -89,47 +91,54 @@ test('showSaveToast: the result replaces "Saving…" instead of stacking a secon
 	assert.equal(cardText(window), 'Saved to Pigeon');
 });
 
-test('showSaveToast: text from the server is shown as text, never as markup', () => {
-	const window = page();
+test('showSaveToast: text from the server is shown as text, never as markup', (t) => {
+	const window = page(t);
 	inject(window, { tone: 'error', text: "Couldn't save: <img src=x onerror=alert(1)>", durationMs: 6_000 });
 	assert.equal(currentCard(window.document)!.querySelector('img'), null);
 	assert.equal(cardText(window), "Couldn't save: <img src=x onerror=alert(1)>");
 });
 
-test('showSaveToast: goes away after its duration', async () => {
-	const window = page();
+test('showSaveToast: goes away after its duration', (t) => {
+	const window = page(t);
 	inject(window, { tone: 'success', text: 'Saved to Pigeon', durationMs: 30 });
 	assert.equal(hosts(window).length, 1);
-	await wait(400);
+	t.mock.timers.tick(29);
+	assert.equal(currentCard(window.document)!.hasAttribute('data-hiding'), false);
+	t.mock.timers.tick(1);
+	assert.equal(currentCard(window.document)!.hasAttribute('data-hiding'), true);
+	t.mock.timers.tick(400);
 	assert.equal(hosts(window).length, 0);
 });
 
-test('showSaveToast: an earlier card\'s timer does not remove the newer card', async () => {
-	const window = page();
+test('showSaveToast: an earlier card\'s timer does not remove the newer card', (t) => {
+	const window = page(t);
 	inject(window, { tone: 'success', text: 'First', durationMs: 30 });
 	inject(window, { tone: 'success', text: 'Second', durationMs: 2_000 });
-	await wait(400);
+	t.mock.timers.tick(30);
+	assert.equal(currentCard(window.document)!.hasAttribute('data-hiding'), false);
+	t.mock.timers.tick(400);
 	assert.equal(hosts(window).length, 1);
 	assert.equal(cardText(window), 'Second');
 });
 
-test('showSaveToast: clicking the card dismisses it', async () => {
-	const window = page();
+test('showSaveToast: clicking the card dismisses it', (t) => {
+	const window = page(t);
 	inject(window, { tone: 'waiting', text: 'Not sent yet.', durationMs: 6_000 });
 	currentCard(window.document)!.click();
-	await wait(400);
+	assert.equal(currentCard(window.document)!.hasAttribute('data-hiding'), true);
+	t.mock.timers.tick(400);
 	assert.equal(hosts(window).length, 0);
 });
 
-test('showSaveToast: works on a page without a body (an XHTML or framed document)', () => {
-	const window = new JSDOM('<!doctype html><html></html>', { url: 'https://example.com/' }).window;
+test('showSaveToast: works on a page without a body (an XHTML or framed document)', (t) => {
+	const window = page(t);
 	window.document.body?.remove();
 	showSaveToast({ tone: 'success', text: 'Saved to Pigeon', durationMs: 3_000 }, window.document);
 	assert.equal(window.document.querySelectorAll(`#${TOAST_HOST_ID}`).length, 1);
 });
 
-test('showSaveToast: a message that lands late ("Saving…" after the result) is dropped', () => {
-	const window = page();
+test('showSaveToast: a message that lands late ("Saving…" after the result) is dropped', (t) => {
+	const window = page(t);
 	const base = Date.now() + 1_000_000;
 	showSaveToast({ tone: 'success', text: 'Saved to Pigeon', durationMs: 3_000 }, window.document, base + 2);
 	showSaveToast(SAVING_TOAST, window.document, base + 1);
@@ -138,8 +147,8 @@ test('showSaveToast: a message that lands late ("Saving…" after the result) is
 	assert.equal(cardText(window), 'Saving to Pigeon…');
 });
 
-test('showSaveToast: styles go through a constructed sheet where the browser has one (CSP can\'t block it)', () => {
-	const window = page();
+test('showSaveToast: styles go through a constructed sheet where the browser has one (CSP can\'t block it)', (t) => {
+	const window = page(t);
 	// jsdom has no constructable stylesheets; stand in for the browser's.
 	const adopted: unknown[] = [];
 	class FakeSheet {

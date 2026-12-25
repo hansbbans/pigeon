@@ -168,6 +168,7 @@ test('concurrent flushes send each queued save once', async () => {
 	const { fetch, requests } = mockFetch(() => savedReply('pending'));
 	await Promise.all([flushQueue({ fetch, store }), flushQueue({ fetch, store }), flushQueue({ fetch, store })]);
 	assert.equal(requests.length, 1);
+	assert.deepEqual(await readQueue(store), []);
 });
 
 test('browser pages are not saveable and send nothing', async () => {
@@ -186,29 +187,30 @@ test('a link the Worker rejects outright reports failure', async () => {
 
 test('a save is in the queue while its request is in flight (survives a worker stop)', async () => {
 	const store = await signedInStore();
-	let release!: (response: Response) => void;
-	const { fetch } = mockFetch(() => new Promise<Response>((resolve) => { release = resolve; }));
+	const request = heldRequest();
+	const { fetch } = mockFetch(request.handle);
 	const saving = savePage(PAGE, async () => extraction, { fetch, store });
-	for (let i = 0; i < 20 && !release; i++) await new Promise((r) => setTimeout(r, 5));
+	await request.started;
 	const [pending] = await readQueue(store);
+	assert.ok(pending, 'keep the save queued until the server confirms it');
 	assert.equal(pending.attempts[0].content?.html, '<p>Body</p>');
 	// A flush meanwhile leaves the in-flight save alone.
 	const other = mockFetch([]);
 	assert.equal((await flushQueue({ fetch: other.fetch, store })).sent, 0);
 	assert.equal(other.requests.length, 0);
-	release(savedReply('done'));
+	request.release(savedReply('done'));
 	assert.equal((await saving).status, 'saved');
 	assert.deepEqual(await readQueue(store), []);
 });
 
 test('a late 401 for an old token does not sign out a newer sign-in', async () => {
 	const store = await signedInStore();
-	let release!: (response: Response) => void;
-	const { fetch } = mockFetch(() => new Promise<Response>((resolve) => { release = resolve; }));
+	const request = heldRequest();
+	const { fetch } = mockFetch(request.handle);
 	const saving = saveLink('https://example.com/late', { fetch, store });
-	for (let i = 0; i < 20 && !release; i++) await new Promise((r) => setTimeout(r, 5));
+	await request.started;
 	await storeSignIn(store, ORIGIN, 'pigeon/new-token');
-	release(new Response('Unauthorized', { status: 401 }));
+	request.release(new Response('Unauthorized', { status: 401 }));
 	assert.equal((await saving).status, 'needsSignIn');
 	const settings = await loadSettings(store);
 	assert.equal(settings.auth, 'pigeon/new-token');
@@ -284,28 +286,32 @@ test('guardSave turns a thrown error into a failed outcome', async () => {
 test('a flush does not send again a save that finished while the flush was busy', async () => {
 	const store = await signedInStore();
 	await saveLink('https://example.com/old', { fetch: mockFetch(() => 'network-error').fetch, store });
-	let releaseNew: ((response: Response) => void) | undefined;
-	const newFetch = mockFetch(() => new Promise<Response>((resolve) => { releaseNew = resolve; }));
+	const newRequest = heldRequest();
+	const newFetch = mockFetch(newRequest.handle);
 	const saving = saveLink('https://example.com/new', { fetch: newFetch.fetch, store });
-	await until(() => releaseNew !== undefined);
-	let releaseOld: ((response: Response) => void) | undefined;
+	await newRequest.started;
+	const oldRequest = heldRequest();
 	const sentByFlush: string[] = [];
 	const flushFetch = mockFetch((request) => {
 		const url = JSON.parse(request.body).url as string;
 		sentByFlush.push(url);
-		if (url.endsWith('/old')) return new Promise<Response>((resolve) => { releaseOld = resolve; });
+		if (url.endsWith('/old')) return oldRequest.handle();
 		return savedReply('pending');
 	});
 	const flushing = flushQueue({ fetch: flushFetch.fetch, store });
-	await until(() => releaseOld !== undefined);
-	releaseNew!(savedReply('pending'));
+	await oldRequest.started;
+	newRequest.release(savedReply('pending'));
 	assert.equal((await saving).status, 'saved');
-	releaseOld!(savedReply('pending'));
-	await flushing;
+	oldRequest.release(savedReply('pending'));
+	assert.equal((await flushing).sent, 1);
 	assert.deepEqual(sentByFlush, ['https://example.com/old']);
+	assert.deepEqual(await readQueue(store), []);
 });
 
-async function until(ready: () => boolean): Promise<void> {
-	for (let i = 0; i < 100 && !ready(); i++) await new Promise((resolve) => setTimeout(resolve, 5));
-	assert.ok(ready(), 'condition never became true');
+function heldRequest() {
+	let notify!: () => void;
+	const started = new Promise<void>((resolve) => { notify = resolve; });
+	let release!: (response: Response) => void;
+	const response = new Promise<Response>((resolve) => { release = resolve; });
+	return { started, release, handle() { notify(); return response; } };
 }

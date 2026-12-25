@@ -81,13 +81,6 @@ for (const redirectCase of ['follow', 'unsafe', 'missing_location', 'limit', 'ca
 	});
 }
 
-test('privacy image proxy reports an unsafe redirect target as a bad gateway', async () => {
-	const redirected = await handleImageProxy(request('https://images.example/start'), async () =>
-		new Response(null, { status: 302, headers: { Location: 'http://192.168.1.7/secret.png' } }),
-	);
-	assert.equal(redirected.status, 502);
-});
-
 test('image proxy rejects non-GET methods with 405 and an Allow header', async () => {
 	const { generateApiToken } = await import('../src/api-auth');
 	const { default: app } = await import('../src/index');

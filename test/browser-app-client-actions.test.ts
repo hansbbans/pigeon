@@ -48,13 +48,12 @@ test('mark unread persists through the real authenticated API while preserving t
 		} });
 		assert.equal(harness.elements.get('mark-unread-button')!.disabled, true);
 		await harness.elements.get('login-form')!.dispatch('submit');
-		await waitForBrowserCondition(() => harness.elements.get('reader-title')!.textContent === 'Story 3');
-		await flushBrowserTasks();
+		await waitForBrowserCondition(() => harness.window.__readyReaderItemId() === '3', 200);
+		assert.equal(harness.elements.get('reader-title')!.textContent, 'Story 3');
 		const originalFrame = harness.elements.get('reader-frame')!.srcdoc;
 		const originalBodyRequests = bodyRequests;
 		harness.dispatchReaderFrameScroll(280);
-		harness.elements.get('mark-unread-button')!.dispatch('click');
-		await waitForBrowserCondition(() => harness.elements.get('mark-unread-button')!.disabled === false);
+		await finishArticleMutation(harness, 'mark-unread-button');
 		assert.equal(state.database.prepare("SELECT is_read FROM items WHERE id = 'today-3'").get()!.is_read, 0);
 		assert.equal(state.database.prepare("SELECT is_read FROM items WHERE id = 'today-2'").get()!.is_read, 1);
 		assert.equal(harness.elements.get('reader-action-status')!.textContent, 'Marked unread.');
@@ -1778,18 +1777,23 @@ test('an article read in Unread stays in place, styled read, through background 
 test('opening an article with when-opened auto-read keeps its row in Unread', async (t) => {
 	const { database, harness, mutations } = await createStatefulArticleBrowser({ policy: 'opened' });
 	t.after(() => database.close());
+	// Unread keeps rows it has already shown. Finish the initial auto-read before
+	// opening the list, or Story 3 can legitimately stay there too.
+	await waitForBrowserCondition(() => readItemIds(database).includes('today-3'), 200);
+	await waitForWritesSettled(harness);
 	findListButtonByViewId(harness.elements.get('views-list'), 'unread')!.dispatch('click');
-	await waitForBrowserCondition(() => harness.elements.get('articles-heading')!.textContent === 'Unread' && renderedArticleIds(harness).length === 3);
-	const unreadIds = renderedArticleIds(harness);
+	const unreadIds = ['2', '1', '4'];
+	await waitForArticleRows(harness, unreadIds);
+	assert.equal(harness.elements.get('articles-heading')!.textContent, 'Unread');
 	findListButtonByItemId(harness.elements.get('articles-list'), '1')!.dispatch('click');
 	// Story 2 was shown on arrival: it is marked by its own mark or, when the click
 	// came first, as passed over. Either way each story is written once.
 	const markedIds = () => mutations.flatMap((mutation) => mutation.itemIds).filter((id) => id === '1' || id === '2').sort();
 	await waitForBrowserCondition(() => markedIds().length === 2 && harness.elements.get('mark-unread-button')!.textContent === 'Mark unread', 500);
-	for (let flush = 0; flush < 5; flush += 1) await flushBrowserTasks();
+	await waitForWritesSettled(harness);
 	assert.deepEqual(markedIds(), ['1', '2']);
 	await waitForArticleRows(harness, unreadIds);
-	assert.equal(database.prepare("SELECT is_read FROM items WHERE id='today-1'").get()!.is_read, 1);
+	assert.deepEqual(readItemIds(database), ['today-1', 'today-2', 'today-3']);
 	assert.equal(articleRowIsRead(harness, '1'), true);
 	assert.equal(articleRowIsRead(harness, '2'), true);
 	assert.equal(harness.elements.get('reader-title')!.textContent, 'Story 1');
