@@ -4,6 +4,17 @@ All notable changes to Pigeon are documented in this file.
 
 ## Unreleased
 
+## [0.1.22.0] - 2026-12-24
+
+### Added
+
+- **Shared reading positions and settings** sync across the web reader, iOS app, and Android app through the Worker API. Open an article on one device to resume where you left off on another, and share reader preferences (theme, typeface, text size, line height, margins, width, mark-as-read mode, and reading time visibility) without publishing automatic restores or overwriting newer edits. Stored in an isolated `reader_state` table so existing data and rollbacks stay intact.
+- **Native Android reader** (`android/`): offline-capable Kotlin and Jetpack Compose app built for Boox Go Color 7 and Android 12+, including an e-ink mode with paged reading, volume-key page turns, disabled animations, high-contrast theme, and offline reading with queued state replay.
+
+### Fixed
+
+- Updated HTML parser dependencies in the Worker and browser extension to resolve `npm audit` vulnerabilities.
+
 ## [0.1.21.0] - 2026-12-19
 
 ### Added
