@@ -48,13 +48,12 @@ test('mark unread persists through the real authenticated API while preserving t
 		} });
 		assert.equal(harness.elements.get('mark-unread-button')!.disabled, true);
 		await harness.elements.get('login-form')!.dispatch('submit');
-		await waitForBrowserCondition(() => harness.elements.get('reader-title')!.textContent === 'Story 3');
-		await flushBrowserTasks();
+		await waitForBrowserCondition(() => harness.window.__readyReaderItemId() === '3', 200);
+		assert.equal(harness.elements.get('reader-title')!.textContent, 'Story 3');
 		const originalFrame = harness.elements.get('reader-frame')!.srcdoc;
 		const originalBodyRequests = bodyRequests;
 		harness.dispatchReaderFrameScroll(280);
-		harness.elements.get('mark-unread-button')!.dispatch('click');
-		await waitForBrowserCondition(() => harness.elements.get('mark-unread-button')!.disabled === false);
+		await finishArticleMutation(harness, 'mark-unread-button');
 		assert.equal(state.database.prepare("SELECT is_read FROM items WHERE id = 'today-3'").get()!.is_read, 0);
 		assert.equal(state.database.prepare("SELECT is_read FROM items WHERE id = 'today-2'").get()!.is_read, 1);
 		assert.equal(harness.elements.get('reader-action-status')!.textContent, 'Marked unread.');
@@ -1114,15 +1113,19 @@ test('j across a window boundary marks the story it leaves', async (t) => {
 	await flushBrowserTasks();
 	const last = renderedArticleIds(harness).at(-1)!;
 	gate.hold();
-	harness.dispatchKeydown('s');
+	assert.equal(harness.dispatchKeydown('s'), true);
 	findListButtonByItemId(harness.elements.get('articles-list'), last)!.dispatch('click');
-	await waitForBrowserCondition(() => String(harness.elements.get('reader-frame')!.srcdoc).includes('Body ' + last), 500);
-	await flushBrowserTasks();
+	// The last story can render while prefetch still blocks window navigation.
+	await waitForBrowserCondition(() => harness.window.__readyReaderItemId() === last &&
+		!harness.elements.get('article-older-button')!.disabled, 500);
+	assert.ok(harness.elements.get('reader-frame')!.srcdoc.includes('Body ' + last));
 	assert.equal(harness.dispatchKeydown('j'), true);
-	await flushBrowserTasks();
-	assert.notEqual(harness.elements.get('reader-title')!.textContent, 'Story ' + last);
+	await waitForBrowserCondition(() => harness.window.__readyReaderItemId() === '2', 500);
+	assert.equal(harness.elements.get('reader-title')!.textContent, 'Story 2');
 	gate.release();
-	await waitForBrowserCondition(() => readItemIds(database).includes('today-' + last), 500);
+	await waitForBrowserCondition(() => readItemIds(database).includes('today-2'), 500);
+	await waitForWritesSettled(harness);
+	assert.ok(readItemIds(database).includes('today-' + last));
 });
 
 test('a story marked unread stays unread when j moves past it', async (t) => {
@@ -1784,7 +1787,8 @@ test('opening an article with when-opened auto-read keeps its row in Unread', as
 	await waitForWritesSettled(harness);
 	findListButtonByViewId(harness.elements.get('views-list'), 'unread')!.dispatch('click');
 	const unreadIds = ['2', '1', '4'];
-	await waitForBrowserCondition(() => harness.elements.get('articles-heading')!.textContent === 'Unread' && renderedArticleIds(harness).join() === unreadIds.join());
+	await waitForArticleRows(harness, unreadIds);
+	assert.equal(harness.elements.get('articles-heading')!.textContent, 'Unread');
 	findListButtonByItemId(harness.elements.get('articles-list'), '1')!.dispatch('click');
 	// Story 2 was shown on arrival: it is marked by its own mark or, when the click
 	// came first, as passed over. Either way each story is written once.
@@ -1793,7 +1797,7 @@ test('opening an article with when-opened auto-read keeps its row in Unread', as
 	await waitForWritesSettled(harness);
 	assert.deepEqual(markedIds(), ['1', '2']);
 	await waitForArticleRows(harness, unreadIds);
-	assert.equal(database.prepare("SELECT is_read FROM items WHERE id='today-1'").get()!.is_read, 1);
+	assert.deepEqual(readItemIds(database), ['today-1', 'today-2', 'today-3']);
 	assert.equal(articleRowIsRead(harness, '1'), true);
 	assert.equal(articleRowIsRead(harness, '2'), true);
 	assert.equal(harness.elements.get('reader-title')!.textContent, 'Story 1');

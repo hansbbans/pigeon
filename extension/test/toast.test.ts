@@ -60,7 +60,6 @@ function inject(window: ReturnType<typeof page>, message: ToastMessage) {
 
 const hosts = (window: ReturnType<typeof page>) => window.document.querySelectorAll(`#${TOAST_HOST_ID}`);
 const cardText = (window: ReturnType<typeof page>) => currentCard(window.document)?.querySelector('[data-pigeon-text]')?.textContent;
-const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 test('showSaveToast: shows the message in a closed shadow root on <html>, announced to screen readers', (t) => {
 	const window = page(t);
@@ -99,28 +98,38 @@ test('showSaveToast: text from the server is shown as text, never as markup', (t
 	assert.equal(cardText(window), "Couldn't save: <img src=x onerror=alert(1)>");
 });
 
-test('showSaveToast: goes away after its duration', async (t) => {
+test('showSaveToast: goes away after its duration', (t) => {
+	t.mock.timers.enable({ apis: ['setTimeout'] });
 	const window = page(t);
 	inject(window, { tone: 'success', text: 'Saved to Pigeon', durationMs: 30 });
 	assert.equal(hosts(window).length, 1);
-	await wait(400);
+	t.mock.timers.tick(29);
+	assert.equal(currentCard(window.document)!.hasAttribute('data-hiding'), false);
+	t.mock.timers.tick(1);
+	assert.equal(currentCard(window.document)!.hasAttribute('data-hiding'), true);
+	t.mock.timers.tick(400);
 	assert.equal(hosts(window).length, 0);
 });
 
-test('showSaveToast: an earlier card\'s timer does not remove the newer card', async (t) => {
+test('showSaveToast: an earlier card\'s timer does not remove the newer card', (t) => {
+	t.mock.timers.enable({ apis: ['setTimeout'] });
 	const window = page(t);
 	inject(window, { tone: 'success', text: 'First', durationMs: 30 });
 	inject(window, { tone: 'success', text: 'Second', durationMs: 2_000 });
-	await wait(400);
+	t.mock.timers.tick(30);
+	assert.equal(currentCard(window.document)!.hasAttribute('data-hiding'), false);
+	t.mock.timers.tick(400);
 	assert.equal(hosts(window).length, 1);
 	assert.equal(cardText(window), 'Second');
 });
 
-test('showSaveToast: clicking the card dismisses it', async (t) => {
+test('showSaveToast: clicking the card dismisses it', (t) => {
+	t.mock.timers.enable({ apis: ['setTimeout'] });
 	const window = page(t);
 	inject(window, { tone: 'waiting', text: 'Not sent yet.', durationMs: 6_000 });
 	currentCard(window.document)!.click();
-	await wait(400);
+	assert.equal(currentCard(window.document)!.hasAttribute('data-hiding'), true);
+	t.mock.timers.tick(400);
 	assert.equal(hosts(window).length, 0);
 });
 
