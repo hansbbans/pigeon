@@ -1113,15 +1113,19 @@ test('j across a window boundary marks the story it leaves', async (t) => {
 	await flushBrowserTasks();
 	const last = renderedArticleIds(harness).at(-1)!;
 	gate.hold();
-	harness.dispatchKeydown('s');
+	assert.equal(harness.dispatchKeydown('s'), true);
 	findListButtonByItemId(harness.elements.get('articles-list'), last)!.dispatch('click');
-	await waitForBrowserCondition(() => String(harness.elements.get('reader-frame')!.srcdoc).includes('Body ' + last), 500);
-	await flushBrowserTasks();
+	// The last story can render while prefetch still blocks window navigation.
+	await waitForBrowserCondition(() => harness.window.__readyReaderItemId() === last &&
+		!harness.elements.get('article-older-button')!.disabled, 500);
+	assert.ok(harness.elements.get('reader-frame')!.srcdoc.includes('Body ' + last));
 	assert.equal(harness.dispatchKeydown('j'), true);
-	await flushBrowserTasks();
-	assert.notEqual(harness.elements.get('reader-title')!.textContent, 'Story ' + last);
+	await waitForBrowserCondition(() => harness.window.__readyReaderItemId() === '2', 500);
+	assert.equal(harness.elements.get('reader-title')!.textContent, 'Story 2');
 	gate.release();
-	await waitForBrowserCondition(() => readItemIds(database).includes('today-' + last), 500);
+	await waitForBrowserCondition(() => readItemIds(database).includes('today-2'), 500);
+	await waitForWritesSettled(harness);
+	assert.ok(readItemIds(database).includes('today-' + last));
 });
 
 test('a story marked unread stays unread when j moves past it', async (t) => {
