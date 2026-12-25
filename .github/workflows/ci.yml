@@ -5,7 +5,7 @@ name: CI
 # dispatches run every UI test. Internal TestFlight releases can reuse a main
 # push run's smoke suite; external releases reuse only a full run.
 #
-# The iOS job has two lanes (CLAUDE.md, "CI lanes"). With the repository variable
+# The iOS job has two lanes (docs/ci-validation.md). With the repository variable
 # IOS_CI_LANE set to "cloud", a pull request waits for Xcode Cloud's result
 # instead, and the iOS job runs only if Xcode Cloud gives no verdict. Pushes to
 # main, the nightly, dispatched runs and re-runs always use the Mac.
@@ -43,9 +43,11 @@ jobs:
       contents: read
       actions: read
     outputs:
-      # A nightly run whose commit already passed the full suite skips both suites.
+      # A nightly run whose commit already passed the full suite skips the product suites.
       native: ${{ steps.nightly.outputs.full_suite_exists == 'true' && 'false' || steps.scope.outputs.native }}
       worker: ${{ steps.nightly.outputs.full_suite_exists == 'true' && 'false' || steps.scope.outputs.worker }}
+      android: ${{ steps.nightly.outputs.full_suite_exists == 'true' && 'false' || steps.scope.outputs.android }}
+      extension: ${{ steps.nightly.outputs.full_suite_exists == 'true' && 'false' || steps.scope.outputs.extension }}
       ui_suite: ${{ steps.scope.outputs.ui_suite }}
       safari: ${{ steps.nightly.outputs.full_suite_exists == 'true' && 'false' || steps.scope.outputs.safari }}
       lane: ${{ steps.lane.outputs.lane }}
@@ -58,11 +60,13 @@ jobs:
         run: python3 .github/scripts/ci_scope.py scope --repo pigeon
       - name: Choose the Mac validation lane
         id: lane
+        uses: hansbbans/ios-ci/actions/ci-lane@v1
+        with:
+          command: lane
         env:
           IOS_CI_LANE: ${{ vars.IOS_CI_LANE }}
           XCODE_CLOUD_CHECKS: ${{ vars.XCODE_CLOUD_CHECKS }}
           SAME_REPOSITORY: ${{ github.event.pull_request.head.repo.full_name == github.repository }}
-        run: python3 .github/scripts/ci_lane.py lane
       - uses: actions/setup-node@v5
         if: github.event_name == 'schedule'
         with:
@@ -82,17 +86,26 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v5
+      - name: Check out the shared lane and simulator fixtures
+        uses: actions/checkout@v5
+        with:
+          repository: hansbbans/ios-ci
+          ref: v1
+          path: .ios-ci
+          persist-credentials: false
       - name: Test scope and required gate
-        run: python3 .github/scripts/test_ci_scope.py
+        run: PYTHONPATH=.ios-ci/scripts python3 .github/scripts/test_ci_scope.py
       - name: Verify Mac validation lane rules
-        run: python3 .github/scripts/test_ci_lane.py
+        run: python3 .ios-ci/tests/test_ci_lane.py
       - uses: actions/setup-node@v5
         with:
           node-version: 22
       - name: Verify TestFlight release tooling
         run: npm run test:testflight
       - name: Verify simulator ownership guards
-        run: python3 .github/scripts/test_ios_simulator_session.py
+        run: |
+          python3 .ios-ci/tests/test_ios_simulator_session.py
+          python3 .github/scripts/test_ios_simulator_session.py
       - name: Verify iOS smoke UI test list
         run: |
           python3 .github/scripts/test_ios_smoke_tests.py
@@ -114,19 +127,59 @@ jobs:
         with:
           node-version: 22
           cache: npm
-          cache-dependency-path: |
-            package-lock.json
-            extension/package-lock.json
+          cache-dependency-path: package-lock.json
       - run: npm ci
       # The step name "Run npm run check" is release evidence (scripts/testflight-ci-gate.mjs).
       - run: npm run check
-      # The browser extension is its own npm package and Node-only, so it rides the Worker job.
-      - name: Install browser extension dependencies
+
+  extension:
+    needs: scope
+    if: needs.scope.outputs.extension == 'true'
+    name: Browser extension checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
         working-directory: extension
-        run: npm ci
-      - name: Test, typecheck, build, and audit the browser extension
-        working-directory: extension
-        run: npm run check
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: extension/package-lock.json
+      - run: npm ci
+      - run: npm run check
+
+  android:
+    needs: scope
+    if: needs.scope.outputs.android == 'true'
+    name: Android unit tests, lint and debug builds
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    defaults:
+      run:
+        working-directory: android
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: gradle
+          cache-dependency-path: |
+            android/**/*.gradle.kts
+            android/gradle.properties
+            android/gradle/wrapper/gradle-wrapper.properties
+      - name: Install Android SDK and build tools
+        uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4.0.4
+        with:
+          packages: 'platform-tools platforms;android-35 build-tools;35.0.0'
+          log-accepted-android-sdk-licenses: false
+      - name: Verify reader and compile device tests
+        run: ./gradlew --no-daemon :app:testDebugUnitTest :app:lintDebug :app:assembleDebug :app:assembleDebugAndroidTest
 
   # The Safari container app (extension/safari/) is a small macOS app, not
   # part of the iOS app. It builds on the self-hosted Mac: GitHub-hosted macOS
@@ -161,17 +214,19 @@ jobs:
           command -v npm
           command -v xcodegen
           command -v xcodebuild
-          # The worker job builds the extension on Node 22; this build matches it.
+          # The extension job builds it on Node 22; this build matches it.
           node -e 'const v = process.versions.node; if (!v.startsWith("22.")) { console.error("Node " + v + " is on PATH; this build expects Node 22"); process.exit(1); }'
           node --version
       - name: Install browser extension dependencies
         working-directory: extension
         run: npm ci
       - name: Kill xcodebuild orphans from earlier runs
-        run: bash .github/scripts/kill-orphaned-xcodebuild.sh
+        uses: hansbbans/ios-ci/actions/kill-orphans@v1
       - name: Acquire the shared iOS runner lock
         timeout-minutes: 65
-        run: bash .github/scripts/ios-runner-lock.sh acquire
+        uses: hansbbans/ios-ci/actions/runner-lock@v1
+        with:
+          action: acquire
       - name: Build the web extension and the ad-hoc signed container app
         working-directory: extension
         run: |
@@ -186,14 +241,14 @@ jobs:
           if-no-files-found: ignore
       - name: Kill build processes this job left behind
         if: always()
-        shell: bash
-        env:
-          ORPHAN_INCLUDE_CURRENT_RUN: "1"
-        run: bash .github/scripts/kill-orphaned-xcodebuild.sh
+        uses: hansbbans/ios-ci/actions/kill-orphans@v1
+        with:
+          include_current_run: "1"
       - name: Release the shared iOS runner lock
         if: always()
-        shell: bash
-        run: bash .github/scripts/ios-runner-lock.sh release
+        uses: hansbbans/ios-ci/actions/runner-lock@v1
+        with:
+          action: release
 
   # Cloud lane only: waits for Xcode Cloud's result on the pull request's head
   # commit. verdict=pass skips the iOS job; verdict=fallback runs it. The job
@@ -212,11 +267,11 @@ jobs:
     outputs:
       verdict: ${{ steps.wait.outputs.verdict }}
     steps:
-      - uses: actions/checkout@v5
-        with:
-          sparse-checkout: .github/scripts
       - name: Wait for Xcode Cloud
         id: wait
+        uses: hansbbans/ios-ci/actions/ci-lane@v1
+        with:
+          command: wait
         env:
           GITHUB_TOKEN: ${{ github.token }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
@@ -227,7 +282,6 @@ jobs:
           XCODE_CLOUD_START_TIMEOUT_SECONDS: ${{ vars.XCODE_CLOUD_START_TIMEOUT_SECONDS }}
           XCODE_CLOUD_WAIT_MINUTES: ${{ vars.XCODE_CLOUD_WAIT_MINUTES }}
           XCODE_CLOUD_MIN_FAILURE_SECONDS: ${{ vars.XCODE_CLOUD_MIN_FAILURE_SECONDS }}
-        run: python3 .github/scripts/ci_lane.py wait
 
   # The iOS job runs on the Mac lane, or when the cloud job reports verdict=fallback.
   # !cancelled() is needed because GitHub otherwise skips a job whose dependency
@@ -272,13 +326,19 @@ jobs:
       - name: Verify signing profile mapping
         run: bash .github/scripts/verify-provisioning-profile-mapping.sh
       - name: Kill xcodebuild orphans from earlier runs
-        run: bash .github/scripts/kill-orphaned-xcodebuild.sh
+        uses: hansbbans/ios-ci/actions/kill-orphans@v1
       - name: Acquire the shared iOS runner lock
         timeout-minutes: 65
-        run: bash .github/scripts/ios-runner-lock.sh acquire
+        uses: hansbbans/ios-ci/actions/runner-lock@v1
+        with:
+          action: acquire
       - name: Select simulator
         id: simulator
-        run: .github/scripts/select-ios-simulator.sh
+        uses: hansbbans/ios-ci/actions/simulator-session@v1
+        with:
+          action: start
+          simulator_name: Pigeon CI
+          simulator_slug: pigeon
       # Exactly one of the next two steps runs. Both step names are release
       # evidence: scripts/testflight-ci-gate.mjs reuses a CI run for an external
       # TestFlight release only when "Run unit and full UI tests" succeeded, and
@@ -334,33 +394,48 @@ jobs:
 
       - name: Kill build processes this job left behind
         if: always()
-        shell: bash
-        env:
-          ORPHAN_INCLUDE_CURRENT_RUN: "1"
-        run: bash .github/scripts/kill-orphaned-xcodebuild.sh
+        uses: hansbbans/ios-ci/actions/kill-orphans@v1
+        with:
+          include_current_run: "1"
 
       - name: Shut down this job's simulator
-        if: always()
-        shell: bash
-        run: python3 .github/scripts/ios-simulator-session.py finish "${{ steps.simulator.outputs.ownership_file }}"
+        if: always() && steps.simulator.outputs.ownership_file != ''
+        uses: hansbbans/ios-ci/actions/simulator-session@v1
+        with:
+          action: finish
+          simulator_name: Pigeon CI
+          simulator_slug: pigeon
+          ownership_file: ${{ steps.simulator.outputs.ownership_file }}
 
       - name: Release the shared iOS runner lock
         if: always()
-        shell: bash
-        run: bash .github/scripts/ios-runner-lock.sh release
+        uses: hansbbans/ios-ci/actions/runner-lock@v1
+        with:
+          action: release
 
   # With iOS validation selected it passes on exactly two outcomes for the iOS
   # job: Xcode Cloud passed and the job was skipped, or the job passed. Rules:
-  # ci_lane.py (lane_errors), called from ci_scope.py's gate.
+  # ios-ci's shared gate, alongside Pigeon's independent product scopes.
   required:
     name: CI required validation
     if: always()
-    needs: [scope, tooling, cloud, native, worker, safari]
+    needs: [scope, tooling, cloud, native, worker, extension, android, safari]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@v5
-      - name: Require successful selected validation
+        with:
+          sparse-checkout: .github/scripts
+          persist-credentials: false
+      - name: Check tooling and selected product jobs
         env:
           NEEDS_JSON: ${{ toJSON(needs) }}
-        run: python3 .github/scripts/ci_scope.py gate --repo pigeon
+        run: python3 .github/scripts/ci_scope.py products --repo pigeon
+      - name: Require successful selected validation
+        uses: hansbbans/ios-ci/actions/ci-lane@v1
+        with:
+          command: gate
+          when: native
+          mac_jobs: native
+        env:
+          NEEDS_JSON: ${{ toJSON(needs) }}

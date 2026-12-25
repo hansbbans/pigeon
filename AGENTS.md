@@ -18,12 +18,12 @@ Pigeon is a Cloudflare Worker turning newsletters and RSS into Atom feeds and a 
 - **Design rule:** The reader must not look like Mail (no sender/subject/preview rows, no swipe-to-triage as main interaction, no unread dots as organizing idea—lean editorial/magazine). Before proposing a redesign, ask what Hans dislikes about the current screen.
 
 ## Cross-platform & web UI
-- Worker/web-only PRs (`src/`, `test/`, `migrations/`, npm manifests) and `extension/` skip the Mac iOS job, so web and iOS work can run in parallel worktrees. Build cross-platform features in order: API → web → iOS. Keep API backward-compatible with the current TestFlight build.
-- Batch `.github/` edits into one PR (any `.github/` change runs the native iOS job).
+- Worker-only, Android-only and extension-only PRs skip iOS checks unless they change shared inputs, so web and iOS work can run in parallel worktrees. Build cross-platform features in order: API → web → iOS. Keep API backward-compatible with the current TestFlight build.
+- Batch `.github/` edits into one PR (shared CI changes run native validation).
 - After web UI changes, run `npm run visual:check` locally (screenshots `/` login/reader/settings/library at 375/768/1280 px into gitignored `visual-check/`; fails on console errors or non-2xx; `-- --base-url <url>` checks a live server with `PIGEON_API_PASSWORD`).
 
 ## CI, merging & release
-- **CI:** PRs and pushes to `main` run iOS unit tests + smoke UI tests (full UI runs nightly at 08:00 UTC or via `gh workflow run ci.yml --ref main -f ui_suite=full`). Dual-lane Xcode Cloud support is wired (`local` as of 2026-12-19; **not ready** for `cloud` until a smoke-only scheme/test plan replaces the 104-test full suite). See `docs/ci-validation.md` and `~/agent-kit/docs/ios-ci-lanes.md`.
+- **CI:** When selected, PRs and pushes to `main` run iOS unit tests + smoke UI tests (full UI runs nightly at 08:00 UTC or via `gh workflow run ci.yml --ref main -f ui_suite=full`). Trusted PRs use Xcode Cloud first when configured, with a self-hosted Mac fallback for missing verdicts. See `docs/ci-validation.md` and `~/agent-kit/docs/ios-ci-lanes.md`.
 - **Merge gate:** Requires `CI required validation` **plus** the `Workstream reviewed head` commit status on the exact head SHA (post only after reviewing the PR and fixing findings):
   `gh api repos/hansbbans/pigeon/statuses/<sha> -f state=success -f context="Workstream reviewed head" -f description="Reviewed by agent: <one-line summary>"`
 - **Release / TestFlight:** Add `## [<version>] - <date>` in `CHANGELOG.md` and sync `VERSION` in a PR (`MARKETING_VERSION` lives in `ios/PigeonReader/project.yml`). Then from clean `main`, run:

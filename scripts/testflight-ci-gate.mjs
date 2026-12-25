@@ -26,9 +26,10 @@ const MAX_CANDIDATE_RUNS = 20;
 // Jobs that may be skipped without spoiling release evidence. The Safari
 // container app is a macOS build outside the iOS release, and push runs skip it
 // unless the extension changed. The Xcode Cloud wait job is for pull requests,
-// so every main run skips it and the iOS job runs on the Mac instead. Any other
-// skipped job fails closed.
-const OPTIONAL_JOBS = new Set(["Safari container app build", "Xcode Cloud result"]);
+// so every main run skips it and the iOS job runs on the Mac instead. The
+// required gate allows Android to skip only when its inputs did not change.
+// A skipped extension job still blocks reuse, as does any unknown skipped job.
+const OPTIONAL_JOBS = new Set(["Safari container app build", "Xcode Cloud result", "Android unit tests, lint and debug builds"]);
 
 async function readPages(get, path, key) {
 	const items = [];
