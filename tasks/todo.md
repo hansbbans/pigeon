@@ -1,3 +1,12 @@
+# Android reader and shared state (2026-12-24)
+
+- [x] Audit Worker, web and iOS state. Open the [sync design](https://github.com/hansbbans/pigeon/pull/280) first.
+- [x] Add the authenticated position and settings exchange. Test conflicts, retries and old clients.
+- [x] Connect browser and iOS restoration and explicit settings edits. Verify offline and account boundaries.
+- [x] Build the Kotlin reader, check e-ink paging and offline replay, and provide a [sideloadable debug APK](../android/README.md).
+
+Review covered reused row IDs, automatic restoration, stale offline edits, late replies and device-only privacy settings. The Android 12 emulator covered page turns and offline restart. Physical Boox and iPhone checks remain before release.
+
 # Editorial features on iOS (2026-12-19)
 
 | Feature | API on main | Web | iOS on `claude/ios-features-1-4` |

@@ -2,6 +2,10 @@
 
 Pigeon is a Cloudflare Worker that turns incoming newsletter emails and external RSS feeds into reader-friendly Atom feeds.
 
+Read with the web app, [PigeonReader for iOS](ios/PigeonReader/README.md) or the
+[native Android reader](android/README.md). The Android guide covers building
+the debug APK, sideloading it on a Boox and preparing a library for offline use.
+
 This file is the current practical guide for how the app works and how to ship updates. It reflects the intended production setup for the next Cloudflare deploy.
 
 ## Target Production Setup
