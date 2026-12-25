@@ -148,6 +148,7 @@ struct ReaderShellView: View {
 		}
 		.task(id: model.session?.storageIdentity) {
 			model.configurePlatformServices()
+			model.startReaderStateSync()
 			// Ends by sending links saved offline and extracting pending saves.
 			await model.prepareOfflineLibrary()
 			await model.handleLocalDayChange()

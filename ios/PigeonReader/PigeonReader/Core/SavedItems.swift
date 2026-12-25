@@ -144,6 +144,7 @@ extension Recommendation {
 			length: length ?? self.length,
 			saved: saved ?? self.saved,
 			hasTranscript: hasTranscript,
+			nativeId: nativeId,
 		)
 	}
 

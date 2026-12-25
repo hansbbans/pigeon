@@ -27,6 +27,7 @@ struct ArticleReaderView: View {
 	@State private var articleBodyFrameMinY: CGFloat?
 	@State private var articleBodyContentOrigin: CGFloat?
 	@State private var isScrollInteractionActive = false
+	@State private var isUserScrolling = false
 	@State private var boundaryPullController = ReaderBoundaryPullController()
 	@State private var boundaryNavigationInProgress = false
 	@State private var modeResolutionArticleID: String?
@@ -162,13 +163,19 @@ struct ArticleReaderView: View {
 								contentHeight: Double(geometry.contentHeight),
 								isBodyLaidOut: isBodyLaidOut,
 							)
-							if isBodyLaidOut {
-								model.recordScrollDepth(itemId: current.id, depth: depth, canScroll: geometry.maximumOffset > 1)
-								model.setArticleScrollOffset(depth, for: current.id)
+							// Restoring a far-away page or reflowing text is not a
+							// reading gesture. Keep the existing short-story policy.
+							let canScroll = geometry.maximumOffset > 1
+							if isBodyLaidOut && (isUserScrolling || !canScroll) {
+								model.recordScrollDepth(itemId: current.id, depth: depth, canScroll: canScroll)
+								if isUserScrolling && canScroll {
+									model.recordReaderMovement(depth, for: current)
+								}
 							}
 						}
 						.onScrollPhaseChange { _, phase in
 							isScrollInteractionActive = phase != .idle
+							isUserScrolling = phase == .interacting || phase == .decelerating
 							if phase == .tracking || phase == .interacting {
 								pendingReaderAnchor = nil
 								pendingRestoredDepth = nil
@@ -322,6 +329,7 @@ struct ArticleReaderView: View {
 			readerLayouts = readerLayouts.filter { activeKeys.contains($0.key) }
 			readerAnchors = readerAnchors.filter { activeKeys.contains($0.key) }
 			activeArticleID = current.id
+			isUserScrolling = false
 			boundaryNavigationInProgress = false
 			boundaryPullController.cancel()
 			saveConfirmation = nil
@@ -330,7 +338,7 @@ struct ArticleReaderView: View {
 			articleBodyFrameMinY = nil
 			articleBodyContentOrigin = nil
 			queuePendingAnchor(for: current, mode: readerMode(for: current))
-			pendingRestoredDepth = model.articleScrollOffset(for: current.id)
+			pendingRestoredDepth = model.articleScrollOffset(for: current)
 			await model.recordExplicitOpen(for: current)
 		}
 		.onChange(of: ArticleReaderContentIdentity(articleID: current.id, mode: selectedMode), initial: true) { previous, currentIdentity in
@@ -338,7 +346,7 @@ struct ArticleReaderView: View {
 			pendingRestoredDepth = ArticleReaderContentIdentity.pendingRestoredDepth(
 				previous: previous,
 				current: currentIdentity,
-				savedDepth: model.articleScrollOffset(for: currentIdentity.articleID),
+				savedDepth: model.articleScrollOffset(for: current),
 				preserveSavedDepth: modeResolutionArticleID != currentIdentity.articleID
 					|| restoredModeForArticle == currentIdentity.mode,
 			)
@@ -427,6 +435,10 @@ struct ArticleReaderView: View {
 	}
 
 	private func queuePendingAnchor(for article: Recommendation, mode: ReaderMode) {
+		guard model.canRestoreLocalAnchor(for: article) else {
+			pendingReaderAnchor = nil
+			return
+		}
 		let key = readerContentKey(article: article, mode: mode)
 		if let anchor = readerAnchors[key] ?? model.readerPreparation.scrollAnchor(for: article, mode: mode.rawValue) {
 			pendingReaderAnchor = ReaderAnchorRequest(key: key, anchor: anchor)
@@ -886,7 +898,7 @@ struct ArticleReaderView: View {
 
 		withAnimation(ReaderMotion.animation(reduceMotion: reduceMotion)) {
 			boundaryNavigationInProgress = true
-			pendingRestoredDepth = model.articleScrollOffset(for: target.id)
+			pendingRestoredDepth = model.articleScrollOffset(for: target)
 			scrollPosition = ScrollPosition()
 			_ = boundaryPullController.finish()
 			_ = model.navigateArticle(direction, from: current)

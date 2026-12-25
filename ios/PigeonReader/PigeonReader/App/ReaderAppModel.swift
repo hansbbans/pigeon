@@ -146,6 +146,8 @@ final class ReaderAppModel {
 	var session: PigeonSession? {
 		didSet {
 			guard session != oldValue else { return }
+			readerState?.stop()
+			readerState = nil
 			storyMutations.cancelAll()
 			storyMutations = StoryMutationQueue()
 		}
@@ -242,6 +244,7 @@ final class ReaderAppModel {
 	private let offlineSynchronizationEnabled: Bool
 	private let offlineSyncDelay: @Sendable (UInt64) async throws -> Void
 	let readerTypography: ReaderTypographySettings
+	@ObservationIgnored private var readerState: ReaderStateSync?
 	let keyboardShortcuts: ReaderKeyboardShortcutSettings
 	let readerPreparation = ReaderPreparationStore()
 	/// YouTube transcripts shown under the player.
@@ -1239,6 +1242,7 @@ final class ReaderAppModel {
 	func handleScenePhase(_ phase: ScenePhase, now: Date = .now) {
 		switch SceneLifecyclePolicy.action(for: phase) {
 		case .becomeActive:
+			readerState?.refresh()
 			if let inactiveSince,
 				now.timeIntervalSince(inactiveSince) >= Self.keptArticlesForegroundResetInterval {
 				resetKeptArticles()
@@ -1254,6 +1258,7 @@ final class ReaderAppModel {
 			setApplicationActive(false)
 			reportRemainingReadingForActiveArticles(at: now)
 		case .flushInBackground:
+			readerState?.refresh()
 			inactiveSince = inactiveSince ?? now
 			setApplicationActive(false)
 			// Both only start a request; the background flush waits for them.
@@ -1356,6 +1361,7 @@ final class ReaderAppModel {
 
 	private func handleNetworkRestored() async {
 		guard isApplicationActive, session != nil else { return }
+		readerState?.refresh()
 		lastLifecycleRefreshFailureAt = nil
 		lastLifecycleRefreshFailureAccountID = nil
 		lastOfflinePreparationFailureAt = nil
@@ -1624,6 +1630,7 @@ final class ReaderAppModel {
 	/// background instead of holding the spinner; otherwise this waits for
 	/// the sync, which is quick.
 	func refreshLibrary() async {
+		readerState?.refresh()
 		if isOfflineRebuildPending {
 			startOfflinePreparationInBackground()
 			return
@@ -2193,6 +2200,33 @@ final class ReaderAppModel {
 			navigationItems: navigation.items,
 			subscriptions: subscriptions,
 		)
+	}
+
+	func startReaderStateSync() {
+		guard offlineSynchronizationEnabled, let apiClient, let session, session == apiClient.session else { return }
+		if readerState == nil {
+			readerState = ReaderStateSync(
+				accountID: session.storageIdentity, defaults: savedPreferencesDefaults,
+				settings: readerTypography, exchange: apiClient.exchangeReaderState,
+			)
+		}
+		readerState?.refresh()
+	}
+
+	func articleScrollOffset(for article: Recommendation) -> Double {
+		readerState?.position(for: article) ?? articleScrollOffset(for: article.id)
+	}
+
+	func canRestoreLocalAnchor(for article: Recommendation) -> Bool {
+		guard let synced = readerState?.position(for: article) else { return true }
+		guard let local = articleScrollOffsets[article.id] else { return false }
+		return abs(local - synced) < 0.01
+	}
+
+	func recordReaderMovement(_ depth: Double, for article: Recommendation) {
+		guard depth.isFinite else { return }
+		readerState?.moved(to: depth, in: article)
+		setArticleScrollOffset(depth, for: article.id)
 	}
 
 	func articleScrollOffset(for articleID: String) -> Double {
@@ -3325,6 +3359,7 @@ final class ReaderAppModel {
 	/// A user refresh (pull-to-refresh or the Refresh command) is a deliberate
 	/// re-filter of the open list, so stories kept after being read leave it.
 	func refresh(collection: ReaderNavigationItem) async {
+		readerState?.refresh()
 		defer { resetKeptArticles(for: collection.id) }
 		await refreshCollection(collection)
 	}
@@ -4854,6 +4889,7 @@ final class ReaderAppModel {
 			length: incoming.length ?? existing.length,
 			saved: incoming.saved ?? existing.saved,
 			hasTranscript: incoming.hasTranscript ?? existing.hasTranscript,
+			nativeId: incoming.nativeId ?? (incoming.id == existing.id ? existing.nativeId : nil),
 		)
 	}
 
@@ -4888,6 +4924,7 @@ final class ReaderAppModel {
 			length: incoming.length ?? existing.length,
 			saved: incoming.saved ?? existing.saved,
 			hasTranscript: incoming.hasTranscript ?? existing.hasTranscript,
+			nativeId: incoming.nativeId ?? (incoming.id == existing.id ? existing.nativeId : nil),
 		)
 	}
 
@@ -4918,6 +4955,7 @@ final class ReaderAppModel {
 			length: merged.length,
 			saved: merged.saved,
 			hasTranscript: merged.hasTranscript,
+			nativeId: existing.id == existing.readerId ? (merged.storedItemID ?? existing.nativeId) : existing.nativeId,
 		)
 	}
 
