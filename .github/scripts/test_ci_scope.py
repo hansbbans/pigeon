@@ -10,7 +10,16 @@ import sys
 sys.dont_write_bytecode = True
 from unittest.mock import patch
 
-from ci_scope import classify, changed_paths, safari_scope, scope, ui_suite, validate_gate
+from ci_scope import additional_gate_errors, classify, changed_paths, safari_scope, scope, ui_suite
+
+# Use the same shared implementation as ci-lane@v1. CI supplies PYTHONPATH,
+# and a local checkout can sit alongside pigeon.
+sys.path.append(str(Path(__file__).resolve().parents[3] / "ios-ci" / "scripts"))
+from ci_lane import gate_errors
+
+
+def validate_gate(repo, needs):
+    return additional_gate_errors(repo, needs) + gate_errors(needs, "native", [], ["native"])
 
 
 class ScopeTests(unittest.TestCase):
@@ -22,7 +31,7 @@ class ScopeTests(unittest.TestCase):
         }
         for repo, paths in cases.items():
             with self.subTest(repo=repo):
-                self.assertEqual(classify(repo, paths), {"native": False, "worker": False, "unknown": []})
+                self.assertFalse(any(classify(repo, paths).values()))
 
     def test_unknown_app_build_dependencies_and_workflows_require_native(self):
         paths = ["future-tool.py", "project.yml", "Package.resolved", "package-lock.json", "scripts/ExportOptions-TestFlight.plist", ".github/workflows/ci.yml", ".github/scripts/ci_scope.py", "docs/generated.json", "docs/embedded.swift", "/README.md", "docs/../README.md"]
@@ -45,12 +54,46 @@ class ScopeTests(unittest.TestCase):
         self.assertTrue(classify("pigeon", ["package.json", "ios/PigeonReader/App.swift"])["native"])
         self.assertTrue(classify("pigeon", ["ios/PigeonReader/package.json"])["native"])
 
-    def test_pigeon_browser_extension_runs_worker_only(self):
-        for path in ["extension/src/background/index.ts", "extension/package.json", "extension/package-lock.json",
-                     "extension/manifests/chromium.json", "extension/static/options.html", "extension/static/icons/icon-16.png",
-                     "extension/README.md", "extension/scripts/build.mjs", "extension/test/save.test.ts"]:
+    def test_android_and_extension_have_independent_scopes(self):
+        for path, selected in [
+            ("android/app/build.gradle.kts", {"android"}),
+            ("android/app/src/test/Reader.kt", {"android"}),
+            (".github/workflows/android.yml", {"android"}),
+            ("android/README.md", set()),
+            ("tasks/todo.md", set()),
+            ("09-deployment/guide.md", set()),
+            ("10-future/guide.md", set()),
+            ("extension/README.md", set()),
+            ("ios/PigeonReader/README.md", set()),
+            ("extension/src/background/index.ts", {"extension"}),
+            ("extension/package-lock.json", {"extension"}),
+            ("extension/manifests/safari.json", {"extension"}),
+            ("extension/scripts/build.mjs", {"extension"}),
+            ("extension/test/save.test.ts", {"extension"}),
+            ("tsconfig.json", {"worker"}),
+            ("wrangler.toml", {"worker"}),
+            ("wrangler.recommendations.toml", {"worker"}),
+            ("src/browser-app.ts", {"worker"}),
+        ]:
             with self.subTest(path=path):
-                self.assertEqual(classify("pigeon", [path]), {"native": False, "worker": True, "unknown": []})
+                result = classify("pigeon", [path, "README.md"])
+                self.assertEqual({key for key, value in result.items() if value}, selected)
+                self.assertFalse(safari_scope("pigeon", [path]))
+        mixed = classify("pigeon", ["android/settings.gradle.kts", "src/greader.ts", "extension/src/a.ts"])
+        self.assertEqual({key for key, value in mixed.items() if value}, {"android", "worker", "extension"})
+        for path in ["android/../ios/a.swift", "androidish/a.kt", "tasks/build.sh"]:
+            self.assertTrue(classify("pigeon", [path])["native"])
+
+    def test_android_shared_inputs_and_reader_resources(self):
+        for path in ["test/fixtures/api-contract/sync.json", "ios/PigeonReader/PigeonReader/Resources/Fonts/allo.ttf"]:
+            result = classify("pigeon", [path])
+            self.assertTrue(result["native"] and result["android"] and result["worker"])
+        for path in ["test/fixtures/reader/page.html", "test/fixtures/transcript/vectors.json"]:
+            result = classify("pigeon", [path])
+            self.assertTrue(result["native"] and result["worker"])
+            self.assertFalse(result["android"])
+
+    def test_pigeon_browser_extension_mixed_and_invalid_paths(self):
         self.assertTrue(classify("pigeon", ["extension/src/a.ts", "ios/PigeonReader/App.swift"])["native"])
         for path in ["extension/../ios/PigeonReader/App.swift", "extensions/a.ts", "ios/extension/a.swift"]:
             with self.subTest(path=path):
@@ -58,11 +101,11 @@ class ScopeTests(unittest.TestCase):
         # Other repositories have no extension; the prefix is not special there.
         self.assertTrue(classify("todomd", ["extension/a.ts"])["native"])
 
-    def test_pigeon_safari_container_runs_worker_and_the_safari_build_but_not_ios(self):
+    def test_pigeon_safari_container_runs_extension_and_safari_only(self):
         for path in ["extension/safari/project.yml", "extension/safari/App/PigeonSafariApp.swift",
                      "extension/safari/Extension/Info.plist", "extension/scripts/build-safari.sh"]:
             with self.subTest(path=path):
-                self.assertEqual(classify("pigeon", [path]), {"native": False, "worker": True, "unknown": []})
+                self.assertEqual({k for k, v in classify("pigeon", [path]).items() if v}, {"extension"})
                 self.assertTrue(safari_scope("pigeon", [path, "README.md"]))
         for path in [".github/workflows/ci.yml", ".github/scripts/ci_scope.py", "extension/safari/../../ios/a.swift", "/extension/safari/a"]:
             with self.subTest(path=path):
@@ -79,19 +122,19 @@ class ScopeTests(unittest.TestCase):
     def test_pigeon_api_contract_fixtures_run_worker_and_native(self):
         for path in ["test/fixtures/api-contract/sync.response.json", "test/fixtures/api-contract/README.md"]:
             with self.subTest(path=path):
-                self.assertEqual(classify("pigeon", [path, "src/greader.ts"]), {"native": True, "worker": True, "unknown": []})
-                self.assertEqual(classify("pigeon", [path]), {"native": True, "worker": True, "unknown": []})
+                self.assertEqual(classify("pigeon", [path, "src/greader.ts"]), {"native": True, "worker": True, "android": True, "extension": True, "unknown": []})
+                self.assertEqual(classify("pigeon", [path]), {"native": True, "worker": True, "android": True, "extension": True, "unknown": []})
         self.assertTrue(classify("pigeon", ["test/fixtures/api-contract/../email.eml"])["native"])
 
     def test_pigeon_transcript_vectors_run_worker_and_native(self):
         # The parser vectors are a PigeonReaderTests resource as well as a Worker test input.
         path = "test/fixtures/transcript/defuddle-transcript-vectors.json"
-        self.assertEqual(classify("pigeon", [path]), {"native": True, "worker": True, "unknown": []})
-        self.assertEqual(classify("pigeon", [path, "src/browser-transcript.ts"]), {"native": True, "worker": True, "unknown": []})
+        self.assertEqual(classify("pigeon", [path]), {"native": True, "worker": True, "android": False, "extension": True, "unknown": []})
+        self.assertEqual(classify("pigeon", [path, "src/browser-transcript.ts"]), {"native": True, "worker": True, "android": False, "extension": True, "unknown": []})
         # Other fixtures stay Worker-only, and look-alike directories are not shared.
-        for other in ["test/fixtures/reader/page.html", "test/fixtures/transcripts/x.json", "test/fixtures/transcript-old.json"]:
+        for other in ["test/fixtures/reader-old/page.html", "test/fixtures/transcripts/x.json", "test/fixtures/transcript-old.json"]:
             with self.subTest(path=other):
-                self.assertEqual(classify("pigeon", [other]), {"native": False, "worker": True, "unknown": []})
+                self.assertEqual(classify("pigeon", [other]), {"native": False, "worker": True, "android": False, "extension": False, "unknown": []})
         self.assertTrue(classify("pigeon", ["test/fixtures/transcript/../email.eml"])["native"])
 
     def test_xcode_cloud_lane_files_run_native_validation(self):
@@ -155,6 +198,8 @@ class ScopeTests(unittest.TestCase):
             self.assertIn("native=true", output)
             self.assertIn("worker=true", output)
             self.assertIn("safari=true", output)
+            self.assertIn("android=true", output)
+            self.assertIn("extension=true", output)
 
     def test_ui_suite_is_smoke_only_for_pull_requests_pushes_and_explicit_smoke_dispatches(self):
         self.assertEqual(ui_suite("pull_request", {}), "smoke")
@@ -174,25 +219,35 @@ class ScopeTests(unittest.TestCase):
 class GateTests(unittest.TestCase):
     AS_SELECTED = object()
 
-    def needs(self, native="true", worker="true", suite="smoke", safari="true", lane="local", cloud="skipped", verdict=None, ios=AS_SELECTED):
+    def needs(self, native="true", worker="true", suite="smoke", safari="true", android="true", extension="true", lane="local", cloud="skipped", verdict=None, ios=AS_SELECTED):
         # ios is the native job's result; by default it ran exactly when it was selected.
         if ios is self.AS_SELECTED:
             ios = "success" if native == "true" else "skipped"
-        return {"scope": {"result": "success", "outputs": {"native": native, "worker": worker, "ui_suite": suite, "safari": safari, "lane": lane}},
+        return {"scope": {"result": "success", "outputs": {"native": native, "worker": worker, "ui_suite": suite, "safari": safari, "android": android, "extension": extension, "lane": lane}},
                 "tooling": {"result": "success"},
                 "cloud": {"result": cloud, "outputs": {} if verdict is None else {"verdict": verdict}},
                 "native": {"result": ios},
+                "android": {"result": "success" if android == "true" else "skipped"},
+                "extension": {"result": "success" if extension == "true" else "skipped"},
                 "worker": {"result": "success" if worker == "true" else "skipped"},
                 "safari": {"result": "success" if safari == "true" else "skipped"}}
 
-    def test_full_docs_and_backend_scopes_accept_only_expected_results(self):
-        for native, worker in [("true", "true"), ("false", "false"), ("false", "true")]:
-            for repo in ("pigeon", "todomd", "swole"):
-                for safari in ("true", "false"):
-                    self.assertEqual(validate_gate(repo, self.needs(native, worker, safari=safari)), [])
+    def test_gate_accepts_exactly_the_jobs_selected_for_each_product(self):
+        for paths in [["tasks/todo.md"], ["android/app/build.gradle.kts"], ["extension/src/save.ts"],
+                      ["extension/safari/App.swift"], ["src/feed.ts"], ["ios/App.swift"], ["test/fixtures/api-contract/x.json"],
+                      ["android/app/build.gradle.kts", "src/feed.ts"], [".github/workflows/ci.yml"], []]:
+            with self.subTest(paths=paths):
+                selected = classify("pigeon", paths)
+                selected["safari"] = safari_scope("pigeon", paths)
+                flags = {k: str(v).lower() for k, v in selected.items() if k != "unknown"}
+                self.assertEqual(validate_gate("pigeon", self.needs(**flags)), [])
+                for job in flags:
+                    needs = self.needs(**flags)
+                    needs[job]["result"] = "skipped" if selected[job] else "success"
+                    self.assertTrue(validate_gate("pigeon", needs), job)
 
     def test_failures_cancellations_and_unexpected_skips_do_not_pass(self):
-        for job in ("scope", "tooling", "native", "worker", "safari"):
+        for job in ("scope", "tooling", "native", "worker", "safari", "android", "extension"):
             for status in ("failure", "cancelled", "skipped", None):
                 needs = self.needs()
                 needs[job]["result"] = status
@@ -203,7 +258,7 @@ class GateTests(unittest.TestCase):
 
     def test_scope_output_missing_invalid_or_empty_does_not_pass(self):
         for value in (None, "", "yes", True):
-            for job in ("native", "safari"):
+            for job in ("native", "worker", "safari", "android", "extension"):
                 needs = self.needs()
                 needs["scope"]["outputs"][job] = value
                 self.assertTrue(validate_gate("pigeon", needs))
@@ -227,9 +282,9 @@ class GateTests(unittest.TestCase):
         self.assertEqual(validate_gate("todomd", needs), [])
 
     def test_intentional_skips_cannot_mask_failed_suites(self):
-        for job in ("native", "worker", "safari", "cloud"):
+        for job in ("native", "worker", "safari", "android", "extension", "cloud"):
             for status in ("failure", "cancelled", "success"):
-                needs = self.needs("false", "false", safari="false")
+                needs = self.needs("false", "false", safari="false", android="false", extension="false")
                 needs[job]["result"] = status
                 self.assertTrue(validate_gate("pigeon", needs), (job, status))
 
@@ -254,8 +309,8 @@ class GateTests(unittest.TestCase):
         for lane in ("local", "cloud"):
             self.assertEqual(validate_gate("pigeon", self.needs("false", "true", safari="false", lane=lane)), [])
             self.assertEqual(validate_gate("pigeon", self.needs("false", "false", safari="false", lane=lane)), [])
-        # A cloud pass does not excuse the Worker or Safari jobs.
-        for job in ("worker", "safari"):
+        # A cloud pass cannot excuse any other selected job.
+        for job in ("worker", "safari", "android", "extension"):
             for status in ("failure", "cancelled", "skipped", None):
                 needs = self.needs(lane="cloud", cloud="success", verdict="pass", ios="skipped")
                 needs[job]["result"] = status

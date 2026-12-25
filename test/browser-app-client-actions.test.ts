@@ -1778,15 +1778,19 @@ test('an article read in Unread stays in place, styled read, through background 
 test('opening an article with when-opened auto-read keeps its row in Unread', async (t) => {
 	const { database, harness, mutations } = await createStatefulArticleBrowser({ policy: 'opened' });
 	t.after(() => database.close());
+	// Login opens Story 3. Unread snapshots its membership on entry, so
+	// wait for that initial read to commit before expecting three rows.
+	await waitForBrowserCondition(() => readItemIds(database).includes('today-3'), 200);
+	await waitForWritesSettled(harness);
 	findListButtonByViewId(harness.elements.get('views-list'), 'unread')!.dispatch('click');
-	await waitForBrowserCondition(() => harness.elements.get('articles-heading')!.textContent === 'Unread' && renderedArticleIds(harness).length === 3);
-	const unreadIds = renderedArticleIds(harness);
+	const unreadIds = ['2', '1', '4'];
+	await waitForBrowserCondition(() => harness.elements.get('articles-heading')!.textContent === 'Unread' && renderedArticleIds(harness).join() === unreadIds.join());
 	findListButtonByItemId(harness.elements.get('articles-list'), '1')!.dispatch('click');
 	// Story 2 was shown on arrival: it is marked by its own mark or, when the click
 	// came first, as passed over. Either way each story is written once.
 	const markedIds = () => mutations.flatMap((mutation) => mutation.itemIds).filter((id) => id === '1' || id === '2').sort();
 	await waitForBrowserCondition(() => markedIds().length === 2 && harness.elements.get('mark-unread-button')!.textContent === 'Mark unread', 500);
-	for (let flush = 0; flush < 5; flush += 1) await flushBrowserTasks();
+	await waitForWritesSettled(harness);
 	assert.deepEqual(markedIds(), ['1', '2']);
 	await waitForArticleRows(harness, unreadIds);
 	assert.equal(database.prepare("SELECT is_read FROM items WHERE id='today-1'").get()!.is_read, 1);

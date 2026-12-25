@@ -285,12 +285,20 @@ test("a run whose iOS job was skipped is not release evidence, even when Xcode C
 	}
 });
 
-test("only the Xcode Cloud wait job gained the right to be skipped", async () => {
+test("an excluded Android job permits reuse, a broken or incomplete one blocks it", async () => {
+	for (const conclusion of ["skipped", "success", "failure", "cancelled", null]) {
+		const android = { ...cloudJob(run.id), name: "Android unit tests, lint and debug builds", conclusion };
+		const result = await evaluate(fixture({ ciJobs: [...mainFullJobs(run.id), android] }));
+		assert.equal(result.reuseCi, ["skipped", "success"].includes(conclusion), String(conclusion));
+	}
+});
+
+test("skipped required jobs and near-miss job names fail closed", async () => {
 	for (const name of ["Worker tests, types, and audit", "CI and release tooling fixtures", "iOS tests and clean Release build", "CI required validation", "Classify validation scope"]) {
 		const ciJobs = mainPushJobs(run.id).map((job) => job.name === name ? { ...job, conclusion: "skipped" } : job);
 		assert.equal((await evaluate({ ...fixture({ ciJobs }), allowSmokeCiReuse: true })).reuseCi, false, name);
 	}
-	for (const name of ["Xcode Cloud Result", "Xcode Cloud result ", "Xcode Cloud", "cloud"]) {
+	for (const name of ["Xcode Cloud Result", "Xcode Cloud result ", "Xcode Cloud", "cloud", "Android unit tests", "Browser extension checks"]) {
 		const ciJobs = [...smokeJobs(run.id), { ...cloudJob(run.id), name }];
 		assert.equal((await evaluate({ ...fixture({ ciJobs }), allowSmokeCiReuse: true })).reuseCi, false, name);
 	}
