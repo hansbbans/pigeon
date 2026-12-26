@@ -5,7 +5,7 @@
 - [x] Connect Daily Edition, Best Links and followed Stories to the existing API.
 - [x] Check saved links, reader return paths and account boundaries. Run Android tests, lint and APK builds.
 
-Review covered signed-in navigation, large text, stale saves and editorial citations outside the local snapshot. The Android build passed 27 unit tests and lint with 15 existing warnings. Both APKs built. Device tests compiled only. Physical Boox and live service checks remain.
+Review covered signed-in navigation, large text, stale saves and editorial citations outside the local snapshot. Review found a race when sync added a header during an article download. The fix fills in the missing text while preserving newer metadata. Four regression tests passed five consecutive runs. The Android build passed 31 unit tests and lint with 15 existing warnings. Both APKs built. Device tests compiled only. Physical Boox and live service checks remain.
 
 # CI scope and runner contention (2026-12-25)
 

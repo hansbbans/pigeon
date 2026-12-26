@@ -16,6 +16,31 @@ class ReadingTests {
         today: Instant = Instant.EPOCH,
     ) = entriesFor(this, destination, filter, tab, today).map { it.story.id }
 
+    @Test fun citationFillsTheBodyWhenSyncAddsMetadataWhileOpening() {
+        val synced = story.copy(title = "Updated", isRead = true, isStarred = true)
+        val fetched = story.copy(html = "<p>Citation</p>", contentVersion = "7")
+        assertEquals(synced.copy(html = fetched.html, contentVersion = "7"), fetched.citationUpdate(synced))
+    }
+
+    @Test fun citationFillsPlainTextForTheSameVersion() {
+        val synced = story.copy(contentVersion = "8", isRead = true)
+        val fetched = story.copy(text = "From the archive", contentVersion = "8")
+        assertEquals(synced.copy(text = fetched.text), fetched.citationUpdate(synced))
+    }
+
+    @Test fun citationFillsAnUnversionedFeedEvenWhenTheServerOmitsAVersion() {
+        val fetched = story.copy(text = "An older article")
+        assertEquals(fetched, fetched.citationUpdate(story))
+    }
+
+    @Test fun citationLeavesNewerContentAndAlreadyDownloadedCopiesAlone() {
+        val fetched = story.copy(text = "From the archive", contentVersion = "8")
+        assertEquals(fetched, fetched.citationUpdate(null))
+        assertNull(fetched.citationUpdate(story.copy(contentVersion = "10")))
+        assertNull(fetched.citationUpdate(story.copy(html = "<p>Cached</p>")))
+        assertNull(fetched.copy(contentVersion = null).citationUpdate(story.copy(contentVersion = "1")))
+    }
+
     @Test fun todayStartsAtLocalMidnightEvenAcrossDaylightSavingAndIncludesClockSkew() {
         val zone = ZoneId.of("America/New_York")
         val start = localTodayStart(Instant.parse("2026-03-08T23:00:00Z"), zone)

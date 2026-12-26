@@ -15,6 +15,16 @@ import kotlinx.serialization.json.decodeFromJsonElement
 // Refresh the feed index once for installations that previously discarded iconURL.
 private const val FEED_METADATA_VERSION = "3"
 
+// Sync can insert a header while an older citation is being fetched. Fill its
+// missing body without rolling back a local status, title or newer version.
+internal fun Story.citationUpdate(existing: Story?): Story? {
+    if (existing == null) return this
+    if (existing.readable || !readable) return null
+    val currentVersion = existing.contentVersion?.toLongOrNull() ?: 0
+    if (currentVersion > (contentVersion?.toLongOrNull() ?: 0)) return null
+    return existing.copy(html = html, text = text, contentVersion = contentVersion ?: existing.contentVersion)
+}
+
 internal data class Entry(
     val story: Story,
     val offline: Boolean,
@@ -305,7 +315,7 @@ internal class ReaderDatabase(context: Context, name: String) : SQLiteOpenHelper
     // A selected editorial citation may be older than the initial library snapshot.
     // Do not replace newer local metadata or extend this exception to background downloads.
     fun includeEditorialStory(story: Story) = write {
-        if (metadata(story.id) == null) store(story, true)
+        story.citationUpdate(body(story.id))?.let { store(it, true) }
     }
 
     fun apply(page: BodyPage) = write {

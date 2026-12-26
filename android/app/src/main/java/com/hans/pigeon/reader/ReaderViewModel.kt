@@ -386,7 +386,9 @@ internal class ReaderViewModel(
                 val loaded = withContext(Dispatchers.IO) {
                     if (fetchedCitation) account.db.includeEditorialStory(story)
                     val cached = account.db.story(story.id)
-                    val full = if (cached?.readable == true || fetchedCitation) cached else try {
+                    // A newer version may have superseded the fetched citation during sync.
+                    val emptyCitation = fetchedCitation && !story.readable && cached?.contentVersion == story.contentVersion
+                    val full = if (cached?.readable == true || emptyCitation) cached else try {
                         account.sync.download(listOf(story.id))
                         account.db.story(story.id)
                     } catch (e: IOException) {

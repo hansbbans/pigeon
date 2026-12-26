@@ -113,6 +113,18 @@ class ReaderSyncTest {
         assertEquals(1, db.queued())
     }
 
+    @Test fun syncBetweenCitationSelectionAndDownloadPreservesTheBodyAndQueuedEdits() {
+        val listing = FixtureApi().library(null)
+        val header = first.copy(html = null, text = null, isRead = true, title = "Latest title")
+        db.apply(listing.copy(articles = listOf(header)))
+        db.enqueue(first.id, "set_starred", true)
+        db.includeEditorialStory(first.copy(contentVersion = "7"))
+        restart()
+        assertEquals(header.copy(html = first.html, isStarred = true, contentVersion = "7"), db.story(first.id))
+        assertTrue(db.library().entries.single().offline)
+        assertEquals(1, db.queued())
+    }
+
     @Test fun rankingsPersistAndNeverOverwriteNewerStatusOrInvalidateAnUnchangedIndex() = runBlocking {
         val api = FixtureApi()
         val sync = ReaderSync(db, api)
