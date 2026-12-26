@@ -15,11 +15,13 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.layout.displayCutoutPadding
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.key
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.luminance
@@ -49,7 +51,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onStart() {
         super.onStart()
-        if (model.loggedIn) model.refresh()
+        model.onForeground()
     }
 
     override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
@@ -91,7 +93,13 @@ internal fun ReaderApp(model: ReaderViewModel, keys: PageKeys) {
             }
         }
     }
-    BackHandler(enabled = model.loggedIn && model.panel != Panel.LIBRARY) { model.back() }
+    BackHandler(enabled = model.loggedIn && model.panel != Panel.HOME) { model.back() }
+    // The list leaves composition while a story or settings is open. Keep its
+    // position until the reader leaves the view or selects another filter.
+    val homeScroll = key(model.loggedIn) { rememberLazyListState() }
+    val libraryScroll = key(model.destination, model.readFilter, model.savedTab, model.panel == Panel.HOME) {
+        rememberLazyListState()
+    }
     MaterialTheme {
         CompositionLocalProvider(LocalInk provides palette) {
             val insets = Modifier.fillMaxSize().background(palette.paper).systemBarsPadding().displayCutoutPadding()
@@ -100,7 +108,8 @@ internal fun ReaderApp(model: ReaderViewModel, keys: PageKeys) {
                     !model.ready -> Text("Pigeon", modifier = Modifier.align(Alignment.Center), color = palette.body)
                     !model.loggedIn -> SignIn(model)
                     else -> when (model.panel) {
-                        Panel.LIBRARY -> LibraryPage(model)
+                        Panel.HOME -> HomePage(model, homeScroll)
+                        Panel.LIBRARY -> LibraryPage(model, libraryScroll)
                         Panel.FEEDS -> FeedPicker(model)
                         Panel.STORY -> StoryPage(model, keys, link)
                         Panel.SETTINGS -> SettingsPage(model)

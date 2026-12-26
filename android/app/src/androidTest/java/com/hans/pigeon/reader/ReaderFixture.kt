@@ -37,8 +37,23 @@ internal val stories = listOf(
     )
 }
 
+internal fun Story.recommendation() = RecommendationItem(
+    id, readerId, feedKey, title, source, receivedAt, isRead, isStarred, author, originalURL,
+    wordCount, mediaKind, durationSeconds, isPaywalled, contentVersion,
+)
+
+internal val webSave = Story(
+    id = "fb532672-c4bd-47b4-8b15-6fc525af4c10", readerId = "saved-link", feedKey = SAVED,
+    title = "A notebook for a long journey", source = "Read It Later", siteName = "Wayfarer Weekly",
+    originalURL = "https://www.wayfarer.example/travel", receivedAt = "2025-05-02T09:15:00Z",
+    isRead = false, isStarred = false, extractionState = "done", text = "A story saved directly from the web.",
+)
+
 internal open class FixtureApi : ReaderApi {
     @Volatile var offline = false
+    @Volatile var articles = stories
+    @Volatile var forYouItems = emptyList<RecommendationItem>()
+    @Volatile var forYouError: Exception? = null
     var oldWorker = false
     val mutations = mutableListOf<Mutation>()
     val saves = mutableListOf<SaveLink>()
@@ -49,9 +64,20 @@ internal open class FixtureApi : ReaderApi {
 
     override fun library(continuation: String?): LibraryPage {
         network()
-        return LibraryPage("v1:9", null,
-            stories.map { Feed(it.feedKey, it.source, true) }.distinct(),
-            stories.map { it.copy(html = null, text = null) })
+        val feeds = articles.distinctBy { it.feedKey }.map {
+            when {
+                it.saved -> Feed(SAVED, "Read It Later", true, "saved")
+                it.source == "The Observatory" -> Feed(it.feedKey, it.source, true, "rss", listOf("Science"))
+                else -> Feed(it.feedKey, it.source, true, "email", listOf("Essays"))
+            }
+        }
+        return LibraryPage("v1:9", null, feeds, articles.map { it.copy(html = null, text = null) })
+    }
+
+    override fun forYou(): RecommendationsPage {
+        network()
+        forYouError?.let { throw it }
+        return RecommendationsPage(totalCount = forYouItems.size, items = forYouItems)
     }
 
     override fun changes(cursor: String): Changes {
@@ -61,7 +87,7 @@ internal open class FixtureApi : ReaderApi {
 
     override fun bodies(ids: List<String>): BodyPage {
         network()
-        val found = stories.filter { it.id in ids }
+        val found = articles.filter { it.id in ids }
         return BodyPage(found, ids - found.map { it.id }.toSet())
     }
 

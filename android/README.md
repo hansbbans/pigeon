@@ -34,10 +34,21 @@ out if you want those changes on your other devices.
 
 ## Read
 
-- **Unread**, **All** and **Starred** show your library. **Continue** on
-  Unread reopens the latest unfinished story, even if another device has
-  already marked it read. **Feeds** filters by publication or searches
-  cached titles, publications and authors.
+- **Home** opens with six views and your folders. **Continue** on Home
+  or Unread reopens the latest unfinished story, even if another device
+  has marked it read.
+- **For You** keeps ranked picks in Pigeon’s order. **Today** shows feed
+  stories received since midnight on this device. Both start with
+  **Unread** selected. Switch to **All** to include read stories.
+- **Folders** group active feeds. Open a folder, then **Feeds** to
+  choose one publication. Back returns to the folder. **Unread** and
+  **All Stories** cover feed stories. **Starred** includes saves too.
+- **Read It Later** keeps saved links and articles together. **Saved**
+  shows active and queued saves. **Archive** shows read saves. Removing
+  a save leaves its source story alone.
+- **Feeds** on Home lets you browse folders and publications. Type to
+  narrow the list, then choose **Search all stories** to search cached
+  titles, authors and sources across feed stories and saved articles.
 - **Pages** uses black text on white, static page changes and whole lines.
   While reading, volume down goes forward and volume up goes back. You can
   also swipe horizontally, tap the outer edges or use Previous and Next.
@@ -45,9 +56,7 @@ out if you want those changes on your other devices.
   assign them to volume for Pigeon.
 - **Aa** opens reading settings. **Scroll** returns the volume keys to
   Android and displays the selected theme. Switching modes stays local.
-- **Save** adds a Read It Later copy. **Saved** shows active saves and
-  **Archive** shows read saves. Stars are independent. Removing a save
-  leaves its source article alone.
+- **Save** adds a Read It Later copy. Stars are independent.
 
 The reader renders native text, headings, lists and links. It does not run
 page scripts or load remote images, video or tracking pixels. **Original**
@@ -57,9 +66,11 @@ source URL can be saved with its body within the Worker's upload limit.
 
 ## Offline use and sync
 
-The first sync downloads the library index and caches the 40 newest
-downloadable stories and the latest unfinished story. Opening another
-story fetches its body. **Download**
+The first sync downloads the library index. Each sync caches the latest
+unfinished story, up to 20 unread For You picks, up to 20 unread saved
+articles and the 40 newest downloadable feed stories. If For You is
+temporarily unavailable, the previous picks stay on this device.
+Opening another story fetches its body. **Download**
 caches the remaining available stories in the current list. Wait for the
 offline count to update before disconnecting. The cache persists across
 restarts. A pending link, a video or an article with no stored body may

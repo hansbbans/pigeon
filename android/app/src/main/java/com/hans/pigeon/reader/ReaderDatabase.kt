@@ -24,6 +24,7 @@ internal data class Entry(
 private val positionKey = Regex("position:[a-fA-F0-9]{8}-(?:[a-fA-F0-9]{4}-){3}[a-fA-F0-9]{12}")
 
 internal data class ResumeStory(val entry: Entry, val fraction: Float)
+internal data class ForYouPick(val storyId: String, val score: Double? = null, val explanation: String? = null)
 internal data class Library(
     val entries: List<Entry> = emptyList(),
     val feeds: List<Feed> = emptyList(),
@@ -31,6 +32,7 @@ internal data class Library(
     val queued: Int = 0,
     val lastSync: Long? = null,
     val resume: ResumeStory? = null,
+    val forYou: List<ForYouPick> = emptyList(),
 )
 internal data class Outgoing(val uid: String, val id: String, val kind: String, val flag: Boolean?) {
     fun mutation() = Mutation(uid, kind, listOf(id), flag)
@@ -50,7 +52,7 @@ private fun SQLiteDatabase.meta(key: String, value: String?) {
 
 /** One database per login. All public operations finish before another write can begin.
  * Network requests never run inside a transaction. */
-internal class ReaderDatabase(context: Context, name: String) : SQLiteOpenHelper(context, name, null, 1) {
+internal class ReaderDatabase(context: Context, name: String) : SQLiteOpenHelper(context, name, null, 2) {
     val updates = MutableStateFlow(0L)
     private var closed = false
     // A page turn only changes state. Keep the immutable, body-free index
@@ -70,10 +72,17 @@ internal class ReaderDatabase(context: Context, name: String) : SQLiteOpenHelper
         execSQL("CREATE TABLE state(key TEXT PRIMARY KEY, value TEXT NOT NULL, revision INTEGER NOT NULL)")
         execSQL("CREATE INDEX by_revision ON state(revision DESC)")
         execSQL("CREATE TABLE edits(key TEXT PRIMARY KEY, value TEXT NOT NULL, base INTEGER NOT NULL, sent TEXT)")
+        createForYou()
     }
 
-    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) =
-        error("No migration for version $oldVersion")
+    private fun SQLiteDatabase.createForYou() {
+        execSQL("CREATE TABLE IF NOT EXISTS for_you(rank INTEGER PRIMARY KEY, story_id TEXT NOT NULL, score REAL, explanation TEXT)")
+    }
+
+    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
+        check(oldVersion < 2 && newVersion == 2) { "No migration from version $oldVersion to $newVersion" }
+        db.createForYou()
+    }
 
     @Synchronized override fun close() {
         closed = true
@@ -86,10 +95,15 @@ internal class ReaderDatabase(context: Context, name: String) : SQLiteOpenHelper
         return readableDatabase.block()
     }
 
-    @Synchronized private fun <T> write(
+    private fun <T> write(
         storiesChanged: Boolean = true,
         notify: Boolean = true,
         block: SQLiteDatabase.() -> T,
+    ): T = transaction(block) { publish(storiesChanged, notify) }
+
+    @Synchronized private fun <T> transaction(
+        block: SQLiteDatabase.() -> T,
+        onCommit: (T) -> Unit,
     ): T {
         if (closed) throw IOException("Signed out")
         val db = writableDatabase
@@ -99,9 +113,13 @@ internal class ReaderDatabase(context: Context, name: String) : SQLiteOpenHelper
         } finally {
             db.endTransaction()
         }
+        onCommit(result)
+        return result
+    }
+
+    private fun publish(storiesChanged: Boolean, notify: Boolean) {
         if (storiesChanged) index = null
         if (notify) updates.update { it + 1 }
-        return result
     }
 
     private fun SQLiteDatabase.entries(): List<Entry> {
@@ -127,8 +145,13 @@ internal class ReaderDatabase(context: Context, name: String) : SQLiteOpenHelper
             entries.firstOrNull { it.story.id == id && (it.offline || it.needsDownload) &&
                 !(it.story.saved && it.story.isRead) }?.let { ResumeStory(it, fraction) }
         }
-        Library(entries, feeds, readingSettings(), countQueued(), meta("lastSync")?.toLongOrNull(), resume)
+        Library(entries, feeds, readingSettings(), countQueued(), meta("lastSync")?.toLongOrNull(), resume, picks())
     }
+
+    private fun SQLiteDatabase.picks() =
+        rawQuery("SELECT story_id,score,explanation FROM for_you ORDER BY rank ASC", null).collectRows {
+            ForYouPick(getString(0), if (isNull(1)) null else getDouble(1), getString(2))
+        }
 
     private fun SQLiteDatabase.readingSettings(): ReadingSettings {
         val settings = rawQuery("""SELECT key,value FROM state WHERE key NOT LIKE 'position:%'
@@ -161,10 +184,48 @@ internal class ReaderDatabase(context: Context, name: String) : SQLiteOpenHelper
         execSQL("INSERT OR REPLACE INTO feeds VALUES (?,?)", arrayOf(feed.feedKey, json.encodeToString(feed)))
     }
 
-    private fun SQLiteDatabase.store(story: Story, withBody: Boolean) {
-        val data = json.encodeToString(story.copy(html = null, text = null))
+    fun needsFeedsRefresh(): Boolean = read { meta("cursor") != null && meta("feedsVersion") != "2" }
+
+    fun refreshFeeds(feeds: List<Feed>) = write(storiesChanged = false) {
+        execSQL("DELETE FROM feeds")
+        feeds.forEach { storeFeed(it) }
+        meta("feedsVersion", "2")
+    }
+
+    fun applyForYou(items: List<RecommendationItem>) {
+        val ranked = items.filter { it.feedKey != SAVED }.distinctBy { it.id }
+        val next = ranked.map { ForYouPick(it.id, it.score, it.explanation) }
+        var insertedStory = false
+        transaction({
+            // Rankings can be older than the sync cursor. Only seed missing stories.
+            for (item in ranked) {
+                if (metadata(item.id) != null) continue
+                val story = item.toStory()
+                insertMetadata(story, json.encodeToString(story))
+                insertedStory = true
+            }
+            val picksChanged = next != picks()
+            if (picksChanged) {
+                execSQL("DELETE FROM for_you")
+                next.forEachIndexed { rank, pick ->
+                    execSQL("INSERT INTO for_you VALUES (?,?,?,?)",
+                        arrayOf<Any?>(rank, pick.storyId, pick.score, pick.explanation))
+                }
+            }
+            picksChanged
+        }) { picksChanged ->
+            publish(storiesChanged = insertedStory, notify = insertedStory || picksChanged)
+        }
+    }
+
+    private fun SQLiteDatabase.insertMetadata(story: Story, data: String) {
         execSQL("INSERT OR IGNORE INTO stories(id,received,data,downloaded) VALUES (?,?,?,0)",
             arrayOf(story.id, story.receivedAt, data))
+    }
+
+    private fun SQLiteDatabase.store(story: Story, withBody: Boolean) {
+        val data = json.encodeToString(story.copy(html = null, text = null))
+        insertMetadata(story, data)
         execSQL("UPDATE stories SET received=?,data=? WHERE id=?", arrayOf(story.receivedAt, data, story.id))
         // Keep a readable local copy through pruning and pending extractions.
         // Mark an empty response separately so it is neither retried on every
@@ -179,6 +240,7 @@ internal class ReaderDatabase(context: Context, name: String) : SQLiteOpenHelper
 
     private fun SQLiteDatabase.remove(id: String) {
         execSQL("DELETE FROM stories WHERE id=?", arrayOf(id))
+        execSQL("DELETE FROM for_you WHERE story_id=?", arrayOf(id))
         execSQL("DELETE FROM needed WHERE id=?", arrayOf(id))
         execSQL("DELETE FROM actions WHERE story=? AND kind<>'save'", arrayOf(id))
         execSQL("DELETE FROM state WHERE key=?", arrayOf("position:$id"))
@@ -189,6 +251,7 @@ internal class ReaderDatabase(context: Context, name: String) : SQLiteOpenHelper
         val snapshot = meta("snapshot")
         if (snapshot != null && snapshot != page.snapshotCursor) throw IOException("Snapshot changed")
         if (page.continuation != null && page.continuation == meta("continuation")) throw IOException("Repeated library page")
+        if (snapshot == null) meta("feedsVersion", "2")
         page.feeds.forEach { storeFeed(it) }
         page.articles.forEach { store(it, false) }
         meta("snapshot", page.snapshotCursor)

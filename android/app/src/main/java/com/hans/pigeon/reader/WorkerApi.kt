@@ -10,6 +10,7 @@ import kotlinx.serialization.json.JsonPrimitive
 import okhttp3.FormBody
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -41,14 +42,71 @@ internal data class Story(
     val isPaywalled: Boolean = false,
     val extractionState: String? = null,
     val contentVersion: String? = null,
+    val publishedAt: String? = null,
+    val siteName: String? = null,
 ) {
     val saved get() = feedKey == SAVED
     val readable get() = !html.isNullOrBlank() || !text.isNullOrBlank()
     val canDownload get() = !isBodyPruned && (!saved || extractionState == "done")
     val positionKey get() = "position:$id"
+
+    fun displaySource(): String {
+        if (!saved) return source
+        return siteName?.trim()?.takeIf { it.isNotEmpty() }
+            ?: originalURL?.toHttpUrlOrNull()?.host?.removePrefix("www.")
+            ?: source
+    }
 }
 
-@Serializable internal data class Feed(val feedKey: String, val title: String, val isActive: Boolean)
+@Serializable
+internal data class Feed(
+    val feedKey: String,
+    val title: String,
+    val isActive: Boolean,
+    val sourceType: String? = null,
+    val folders: List<String> = emptyList(),
+) {
+    val isSavedFeed get() = feedKey == SAVED || sourceType == "saved"
+}
+
+@Serializable
+internal data class RecommendationItem(
+    val id: String,
+    val readerId: String,
+    val feedKey: String,
+    val title: String,
+    val source: String,
+    val receivedAt: String,
+    val isRead: Boolean = false,
+    val isStarred: Boolean = false,
+    val author: String? = null,
+    val originalURL: String? = null,
+    val wordCount: Int? = null,
+    val mediaKind: String? = null,
+    val durationSeconds: Int? = null,
+    val isPaywalled: Boolean = false,
+    val contentVersion: String? = null,
+    val score: Double? = null,
+    val explanation: String? = null,
+    val matchedTopics: List<String> = emptyList(),
+) {
+    fun toStory() = Story(
+        id = id, readerId = readerId, feedKey = feedKey, title = title, source = source,
+        receivedAt = receivedAt, isRead = isRead, isStarred = isStarred, author = author,
+        originalURL = originalURL, wordCount = wordCount, mediaKind = mediaKind,
+        durationSeconds = durationSeconds, isPaywalled = isPaywalled, contentVersion = contentVersion,
+    )
+}
+
+@Serializable
+internal data class RecommendationsPage(
+    val generatedAt: String = "",
+    val view: String = "for-you",
+    val content: String? = null,
+    val totalCount: Int = 0,
+    val items: List<RecommendationItem> = emptyList(),
+)
+
 @Serializable internal data class LibraryPage(
     val snapshotCursor: String, val continuation: String?, val feeds: List<Feed>, val articles: List<Story>,
 )
@@ -79,6 +137,7 @@ internal class ApiError(val status: Int) : IOException("Pigeon returned HTTP $st
 /** All calls run on IO threads. Only the API client owns the opaque ClientLogin token. */
 internal interface ReaderApi {
     fun library(continuation: String?): LibraryPage
+    fun forYou(): RecommendationsPage
     fun changes(cursor: String): Changes
     fun bodies(ids: List<String>): BodyPage
     fun mutate(actions: List<Mutation>): Receipts
@@ -110,10 +169,13 @@ internal class WorkerApi(
     }
 
     override fun library(continuation: String?): LibraryPage =
-        json.decodeFromString(fetch("api/v1/library", query = "continuation" to continuation))
+        json.decodeFromString(fetch("api/v1/library", query = listOf("continuation" to continuation)))
+
+    override fun forYou(): RecommendationsPage =
+        json.decodeFromString(fetch("api/v1/recommendations", query = listOf("view" to "for-you", "content" to "none")))
 
     override fun changes(cursor: String): Changes =
-        json.decodeFromString(fetch("api/v1/sync", query = "cursor" to cursor))
+        json.decodeFromString(fetch("api/v1/sync", query = listOf("cursor" to cursor)))
 
     override fun bodies(ids: List<String>): BodyPage =
         post("library/articles", mapOf("ids" to ids))
@@ -129,9 +191,11 @@ internal class WorkerApi(
         return json.decodeFromString(fetch("api/v1/$path", data))
     }
 
-    private fun fetch(path: String, body: RequestBody? = null, query: Pair<String, String?>? = null): String {
+    private fun fetch(
+        path: String, body: RequestBody? = null, query: List<Pair<String, String?>> = emptyList(),
+    ): String {
         val url = origin.newBuilder().addPathSegments(path)
-        if (query?.second != null) url.addQueryParameter(query.first, query.second)
+        for ((name, value) in query) if (value != null) url.addQueryParameter(name, value)
         val request = Request.Builder().url(url.build()).header("X-Pigeon-Client", "pigeon-android/1")
         if (path != "accounts/ClientLogin") {
             request.header("Authorization", "GoogleLogin auth=pigeon/" + checkNotNull(token))

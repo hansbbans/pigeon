@@ -11,6 +11,8 @@ internal enum class SyncStatus { CURRENT, OFFLINE, LOGIN, LOCAL_SETTINGS, RETRY 
 
 internal class ReaderSync(private val db: ReaderDatabase, private val api: ReaderApi) {
     private val gate = Mutex()
+    @Volatile var forYouUnavailable = false
+        private set
 
     /** A fetch for the open story can run while the library is downloading. */
     fun download(ids: List<String>) {
@@ -31,6 +33,10 @@ internal class ReaderSync(private val db: ReaderDatabase, private val api: Reade
                 progress("Loading your library")
                 db.apply(api.library(db.continuation()))
             }
+            if (db.needsFeedsRefresh()) {
+                progress("Updating folders")
+                db.refreshFeeds(api.library(null).feeds)
+            }
             progress("Checking for stories")
             changes()
             if (db.batch().isNotEmpty()) {
@@ -38,6 +44,9 @@ internal class ReaderSync(private val db: ReaderDatabase, private val api: Reade
                 sendActions()
                 changes()
             }
+            currentCoroutineContext().ensureActive()
+            progress("Updating For You")
+            forYou()
             db.includeRecentStory()
             var missing = db.needed()
             while (missing.isNotEmpty()) {
@@ -49,9 +58,13 @@ internal class ReaderSync(private val db: ReaderDatabase, private val api: Reade
             }
             val library = db.library()
             val resume = library.resume?.entry?.takeIf { it.needsDownload }?.story?.id
-            val recent = library.entries.asSequence().filter { it.story.canDownload }
+            val forYouIds = library.rankedEntries().asSequence().filter { !it.story.isRead && it.needsDownload }
+                .take(20).map { it.story.id }.toList()
+            val savedIds = library.entries.asSequence().filter { it.story.saved && !it.story.isRead && it.needsDownload }
+                .take(20).map { it.story.id }.toList()
+            val recent = library.entries.asSequence().filter { !it.story.saved && it.story.canDownload }
                 .take(40).filter { it.needsDownload }.map { it.story.id }.toList()
-            downloadAll((listOfNotNull(resume) + recent).distinct(), progress)
+            downloadAll((listOfNotNull(resume) + forYouIds + savedIds + recent).distinct(), progress)
             db.completed()
             state
         } catch (e: ApiError) {
@@ -60,6 +73,18 @@ internal class ReaderSync(private val db: ReaderDatabase, private val api: Reade
             SyncStatus.OFFLINE
         } catch (_: SerializationException) {
             SyncStatus.RETRY
+        }
+    }
+
+    private fun forYou() {
+        try {
+            db.applyForYou(api.forYou().items)
+            forYouUnavailable = false
+        } catch (e: IOException) {
+            if (e is ApiError && (e.status == 401 || e.status == 403)) throw e
+            forYouUnavailable = true
+        } catch (_: SerializationException) {
+            forYouUnavailable = true
         }
     }
 
