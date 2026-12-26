@@ -12,8 +12,10 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class WorkerApiTests {
+    private fun fixture(name: String) =
+        checkNotNull(javaClass.getResourceAsStream("/$name")).bufferedReader().use { it.readText() }
+
     @Test fun readsTheWorkerAndIosContractFixturesAndWritesMatchingRequests() {
-        fun fixture(name: String) = checkNotNull(javaClass.getResourceAsStream("/$name")).bufferedReader().use { it.readText() }
         fun request(name: String) = json.parseToJsonElement(fixture("$name.request.json")).jsonObject
 
         MockWebServer().use { server ->
@@ -27,8 +29,24 @@ class WorkerApiTests {
             }
             respond("library")
             val library = api.library(null)
-            server.takeRequest()
+            assertEquals("/api/v1/library", server.takeRequest().path)
             assertTrue(library.feeds.isNotEmpty() && library.articles.isNotEmpty())
+            val design = library.feeds.single { it.feedKey == "design-weekly" }
+            assertEquals(listOf("Design"), design.folders)
+            assertEquals("rss", design.sourceType)
+            assertFalse(design.isSavedFeed)
+            respond("sync-saved")
+            val savedChanges = api.changes(library.snapshotCursor).changes
+            assertEquals(library.snapshotCursor, server.takeRequest().requestUrl?.queryParameter("cursor"))
+            val feed = json.decodeFromJsonElement<Feed>(savedChanges.single { it.entityType == "feed" }.payload!!)
+            assertTrue(feed.isSavedFeed)
+            assertEquals("saved", feed.sourceType)
+            val article = json.decodeFromJsonElement<Story>(savedChanges.single {
+                it.entityType == "article" && it.operation == "upsert"
+            }.payload!!)
+            assertEquals("Example Essays", article.siteName)
+            assertEquals("2026-10-28T08:30:00.000Z", article.publishedAt)
+            assertEquals("Example Essays", article.displaySource())
             respond("library-articles")
             val ids = json.decodeFromJsonElement<List<String>>(request("library-articles").getValue("ids"))
             val bodies = api.bodies(ids)
@@ -68,6 +86,39 @@ class WorkerApiTests {
             assertEquals(request("saved-create"), json.parseToJsonElement(server.takeRequest().body.readUtf8()))
             assertEquals("pending", saved.state)
         }
+    }
+
+    @Test fun recommendationsRequestRankedMetadataOnlyWithTheSameSessionHeaders() {
+        MockWebServer().use { server ->
+            server.enqueue(MockResponse().setBody(fixture("recommendations-for-you-bodiless.response.json")))
+            val page = WorkerApi("fixture", server.url("/")).forYou()
+            val request = server.takeRequest()
+            assertEquals("GET", request.method)
+            assertEquals("/api/v1/recommendations?view=for-you&content=none", request.path)
+            assertEquals("GoogleLogin auth=pigeon/fixture", request.getHeader("Authorization"))
+            assertEquals("pigeon-android/1", request.getHeader("X-Pigeon-Client"))
+            assertEquals("for-you", page.view)
+            assertEquals("none", page.content)
+            assertEquals(1, page.totalCount)
+            val pick = page.items.single()
+            assertEquals(90.0, pick.score)
+            assertEquals("Matches your monitored topic: typography.", pick.explanation)
+            assertEquals(listOf("typography"), pick.matchedTopics)
+            val expected = json.decodeFromString<LibraryPage>(fixture("library.response.json")).articles.first()
+            assertEquals(expected.copy(contentVersion = "2"), pick.toStory())
+        }
+    }
+
+    @Test fun cachedVersionOneJsonStillLoadsWithoutFeedOrSiteMetadata() {
+        val feed = json.decodeFromString<Feed>("""{"feedKey":"feed","title":"Example","isActive":true}""")
+        assertNull(feed.sourceType)
+        assertTrue(feed.folders.isEmpty())
+        val story = json.decodeFromString<Story>("""{"id":"1","readerId":"2","feedKey":"pigeon:saved",
+            "title":"An essay","source":"Read It Later","receivedAt":"2026-01-01T00:00:00Z",
+            "isRead":false,"isStarred":false}""")
+        assertNull(story.siteName)
+        assertNull(story.publishedAt)
+        assertEquals(story.source, story.displaySource())
     }
 
     @Test fun credentialsAreInTheFormAndThenInOnlyTheSessionHeader() {

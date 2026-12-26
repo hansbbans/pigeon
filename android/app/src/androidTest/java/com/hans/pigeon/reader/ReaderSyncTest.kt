@@ -6,6 +6,7 @@ import java.io.IOException
 import java.security.KeyStore
 import java.util.UUID
 import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.encodeToJsonElement
 import kotlinx.serialization.json.jsonObject
@@ -27,6 +28,215 @@ class ReaderSyncTest {
     private fun restart() {
         db.close()
         db = ReaderDatabase(context, name)
+    }
+
+    @Test fun versionOneBackfillsOnlyFeedsOnceAndPreservesBodiesPositionsAndUnsentActions() = runBlocking {
+        val listing = FixtureApi().library(null)
+        db.apply(listing.copy(feeds = listing.feeds.map { Feed(it.feedKey, it.title, true) } +
+            Feed("obsolete", "Old subscription", true)))
+        db.apply(BodyPage(stories, emptyList()))
+        db.enqueue(first.id, "set_starred", true)
+        db.edit(first.positionKey, JsonPrimitive(.38f))
+        val queued = db.batch().single()
+        // Recreate the v1 schema and cache metadata exactly as an upgrade would find them.
+        db.writableDatabase.apply {
+            execSQL("DROP TABLE for_you")
+            execSQL("DELETE FROM meta WHERE key='feedsVersion'")
+            version = 1
+        }
+        restart()
+        assertTrue(db.needsFeedsRefresh())
+        assertEquals(2, db.readableDatabase.version)
+        assertTrue(db.library().forYou.isEmpty())
+        assertTrue(db.library().sortedFeeds().groupByFolder().isEmpty())
+        val api = object : FixtureApi() {
+            var listings = 0
+            var interrupt = true
+            override fun library(continuation: String?): LibraryPage {
+                listings++
+                assertNull(continuation)
+                return listing.copy(snapshotCursor = "v1:999", continuation = "ignore",
+                    articles = listOf(first.copy(title = "Should never replace the cached story")))
+            }
+            override fun changes(cursor: String): Changes {
+                if (interrupt) throw IOException("Interrupted after feed refresh")
+                return super.changes(cursor)
+            }
+        }
+        api.oldWorker = true
+        assertEquals(SyncStatus.OFFLINE, ReaderSync(db, api).refresh())
+        restart()
+        assertFalse(db.needsFeedsRefresh())
+        assertEquals("v1:9", db.cursor())
+        assertNull(db.continuation())
+        assertEquals(listing.feeds, db.library().feeds)
+        assertEquals(listOf("Essays", "Science"), db.library().sortedFeeds().groupByFolder().keys.toList())
+        assertEquals(first.copy(isStarred = true), db.story(first.id))
+        assertEquals(.38f, db.position(first.id))
+        assertEquals(queued, db.batch().single())
+        assertEquals(2, db.queued())
+        api.interrupt = false
+        api.oldWorker = false
+        assertEquals(SyncStatus.CURRENT, ReaderSync(db, api).refresh())
+        assertEquals(1, api.listings)
+        assertEquals(queued.mutation(), api.mutations.single())
+        assertEquals(.38f, db.position(first.id))
+        assertEquals(0, db.queued())
+    }
+
+    @Test fun versionTwoRefreshesFeedIconsWithoutReplacingCachedStoriesOrEdits() {
+        val listing = FixtureApi().library(null)
+        db.apply(listing)
+        db.apply(BodyPage(stories, emptyList()))
+        db.enqueue(first.id, "set_starred", true)
+        db.writableDatabase.execSQL("UPDATE meta SET value='2' WHERE key='feedsVersion'")
+        restart()
+        assertTrue(db.needsFeedsRefresh())
+        val icons = listing.feeds.map { it.copy(iconURL = "https://example.org/news.png") }
+        db.refreshFeeds(icons)
+        restart()
+        assertFalse(db.needsFeedsRefresh())
+        assertEquals(icons, db.library().feeds)
+        assertEquals(first.copy(isStarred = true), db.story(first.id))
+        assertEquals(1, db.queued())
+    }
+
+    @Test fun editorialCitationsCanBeReadOfflineAndDoNotOverwriteNewerLocalChanges() {
+        db.apply(BodyPage(listOf(first), emptyList()))
+        assertNull(db.story(first.id))
+        db.includeEditorialStory(first)
+        db.enqueue(first.id, "set_starred", true)
+        db.includeEditorialStory(first.copy(title = "Older title"))
+        restart()
+        assertEquals(first.copy(isStarred = true), db.story(first.id))
+        assertTrue(db.library().entries.single().offline)
+        assertEquals(1, db.queued())
+    }
+
+    @Test fun syncBetweenCitationSelectionAndDownloadPreservesTheBodyAndQueuedEdits() {
+        val listing = FixtureApi().library(null)
+        val header = first.copy(html = null, text = null, isRead = true, title = "Latest title")
+        db.apply(listing.copy(articles = listOf(header)))
+        db.enqueue(first.id, "set_starred", true)
+        db.includeEditorialStory(first.copy(contentVersion = "7"))
+        restart()
+        assertEquals(header.copy(html = first.html, isStarred = true, contentVersion = "7"), db.story(first.id))
+        assertTrue(db.library().entries.single().offline)
+        assertEquals(1, db.queued())
+    }
+
+    @Test fun rankingsPersistAndNeverOverwriteNewerStatusOrInvalidateAnUnchangedIndex() = runBlocking {
+        val api = FixtureApi()
+        val sync = ReaderSync(db, api)
+        assertEquals(SyncStatus.CURRENT, sync.refresh())
+        db.apply(Changes("v1:11", false, listOf(Change("status", first.id, "upsert",
+            json.encodeToJsonElement(Status(first.id, true, true)).jsonObject))))
+        val index = db.library().entries
+        val pick = first.recommendation().copy(title = "Stale title", score = 75.5, explanation = "A familiar topic")
+        val other = stories[1].recommendation()
+        val items = listOf(other, webSave.recommendation(), pick, other.copy(score = 5.0))
+        val expected = listOf(ForYouPick(other.id), ForYouPick(first.id, 75.5, "A familiar topic"))
+        val before = db.updates.value
+        db.applyForYou(items)
+        assertEquals(before + 1, db.updates.value)
+        assertSame(index, db.library().entries)
+        assertEquals(expected, db.library().forYou)
+        assertEquals(first.copy(isRead = true, isStarred = true), db.story(first.id))
+        assertNull(db.story(webSave.id))
+        db.applyForYou(items)
+        assertEquals(before + 1, db.updates.value)
+        assertSame(index, db.library().entries)
+        assertEquals(listOf(other.id), entriesFor(db.library(), Destination.ForYou, ReadFilter.UNREAD,
+            SavedTab.SAVED, localTodayStart()).map { it.story.id })
+        restart()
+        assertEquals(expected, db.library().forYou)
+        val afterRestart = db.library().entries
+        val outside = first.copy(id = UUID.randomUUID().toString(), title = "Outside snapshot")
+        db.applyForYou(listOf(outside.recommendation(), pick))
+        assertNotSame(afterRestart, db.library().entries)
+        assertEquals(outside.copy(html = null), db.story(outside.id))
+        db.apply(Changes("v1:12", false, listOf(Change("article", outside.id, "delete", null))))
+        assertEquals(listOf(expected.last()), db.library().forYou)
+        db.applyForYou(emptyList())
+        assertTrue(db.library().forYou.isEmpty())
+    }
+
+    @Test fun unavailableRankingsKeepCachedPicksWithoutBlockingSyncOrHidingExpiredLogin() = runBlocking {
+        val api = FixtureApi().apply { forYouItems = listOf(first.recommendation()) }
+        val sync = ReaderSync(db, api)
+        assertEquals(SyncStatus.CURRENT, sync.refresh())
+        val index = db.library().entries
+        for (error in listOf(ApiError(503), ApiError(404), IOException("Timeout"), SerializationException("Malformed"))) {
+            api.forYouError = error
+            assertEquals(SyncStatus.CURRENT, sync.refresh())
+            assertTrue(sync.forYouUnavailable)
+            assertEquals(first.id, db.library().forYou.single().storyId)
+            assertSame(index, db.library().entries)
+        }
+        for (status in listOf(401, 403)) {
+            api.forYouError = ApiError(status)
+            assertEquals(SyncStatus.LOGIN, sync.refresh())
+        }
+        api.forYouError = null
+        api.forYouItems = emptyList()
+        assertEquals(SyncStatus.CURRENT, sync.refresh())
+        assertFalse(sync.forYouUnavailable)
+        assertTrue(db.library().forYou.isEmpty())
+        assertSame(index, db.library().entries)
+    }
+
+    @Test fun offlineCachePrioritizesResumeThenOlderPicksAndWebSavesWithoutDisplacingRecentFeeds() = runBlocking {
+        fun articles(template: Story, size: Int, year: Int) = List(size) { i ->
+            template.copy(id = UUID.randomUUID().toString(), receivedAt = "$year-01-01T00:00:${(59 - i).toString().padStart(2, '0')}Z",
+                html = null, text = "Story $year $i")
+        }
+        val recent = articles(first, 45, 2026)
+        val older = articles(first, 21, 2024)
+        val saved = articles(webSave, 21, 2025)
+        val resume = recent.last()
+        val api = object : FixtureApi() {
+            val requested = mutableListOf<String>()
+            override fun bodies(ids: List<String>): BodyPage {
+                requested.addAll(ids)
+                return super.bodies(ids)
+            }
+        }
+        api.articles = recent + older + saved + webSave.copy(isRead = true)
+        api.forYouItems = older.reversed().map { it.recommendation() }
+        api.remote(resume.positionKey, JsonPrimitive(.45f))
+        assertEquals(SyncStatus.CURRENT, ReaderSync(db, api).refresh())
+        val expected = listOf(resume) + older.reversed().take(20) + saved.take(20) + recent.take(40)
+        assertEquals(expected.map { it.id }, api.requested)
+        restart()
+        assertEquals(expected.map { it.id }.toSet(), db.library().entries.filter { it.offline }.map { it.story.id }.toSet())
+        assertEquals(saved.first().text, db.story(saved.first().id)?.text)
+        assertEquals(older.last().text, db.story(older.last().id)?.text)
+        assertEquals(resume.id, db.library().resume?.entry?.story?.id)
+    }
+
+    @Test fun aPickOutsideTheSnapshotIsSeededAndOverlappingDownloadsRunOnlyOnce() = runBlocking {
+        val outside = stories.last()
+        val pending = webSave.copy(id = UUID.randomUUID().toString(), extractionState = "pending", text = null)
+        val api = object : FixtureApi() {
+            val requested = mutableListOf<String>()
+            override fun library(continuation: String?) = super.library(continuation).let { page ->
+                page.copy(articles = page.articles.filterNot { it.id == outside.id })
+            }
+            override fun bodies(ids: List<String>): BodyPage {
+                requested.addAll(ids)
+                return super.bodies(ids)
+            }
+        }
+        api.articles = stories + webSave + pending
+        api.forYouItems = listOf(outside, first, outside, webSave).map { it.recommendation() }
+        api.remote(first.positionKey, JsonPrimitive(.34f))
+        assertEquals(SyncStatus.CURRENT, ReaderSync(db, api).refresh())
+        assertEquals(listOf(first.id, outside.id, webSave.id), api.requested.take(3))
+        assertEquals(api.requested.distinct(), api.requested)
+        assertFalse(pending.id in api.requested)
+        restart()
+        assertEquals(listOf(outside.id, first.id), db.library().forYou.map { it.storyId })
+        assertEquals(outside, db.story(outside.id))
     }
 
     @Test fun aSessionCanBeUnlockedAfterRestartAndClearedWithoutStoringItAsPlainText() {

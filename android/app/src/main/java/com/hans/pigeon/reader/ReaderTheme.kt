@@ -31,7 +31,6 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
@@ -66,11 +65,8 @@ internal fun readingFace(name: String = "geist"): FontFamily {
     }
 }
 
-internal fun Story.dateLabel(): String = try {
-    Instant.parse(receivedAt).atZone(ZoneId.systemDefault()).format(DateTimeFormatter.ofPattern("MMM d", Locale.getDefault()))
-} catch (_: java.time.DateTimeException) {
-    receivedAt.take(10)
-}
+internal fun Story.dateLabel(): String = parseTimestamp(receivedAt)?.atZone(ZoneId.systemDefault())
+    ?.format(DateTimeFormatter.ofPattern("MMM d", Locale.getDefault())) ?: receivedAt.take(10)
 
 internal fun Story.readingTime(settings: ReadingSettings): String? {
     if (!settings.showReadingTime) return null
@@ -113,8 +109,8 @@ internal fun Action(
         contentAlignment = Alignment.Center,
     ) {
         Text(
-            label, color = when { selected -> ink.paper; !enabled -> ink.body.copy(alpha = .5f); else -> ink.body },
-            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+            label, color = when { selected -> ink.paper; !enabled -> ink.secondary; else -> ink.body },
+            fontWeight = when { selected -> FontWeight.Bold; !enabled -> FontWeight.Normal; else -> FontWeight.Medium },
             fontSize = 15.sp, lineHeight = 17.sp, maxLines = 2, textAlign = TextAlign.Center, overflow = TextOverflow.Ellipsis,
         )
     }
@@ -124,7 +120,7 @@ internal fun Action(
 internal fun Kicker(text: String, modifier: Modifier = Modifier) {
     Text(
         text.uppercase(Locale.getDefault()), modifier, color = LocalInk.current.secondary,
-        fontSize = 12.sp, fontWeight = FontWeight.Bold, letterSpacing = .9.sp,
+        fontSize = 12.sp, lineHeight = 16.sp, fontWeight = FontWeight.Bold, letterSpacing = .9.sp,
         maxLines = 1, overflow = TextOverflow.Ellipsis,
     )
 }

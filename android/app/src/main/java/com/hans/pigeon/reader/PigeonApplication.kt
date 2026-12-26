@@ -28,7 +28,7 @@ class PigeonApplication : Application() {
     internal val accounts by lazy { Accounts(this) }
 }
 
-internal class ReaderSession(val db: ReaderDatabase, api: ReaderApi) {
+internal class ReaderSession(val db: ReaderDatabase, val api: ReaderApi) {
     val sync = ReaderSync(db, api)
 }
 

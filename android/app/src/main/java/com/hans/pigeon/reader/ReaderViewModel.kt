@@ -2,11 +2,13 @@ package com.hans.pigeon.reader
 
 import android.content.SharedPreferences
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.core.content.edit
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import java.io.IOException
 import kotlin.math.abs
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -17,20 +19,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonPrimitive
 
-internal enum class Panel { LIBRARY, FEEDS, STORY, SETTINGS, SIGN_OUT, REMOVE }
-internal enum class Shelf(val label: String) {
-    UNREAD("Unread"), ALL("All"), STARRED("Starred"), SAVED("Saved"), ARCHIVE("Archive");
-
-    fun matches(entry: Entry): Boolean = with(entry.story) {
-        when (this@Shelf) {
-            UNREAD -> !saved && !isRead
-            ALL -> !saved
-            STARRED -> isStarred
-            SAVED -> entry.saving || (saved && !isRead)
-            ARCHIVE -> saved && isRead
-        }
-    }
-}
+internal enum class Panel { HOME, LIBRARY, EDITORIAL, FEEDS, STORY, SETTINGS, SIGN_OUT, REMOVE }
 
 internal data class OpenStory(
     val story: Story,
@@ -55,6 +44,9 @@ internal class ReaderViewModel(
     private var statusVersion = 0L
     private var lastPosition = 0f
     private var refreshAgain = false
+    private var storyReturnPanel = Panel.HOME
+    private var settingsReturnPanel = Panel.HOME
+    private var feedsReturnPanel = Panel.HOME
 
     var ready by mutableStateOf(false)
         private set
@@ -62,18 +54,33 @@ internal class ReaderViewModel(
         private set
     var signingIn by mutableStateOf(false)
         private set
-    var panel by mutableStateOf(Panel.LIBRARY)
+    var panel by mutableStateOf(Panel.HOME)
         private set
     var library by mutableStateOf(Library())
         private set
     var current by mutableStateOf<OpenStory?>(null)
         private set
-    var shelf by mutableStateOf(Shelf.UNREAD)
+    var destination by mutableStateOf<Destination>(Destination.Today)
         private set
-    var feed by mutableStateOf<String?>(null)
+    private var selectedFilter by mutableStateOf(ReadFilter.UNREAD)
+    val readFilter get() = selectedFilter
+    private var selectedTab by mutableStateOf(SavedTab.SAVED)
+    val savedTab get() = selectedTab
+    var todayStart by mutableStateOf(localTodayStart())
+        private set
+    var feedPickerFolder by mutableStateOf<String?>(null)
+        private set
+    var parentFolder by mutableStateOf<String?>(null)
+        private set
+    var forYouUnavailable by mutableStateOf(false)
         private set
     var search by mutableStateOf("")
-    var libraryPage by mutableStateOf(0)
+    var editorialView by mutableStateOf(EditorialView.EDITION)
+        private set
+    val editorialApi get() = session?.api
+    var sidebarCollapsed by mutableStateOf(false)
+        private set
+    var libraryPage by mutableIntStateOf(0)
     var eInk by mutableStateOf(device.getBoolean("eInk", true))
         private set
     var progress by mutableStateOf<String?>(null)
@@ -118,7 +125,7 @@ internal class ReaderViewModel(
         cancelSessionJobs()
         session = account
         loggedIn = true
-        panel = Panel.LIBRARY
+        resetNavigation()
         current = null
         library = Library()
         status = SyncStatus.CURRENT
@@ -154,6 +161,19 @@ internal class ReaderViewModel(
         refreshAgain = false
     }
 
+    private fun resetNavigation() {
+        destination = Destination.Today
+        selectedFilter = ReadFilter.UNREAD
+        selectedTab = SavedTab.SAVED
+        forYouUnavailable = false
+        storyReturnPanel = Panel.HOME
+        settingsReturnPanel = Panel.HOME
+        feedsReturnPanel = Panel.HOME
+        editorialView = EditorialView.EDITION
+        libraryPage = 0
+        openHome()
+    }
+
     fun reconnect() {
         // Keep the old account database, including edits, until reauthentication.
         cancelSessionJobs()
@@ -161,8 +181,7 @@ internal class ReaderViewModel(
         current = null
         loggedIn = false
         library = Library()
-        notice = null
-        select(Shelf.UNREAD)
+        resetNavigation()
     }
 
     fun signOut() {
@@ -173,8 +192,7 @@ internal class ReaderViewModel(
         current = null
         loggedIn = false
         library = Library()
-        select(Shelf.UNREAD)
-        notice = null
+        resetNavigation()
         viewModelScope.launch {
             try {
                 withContext(edits) { accounts.signOut() }
@@ -186,7 +204,18 @@ internal class ReaderViewModel(
         }
     }
 
+    fun refreshDay() {
+        val start = localTodayStart()
+        if (start != todayStart) todayStart = start
+    }
+
+    fun onForeground() {
+        refreshDay()
+        if (loggedIn) refresh()
+    }
+
     fun refresh() {
+        refreshDay()
         val account = session ?: return
         if (syncJob?.isActive == true) {
             refreshAgain = true
@@ -203,6 +232,7 @@ internal class ReaderViewModel(
                     }
                     if (account !== session) return@launch
                     status = result
+                    forYouUnavailable = account.sync.forYouUnavailable
                 } while (refreshAgain)
             } catch (e: CancellationException) {
                 throw e
@@ -239,37 +269,114 @@ internal class ReaderViewModel(
         }
     }
 
-    fun select(section: Shelf, feedKey: String? = null) {
-        shelf = section
-        feed = feedKey
+    fun collapseSidebar() {
+        if (panel == Panel.HOME) openDestination(Destination.Today)
+        sidebarCollapsed = true
+    }
+
+    fun expandSidebar() {
+        sidebarCollapsed = false
+    }
+
+    fun editorialLoginRequired() {
+        status = SyncStatus.LOGIN
+    }
+
+    fun openEditorial(view: EditorialView) {
+        leaveStory()
+        editorialView = view
+        parentFolder = null
+        feedPickerFolder = null
+        search = ""
+        show(Panel.EDITORIAL)
+    }
+
+    private fun leaveStory() {
+        loading?.cancel()
+        current = null
+    }
+
+    fun openDestination(
+        target: Destination, filter: ReadFilter = ReadFilter.UNREAD, tab: SavedTab = SavedTab.SAVED,
+        fromFolder: String? = null,
+    ) {
+        leaveStory()
+        destination = target
+        selectedFilter = filter
+        selectedTab = tab
+        parentFolder = fromFolder
         libraryPage = 0
+        feedPickerFolder = null
         search = ""
         panel = Panel.LIBRARY
+        notice = null
+    }
+
+    fun setReadFilter(filter: ReadFilter) {
+        selectedFilter = filter
+        libraryPage = 0
+    }
+
+    fun setSavedTab(tab: SavedTab) {
+        selectedTab = tab
+        libraryPage = 0
+    }
+
+    fun openFeeds(folder: String? = null) {
+        if (panel != Panel.FEEDS) feedsReturnPanel = panel
+        feedPickerFolder = folder
+        search = ""
+        panel = Panel.FEEDS
+        notice = null
+    }
+
+    fun openHome() {
+        leaveStory()
+        expandSidebar()
+        parentFolder = null
+        feedPickerFolder = null
+        search = ""
+        panel = Panel.HOME
+        notice = null
+    }
+
+    fun openSearch(query: String) {
+        val trimmed = query.trim()
+        openDestination(if (trimmed.isEmpty()) Destination.All else Destination.Search(trimmed))
     }
 
     fun show(destination: Panel) {
+        if (destination == Panel.FEEDS) return openFeeds()
+        if (destination == Panel.HOME) return openHome()
+        if (destination == Panel.SETTINGS && panel != Panel.SETTINGS) settingsReturnPanel = panel
         panel = destination
         notice = null
     }
 
     fun back() {
+        notice = null
         when (panel) {
-            Panel.SIGN_OUT -> show(Panel.SETTINGS)
-            Panel.REMOVE -> show(Panel.STORY)
-            Panel.SETTINGS -> show(if (current == null) Panel.LIBRARY else Panel.STORY)
-            Panel.FEEDS -> show(Panel.LIBRARY)
+            Panel.SIGN_OUT -> panel = Panel.SETTINGS
+            Panel.REMOVE -> panel = Panel.STORY
+            Panel.SETTINGS -> panel = if (current == null) settingsReturnPanel else Panel.STORY
+            Panel.FEEDS -> panel = feedsReturnPanel
             Panel.STORY -> {
-                loading?.cancel()
-                current = null
-                show(Panel.LIBRARY)
+                leaveStory()
+                panel = storyReturnPanel
             }
-            Panel.LIBRARY -> Unit
+            Panel.LIBRARY -> {
+                val folder = parentFolder
+                if (folder != null) openDestination(Destination.Folder(folder)) else openHome()
+            }
+            Panel.EDITORIAL -> openHome()
+            Panel.HOME -> Unit
         }
     }
 
-    fun open(story: Story) {
+    fun open(story: Story, fetchedCitation: Boolean = false) {
         val account = session ?: return
         loading?.cancel()
+        if (panel != Panel.STORY && panel != Panel.SETTINGS) storyReturnPanel = panel
         show(Panel.STORY)
         readOverride = false
         initialLayoutSeen = false
@@ -277,10 +384,15 @@ internal class ReaderViewModel(
         loading = viewModelScope.launch {
             try {
                 val loaded = withContext(Dispatchers.IO) {
+                    if (fetchedCitation) account.db.includeEditorialStory(story)
                     val cached = account.db.story(story.id)
-                    val full = if (cached?.readable == true) cached else {
+                    // A newer version may have superseded the fetched citation during sync.
+                    val emptyCitation = fetchedCitation && !story.readable && cached?.contentVersion == story.contentVersion
+                    val full = if (cached?.readable == true || emptyCitation) cached else try {
                         account.sync.download(listOf(story.id))
                         account.db.story(story.id)
+                    } catch (e: IOException) {
+                        if (cached != null && !cached.canDownload) cached else throw e
                     }
                     val text = full?.articleText()
                     val problem = when {
@@ -288,6 +400,8 @@ internal class ReaderViewModel(
                         !text?.text.isNullOrBlank() -> null
                         full.isBodyPruned -> "The full text is no longer stored by Pigeon."
                         full.mediaKind == "video" -> "Open the original to watch this video."
+                        full.saved && full.extractionState == "failed" ->
+                            "Pigeon could not extract this page. Open the original to read it."
                         full.saved && full.extractionState != "done" -> "Waiting for the web or iOS reader to extract this link."
                         else -> "The feed did not include a readable article."
                     }
@@ -377,8 +491,9 @@ internal class ReaderViewModel(
         val open = current ?: return
         if (panel != Panel.REMOVE || !open.story.saved) return
         change { it.enqueue(open.story.id, "remove_saved") }
+        loading?.cancel()
         current = null
-        show(Panel.LIBRARY)
+        show(storyReturnPanel)
     }
 
     fun moved(fraction: Float, pageTurn: Boolean) {

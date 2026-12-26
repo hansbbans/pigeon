@@ -34,10 +34,31 @@ out if you want those changes on your other devices.
 
 ## Read
 
-- **Unread**, **All** and **Starred** show your library. **Continue** on
-  Unread reopens the latest unfinished story, even if another device has
-  already marked it read. **Feeds** filters by publication or searches
-  cached titles, publications and authors.
+- **Home** opens the library sidebar. On the Boox, choose a view or
+  publication to see its stories on the right. Use the sidebar icon to
+  widen the list and **Show sidebar** to bring it back. Articles open
+  full-width. **Back** restores the list. Narrow windows and larger text
+  use one pane at a time. **Continue** reopens an unfinished story.
+- **For You** keeps Pigeon’s ranking. **Today** starts at local midnight.
+  **Last 7 Days** covers today and the six previous calendar days.
+  Switch from **Unread** to **All** to include read stories.
+- **Folders** show unread counts. Tap the arrow to show individual
+  publications or the name to open the folder. Feeds without a folder
+  appear below. The grid button opens **All Stories**. Both **Unread**
+  and **All Stories** cover feeds. **Starred** includes saves too.
+- **Daily Edition** offers 5, 15 and 30 minute editions. Finishing an
+  edition leaves individual read flags alone. Refresh builds a new edition.
+- **Best Links** shows links recommended by multiple publications in the
+  last 7, 14 or 30 days. Open a link, read the citing articles or save it.
+- **Stories** shows followed topics. Open a timeline, include recaps,
+  mark it caught up or manage updates. Use **Follow a story** to add one.
+  Daily Edition, Best Links and Stories need a connection to load.
+- **Read It Later** keeps saved links and articles together. **Saved**
+  shows active and queued saves. **Archive** shows read saves. Removing
+  a save leaves its source story alone.
+- The search button opens **Feeds** to browse folders and publications. Type to
+  narrow the list, then choose **Search all stories** to search cached
+  titles, authors and sources across feed stories and saved articles.
 - **Pages** uses black text on white, static page changes and whole lines.
   While reading, volume down goes forward and volume up goes back. You can
   also swipe horizontally, tap the outer edges or use Previous and Next.
@@ -45,11 +66,13 @@ out if you want those changes on your other devices.
   assign them to volume for Pigeon.
 - **Aa** opens reading settings. **Scroll** returns the volume keys to
   Android and displays the selected theme. Switching modes stays local.
-- **Save** adds a Read It Later copy. **Saved** shows active saves and
-  **Archive** shows read saves. Stars are independent. Removing a save
-  leaves its source article alone.
+- **Save** adds a Read It Later copy. Stars are independent.
 
-The reader renders native text, headings, lists and links. It does not run
+The sidebar requests publication icons from Google’s favicon service using
+the domain in the feed metadata. Icon requests use a separate client without
+Pigeon credentials. A newspaper icon appears if an icon cannot load.
+
+The article reader renders native text, headings, lists and links. It does not run
 page scripts or load remote images, video or tracking pixels. **Original**
 opens a source URL externally. Saving a web link keeps the feed copy on
 this device while web or iOS extracts the full page. An email without a
@@ -57,9 +80,11 @@ source URL can be saved with its body within the Worker's upload limit.
 
 ## Offline use and sync
 
-The first sync downloads the library index and caches the 40 newest
-downloadable stories and the latest unfinished story. Opening another
-story fetches its body. **Download**
+The first sync downloads the library index. Each sync caches the latest
+unfinished story, up to 20 unread For You picks, up to 20 unread saved
+articles and the 40 newest downloadable feed stories. If For You is
+temporarily unavailable, the previous picks stay on this device.
+Opening another story fetches its body. **Download**
 caches the remaining available stories in the current list. Wait for the
 offline count to update before disconnecting. The cache persists across
 restarts. A pending link, a video or an article with no stored body may

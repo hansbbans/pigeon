@@ -16,6 +16,7 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -39,7 +40,7 @@ internal fun StoryPage(model: ReaderViewModel, keys: PageKeys, onLink: (String) 
         }
     }
     Column(Modifier.fillMaxSize().padding(horizontal = 12.dp)) {
-        Header(story.source, model::back) {
+        Header(story.displaySource(), model::back) {
             Action("Aa", description = "Reading settings") { model.show(Panel.SETTINGS) }
         }
         model.notice?.let { Message(it) { model.notice = null } }
@@ -134,7 +135,8 @@ internal fun SettingsPage(model: ReaderViewModel) {
         if (model.status == SyncStatus.LOCAL_SETTINGS) {
             Message("Saved on this device until the server update.")
         }
-        StaticRows(if (model.status == SyncStatus.LOGIN) 10 else 9, 62, Unit) { index ->
+        val rowHeight = 62.dp * LocalDensity.current.fontScale.coerceAtLeast(1f)
+        StaticRows(if (model.status == SyncStatus.LOGIN) 10 else 9, rowHeight, Unit) { index ->
             when (index) {
                 0, 1, 6 -> {
                     val choice = choices[if (index == 6) 2 else index]
