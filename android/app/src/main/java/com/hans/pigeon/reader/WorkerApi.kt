@@ -65,6 +65,7 @@ internal data class Feed(
     val isActive: Boolean,
     val sourceType: String? = null,
     val folders: List<String> = emptyList(),
+    val iconURL: String? = null,
 ) {
     val isSavedFeed get() = feedKey == SAVED || sourceType == "saved"
 }
@@ -89,6 +90,8 @@ internal data class RecommendationItem(
     val score: Double? = null,
     val explanation: String? = null,
     val matchedTopics: List<String> = emptyList(),
+    val estimatedMinutes: Int? = null,
+    val discovery: EditorialDiscovery? = null,
 ) {
     fun toStory() = Story(
         id = id, readerId = readerId, feedKey = feedKey, title = title, source = source,
@@ -143,6 +146,16 @@ internal interface ReaderApi {
     fun mutate(actions: List<Mutation>): Receipts
     fun save(link: SaveLink): SavedResult
     fun exchange(request: StateRequest): StatePage
+
+    // A library-only client can lack the optional editorial endpoints.
+    fun edition(budget: Int, refresh: Boolean = false): DailyEdition = throw ApiError(404)
+    fun completeEdition(date: String, budget: Int): DailyEdition = throw ApiError(404)
+    fun bestLinks(days: Int): BestLinks = throw ApiError(404)
+    fun followedStories(): FollowedStories = throw ApiError(404)
+    fun followStory(draft: FollowStory): FollowedStory = throw ApiError(404)
+    fun storyTimeline(id: String): StoryTimeline = throw ApiError(404)
+    fun updateStory(id: String, change: StoryUpdate): FollowedStory = throw ApiError(404)
+    fun deleteStory(id: String): Unit = throw ApiError(404)
 }
 
 internal class WorkerApi(
@@ -186,13 +199,46 @@ internal class WorkerApi(
     override fun save(link: SaveLink): SavedResult = post("saved", link)
     override fun exchange(request: StateRequest): StatePage = post("reader-state", request)
 
-    private inline fun <reified Body, reified Result> post(path: String, body: Body): Result {
+    override fun edition(budget: Int, refresh: Boolean): DailyEdition =
+        json.decodeFromString(fetch("api/v1/edition", query = listOf(
+            "budget" to budget.toString(), "refresh" to if (refresh) "1" else null,
+        )))
+
+    override fun completeEdition(date: String, budget: Int): DailyEdition =
+        post("edition/complete", EditionCompletion(date, budget, markItemsRead = false))
+
+    override fun bestLinks(days: Int): BestLinks =
+        json.decodeFromString(fetch("api/v1/best-links", query = listOf(
+            "days" to days.toString(), "limit" to "30", "minSources" to "2",
+        )))
+
+    override fun followedStories(): FollowedStories = json.decodeFromString(fetch("api/v1/stories"))
+    override fun followStory(draft: FollowStory): FollowedStory = post("stories", draft)
+
+    // The Worker issues UUIDs. Never interpret an ID as a relative path.
+    private fun storyPath(id: String): String {
+        require(id.matches(Regex("[a-zA-Z0-9_-]+")))
+        return "stories/$id"
+    }
+
+    override fun storyTimeline(id: String): StoryTimeline =
+        json.decodeFromString(fetch("api/v1/${storyPath(id)}/timeline"))
+
+    override fun updateStory(id: String, change: StoryUpdate): FollowedStory =
+        post(storyPath(id), change, method = "PATCH")
+
+    override fun deleteStory(id: String) {
+        fetch("api/v1/${storyPath(id)}", method = "DELETE")
+    }
+
+    private inline fun <reified Body, reified Result> post(path: String, body: Body, method: String = "POST"): Result {
         val data = json.encodeToString(body).toRequestBody("application/json; charset=utf-8".toMediaType())
-        return json.decodeFromString(fetch("api/v1/$path", data))
+        return json.decodeFromString(fetch("api/v1/$path", data, method = method))
     }
 
     private fun fetch(
         path: String, body: RequestBody? = null, query: List<Pair<String, String?>> = emptyList(),
+        method: String = if (body == null) "GET" else "POST",
     ): String {
         val url = origin.newBuilder().addPathSegments(path)
         for ((name, value) in query) if (value != null) url.addQueryParameter(name, value)
@@ -200,7 +246,7 @@ internal class WorkerApi(
         if (path != "accounts/ClientLogin") {
             request.header("Authorization", "GoogleLogin auth=pigeon/" + checkNotNull(token))
         }
-        if (body != null) request.post(body)
+        request.method(method, body)
         return client.newCall(request.build()).execute().use { response ->
             if (!response.isSuccessful) throw ApiError(response.code)
             response.body?.string() ?: throw IOException("Empty Pigeon response")

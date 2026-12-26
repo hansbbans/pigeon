@@ -14,7 +14,8 @@ import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.captureToImage
-import androidx.compose.ui.test.hasScrollToIndexAction
+import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
@@ -85,6 +86,11 @@ class ReaderUiTest {
     private fun await(block: () -> Boolean) = compose.waitUntil(timeoutMillis = 30_000, condition = block)
     private fun visible(text: String) = compose.onAllNodesWithText(text).fetchSemanticsNodes().isNotEmpty()
     private fun tap(text: String) = compose.onNodeWithText(text).performClick()
+    private fun toolbar(description: String) = compose.onNodeWithContentDescription(description).performClick()
+    private fun sidebar(tag: String) {
+        compose.onNodeWithTag("Sidebar").performScrollToNode(hasTestTag("Sidebar $tag"))
+        compose.onNodeWithTag("Sidebar $tag").assertIsDisplayed().performClick()
+    }
     private fun systemBack() {
         compose.runOnUiThread { compose.activity.onBackPressedDispatcher.onBackPressed() }
         compose.waitForIdle()
@@ -143,7 +149,7 @@ class ReaderUiTest {
         val reason = "You often read about the coast."
         api.forYouItems = listOf(yesterday.recommendation().copy(explanation = reason), read.recommendation())
         signIn()
-        compose.onNodeWithText("1 pick").assertIsDisplayed()
+        compose.onNodeWithTag("Sidebar For You").assertIsDisplayed()
         tap("Today")
         assertTrue(visible(first.title))
         assertFalse(visible(read.title) || visible(yesterday.title) || visible(webSave.title))
@@ -153,7 +159,7 @@ class ReaderUiTest {
         tap("‹  Back")
         assertEquals(Destination.Today, model.destination)
         assertEquals(ReadFilter.ALL, model.readFilter)
-        tap("Unread")
+        compose.onNodeWithTag("Filter Unread").performClick()
         readAndSync(first)
         tap("Show read stories")
         assertTrue(visible(first.title))
@@ -184,7 +190,7 @@ class ReaderUiTest {
 
     @Test fun folderFeedAndPickerBackButtonsPreserveTheOrigin() {
         signIn()
-        tap("SCIENCE")
+        sidebar("folder Science")
         assertTrue(visible(stories[0].title))
         assertFalse(visible(stories[1].title))
         tap("All")
@@ -202,40 +208,80 @@ class ReaderUiTest {
         tap("‹  Science")
         assertEquals(Destination.Folder("Science"), model.destination)
         tap("‹  Home")
-        tap("Feeds")
+        toolbar("Feeds")
         capture("feeds")
         tap("Essays")
         assertEquals(Destination.Folder("Essays"), model.destination)
         assertTrue(visible(stories[1].title))
         assertFalse(visible(stories[0].title))
         tap("‹  Home")
-        tap("All feeds ›")
+        toolbar("Feeds")
         tap("‹  Back")
         assertEquals(Panel.HOME, model.panel)
     }
 
-    @Test fun homePagesFolderRowsWithoutBindingVolumeKeysAndClampsAfterASync() {
+    @Test fun sidebarDisclosureOpensANestedFeedAndRestoresItAfterReading() {
         signIn()
-        val original = model.library.feeds
-        val extra = List(24) { index ->
-            Feed("extra-$index", "New journal $index", true, folders = listOf("Topic $index"))
-        }
-        db.refreshFeeds(original + extra)
-        await { visible("Next  ›") }
-        capture("folder-pages")
-        tap("Next  ›")
-        assertEquals(1, model.homePage)
+        val list = compose.onNodeWithTag("Sidebar")
+        list.performScrollToNode(hasTestTag("Sidebar folder Science"))
+        toolbar("Expand Science")
+        assertEquals(Panel.HOME, model.panel)
+        sidebar("feed ${stories.first().feedKey}")
+        assertEquals(Destination.Feed(stories.first().feedKey), model.destination)
         assertNull(compose.activity.keys.turn)
-        tap("Settings")
-        tap("‹  Back")
-        assertEquals(1, model.homePage)
-        tap("‹  Previous")
-        assertEquals(0, model.homePage)
-        compose.onNodeWithText("ESSAYS").assertIsDisplayed()
-        tap("Next  ›")
-        assertFalse(visible("ESSAYS"))
-        db.refreshFeeds(original.filter { "Science" in it.folders })
-        await { visible("SCIENCE") && !visible("Next  ›") }
+        tap(stories.first().title)
+        await { compose.activity.keys.turn != null }
+        compose.onNodeWithTag("Sidebar").assertDoesNotExist()
+        systemBack()
+        assertEquals(Destination.Feed(stories.first().feedKey), model.destination)
+        systemBack()
+        systemBack()
+        list.performScrollToNode(hasTestTag("Sidebar folder Science"))
+        toolbar("Collapse Science")
+        compose.onNodeWithTag("Sidebar feed ${stories.first().feedKey}").assertDoesNotExist()
+        assertNull(compose.activity.keys.turn)
+    }
+
+    @Test fun tabletSidebarCollapsePreservesTheDateFilterAndSelection() {
+        signIn()
+        val config = compose.activity.resources.configuration
+        org.junit.Assume.assumeTrue(sidebarWidth(config.screenWidthDp.toFloat(), config.fontScale) != null)
+        compose.onNodeWithText("Choose a story").assertIsDisplayed()
+        sidebar("Last 7 Days")
+        tap("All")
+        toolbar("Collapse sidebar")
+        compose.onNodeWithTag("Sidebar").assertDoesNotExist()
+        tap("Show sidebar")
+        compose.onNodeWithTag("Sidebar").assertIsDisplayed()
+        assertEquals(Destination.LastSevenDays, model.destination)
+        assertEquals(ReadFilter.ALL, model.readFilter)
+        capture("sidebar-week")
+    }
+
+    @Test fun editorialViewsRestoreBudgetAndOpenCitationsBeyondTheSnapshot() {
+        signIn()
+        sidebar("Daily Edition")
+        await { visible(stories.first().title) }
+        tap("5 min")
+        await { api.lastBudget == 5 && visible(stories.first().title) }
+        tap(stories.first().title)
+        await { model.current?.article != null }
+        systemBack()
+        await { visible(stories.first().title) }
+        assertEquals(5, api.lastBudget)
+        systemBack()
+        sidebar("Best Links")
+        await { visible("A sky chart") }
+        tap("What writers said (1)")
+        assertNull(db.story(api.citation.id))
+        tap("${api.citation.title}  ›")
+        await { model.current?.article != null }
+        assertTrue(db.story(api.citation.id)?.readable == true)
+        systemBack()
+        await { visible("Hide citations") }
+        systemBack()
+        sidebar("Stories")
+        await { visible(api.followed.title) }
         assertNull(compose.activity.keys.turn)
     }
 
@@ -251,11 +297,12 @@ class ReaderUiTest {
         }
         capture("compact-home")
         compose.onNodeWithText("For You").assertIsDisplayed()
-        compose.onNodeWithText("Next  ›").assertIsDisplayed()
-        tap("Next  ›")
-        compose.onNodeWithText("Browse folders (2)").assertIsDisplayed()
-        tap("Browse folders (2)")
-        assertEquals(Panel.FEEDS, model.panel)
+        sidebar("folder Science")
+        assertEquals(Destination.Folder("Science"), model.destination)
+        compose.onNodeWithTag("Sidebar").assertDoesNotExist()
+        systemBack()
+        sidebar("Last 7 Days")
+        assertEquals(Destination.LastSevenDays, model.destination)
         assertNull(compose.activity.keys.turn)
     }
 
@@ -272,18 +319,15 @@ class ReaderUiTest {
         }
         db.refreshFeeds(model.library.feeds + extra)
         await { model.library.feeds.size == 41 }
-        tap("Settings")
+        toolbar("Settings")
         tap("Scroll")
         tap("‹  Back")
         capture("scroll-home")
-        val list = compose.onNode(hasScrollToIndexAction())
-        list.performScrollToIndex(11)
-        tap("TOPIC 30")
+        sidebar("folder Topic 30")
         tap("‹  Home")
-        compose.onNodeWithText("TOPIC 30").assertIsDisplayed()
-        list.performScrollToIndex(0)
-        tap("All Stories")
-        list.performScrollToIndex(18)
+        compose.onNodeWithTag("Sidebar folder Topic 30").assertIsDisplayed()
+        toolbar("All Stories")
+        compose.onNodeWithTag("Story list").performScrollToIndex(18)
         tap("Dispatch 18")
         await { compose.onAllNodesWithTag("Reading surface").fetchSemanticsNodes().isNotEmpty() }
         assertNull(compose.activity.keys.turn)
@@ -322,7 +366,7 @@ class ReaderUiTest {
     @Test fun feedPickerCanSearchSavedPublishersAcrossTheWholeLibrary() {
         api.articles = stories + webSave.copy(isRead = true)
         signIn()
-        tap("Feeds")
+        toolbar("Feeds")
         val field = compose.onNodeWithTag("Search titles, authors or sources")
         field.performTextInput("  wayfarer  ")
         field.performImeAction()
@@ -331,7 +375,7 @@ class ReaderUiTest {
         assertFalse(visible(stories.first().title))
         tap("Clear")
         assertEquals(Panel.HOME, model.panel)
-        tap("Feeds")
+        toolbar("Feeds")
         field.performTextInput("saved")
         assertTrue(visible("Read It Later"))
         tap("Read It Later")
@@ -429,7 +473,7 @@ class ReaderUiTest {
         tap("Read It Later")
         await { visible(stories.first().title) }
         tap("‹  Home")
-        tap("All Stories")
+        toolbar("All Stories")
         api.offline = true
         tap("Sync")
         await { model.status == SyncStatus.OFFLINE }
@@ -487,7 +531,7 @@ class ReaderUiTest {
         assertTrue(visible("Saved"))
         tap("‹  Back")
         tap("‹  Home")
-        tap("All Stories")
+        toolbar("All Stories")
         tap(stories.first().title)
         await { compose.activity.keys.turn != null }
         assertTrue(visible("Saved"))
@@ -512,7 +556,7 @@ class ReaderUiTest {
 
     @Test fun rapidTypeSizePressesAreAppliedInOrderBeforeTheNextFrame() {
         signIn()
-        tap("Settings")
+        toolbar("Settings")
         val increase = compose.onNodeWithContentDescription("Increase Text size")
             .fetchSemanticsNode().config[SemanticsActions.OnClick].action!!
         compose.runOnUiThread { repeat(4) { assertTrue(increase()) } }

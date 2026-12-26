@@ -48,7 +48,7 @@ class ReaderSyncTest {
         assertTrue(db.needsFeedsRefresh())
         assertEquals(2, db.readableDatabase.version)
         assertTrue(db.library().forYou.isEmpty())
-        assertTrue(buildFolders(db.library()).isEmpty())
+        assertTrue(db.library().sortedFeeds().groupByFolder().isEmpty())
         val api = object : FixtureApi() {
             var listings = 0
             var interrupt = true
@@ -70,7 +70,7 @@ class ReaderSyncTest {
         assertEquals("v1:9", db.cursor())
         assertNull(db.continuation())
         assertEquals(listing.feeds, db.library().feeds)
-        assertEquals(listOf("Essays", "Science"), buildFolders(db.library()).map { it.name })
+        assertEquals(listOf("Essays", "Science"), db.library().sortedFeeds().groupByFolder().keys.toList())
         assertEquals(first.copy(isStarred = true), db.story(first.id))
         assertEquals(.38f, db.position(first.id))
         assertEquals(queued, db.batch().single())
@@ -82,6 +82,35 @@ class ReaderSyncTest {
         assertEquals(queued.mutation(), api.mutations.single())
         assertEquals(.38f, db.position(first.id))
         assertEquals(0, db.queued())
+    }
+
+    @Test fun versionTwoRefreshesFeedIconsWithoutReplacingCachedStoriesOrEdits() {
+        val listing = FixtureApi().library(null)
+        db.apply(listing)
+        db.apply(BodyPage(stories, emptyList()))
+        db.enqueue(first.id, "set_starred", true)
+        db.writableDatabase.execSQL("UPDATE meta SET value='2' WHERE key='feedsVersion'")
+        restart()
+        assertTrue(db.needsFeedsRefresh())
+        val icons = listing.feeds.map { it.copy(iconURL = "https://example.org/news.png") }
+        db.refreshFeeds(icons)
+        restart()
+        assertFalse(db.needsFeedsRefresh())
+        assertEquals(icons, db.library().feeds)
+        assertEquals(first.copy(isStarred = true), db.story(first.id))
+        assertEquals(1, db.queued())
+    }
+
+    @Test fun editorialCitationsCanBeReadOfflineAndDoNotOverwriteNewerLocalChanges() {
+        db.apply(BodyPage(listOf(first), emptyList()))
+        assertNull(db.story(first.id))
+        db.includeEditorialStory(first)
+        db.enqueue(first.id, "set_starred", true)
+        db.includeEditorialStory(first.copy(title = "Older title"))
+        restart()
+        assertEquals(first.copy(isStarred = true), db.story(first.id))
+        assertTrue(db.library().entries.single().offline)
+        assertEquals(1, db.queued())
     }
 
     @Test fun rankingsPersistAndNeverOverwriteNewerStatusOrInvalidateAnUnchangedIndex() = runBlocking {

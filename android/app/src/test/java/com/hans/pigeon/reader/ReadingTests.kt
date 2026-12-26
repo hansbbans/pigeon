@@ -39,7 +39,47 @@ class ReadingTests {
         assertEquals(listOf("ahead", "legacy", "midnight"), library.ids(Destination.Today, ReadFilter.ALL, today = start))
     }
 
-    @Test fun foldersUseOnlyActiveFeedsAndCompareInstantsBeforeFallingBackToTextAndId() {
+    @Test fun portraitBooxSupportsTwoPanesAndSmallWindowsKeepTheWholeWidth() {
+        val boox = 1264f * 160 / 300
+        val sidebar = checkNotNull(sidebarWidth(boox, 1f))
+        assertTrue(sidebar in 250f..270f)
+        assertTrue(boox - sidebar > 400f)
+        assertEquals(320f, sidebarWidth(1280f, 1f))
+        assertNull(sidebarWidth(boox, 1.5f))
+        assertNull(sidebarWidth(360f, 1f))
+    }
+
+    @Test fun lastSevenDaysCoversSevenCalendarDaysAcrossBothClockChanges() {
+        val zone = ZoneId.of("America/New_York")
+        for ((today, start, end) in listOf(
+            Triple("2026-03-10T04:00:00Z", "2026-03-04T05:00:00Z", "2026-03-11T04:00:00Z"),
+            Triple("2026-11-03T05:00:00Z", "2026-10-28T04:00:00Z", "2026-11-04T05:00:00Z"),
+        )) {
+            val window = lastSevenDays(Instant.parse(today), zone)
+            fun inWindow(at: Instant) = window.includes(story.copy(receivedAt = at.toString()))
+            assertFalse(inWindow(Instant.parse(start).minusMillis(1)))
+            assertTrue(inWindow(Instant.parse(start)))
+            assertTrue(inWindow(Instant.parse(end).minusMillis(1)))
+            assertFalse(inWindow(Instant.parse(end)))
+        }
+    }
+
+    @Test fun lastSevenDaysUsesLocalReadStateAndExcludesSavesAndInvalidDates() {
+        val today = localTodayStart()
+        val recent = story.copy(receivedAt = today.toString())
+        val library = Library(entries = listOf(
+            recent.copy(id = "first"),
+            recent.copy(id = "saved", feedKey = SAVED),
+            recent.copy(id = "read", isRead = true),
+            recent.copy(id = "bad", receivedAt = "unavailable"),
+            recent.copy(id = "old", receivedAt = today.minusSeconds(8 * 86400L).toString()),
+        ).map { Entry(it, true) })
+        assertTrue(Destination.LastSevenDays.supportsReadFilter())
+        assertEquals(listOf("first"), library.ids(Destination.LastSevenDays, today = today))
+        assertEquals(listOf("first", "read"), library.ids(Destination.LastSevenDays, ReadFilter.ALL, today = today))
+    }
+
+    @Test fun foldersUseOnlyActiveFeedsAndShowEachPublicationOncePerFolder() {
         val library = Library(
             feeds = listOf(
                 Feed("one", "Journal", true, folders = listOf("Science", " arts ", "arts", "")),
@@ -57,12 +97,11 @@ class ReadingTests {
                 story.copy(id = "save", feedKey = SAVED),
             ).map { Entry(it, true) },
         )
-        val folders = buildFolders(library)
-        assertEquals(listOf("Arts", "arts", "Science"), folders.map { it.name })
-        assertEquals(listOf("Almanac", "Bulletin", "Digest"), folders.first().feedTitles)
-        assertNull(folders.first().latestHeadline)
-        assertEquals(2, folders[1].totalCount)
-        assertEquals(FolderSummary("Science", setOf("one", "two"), 3, 4, "Latest", listOf("Journal", "Notes")), folders.last())
+        val folders = library.sortedFeeds().groupByFolder()
+        assertEquals(listOf("Arts", "arts", "Science"), folders.keys.toList())
+        assertEquals(listOf("Almanac", "Bulletin", "Digest", "Zoo"), folders.getValue("Arts").map { it.title })
+        assertEquals(listOf("one"), folders.getValue("arts").map { it.feedKey })
+        assertEquals(listOf("one", "two"), folders.getValue("Science").map { it.feedKey })
         assertEquals(listOf("b", "a", "blank"), library.ids(Destination.Folder("Science")))
         assertEquals(listOf("b", "a", "old", "blank"), library.ids(Destination.Folder("Science"), ReadFilter.ALL))
         assertEquals(listOf("blank"), library.ids(Destination.Feed("two")))

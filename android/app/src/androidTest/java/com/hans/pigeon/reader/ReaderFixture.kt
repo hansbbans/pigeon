@@ -85,9 +85,34 @@ internal open class FixtureApi : ReaderApi {
         return Changes(cursor, false, emptyList())
     }
 
+    val citation = stories.first().copy(id = UUID.randomUUID().toString(), title = "An older issue",
+        receivedAt = "2025-04-03T00:00:00Z", isRead = true)
+    val followed = FollowedStory("topic", "Space exploration", listOf("orbit"), "material_changes", "active")
+    @Volatile var lastBudget: Int? = null
+
+    override fun edition(budget: Int, refresh: Boolean): DailyEdition {
+        network()
+        lastBudget = budget
+        return DailyEdition("2026-12-25", budget, totalNewArticles = 10, totalSources = 4, estimatedMinutes = 4,
+            totalCount = 1, completedCount = 0, isCaughtUp = false,
+            sections = EditionSections(stories.first().recommendation(), emptyList(), forLater = emptyList()))
+    }
+
+    override fun bestLinks(days: Int): BestLinks {
+        network()
+        val url = "https://example.org/observing"
+        return BestLinks(days, listOf(BestLink(url, url, "example.org", "A sky chart", 2,
+            FirstLinker(citation.source), false, listOf(LinkCitation(citation.id, citation.source, citation.title)))))
+    }
+
+    override fun followedStories(): FollowedStories {
+        network()
+        return FollowedStories(listOf(followed))
+    }
+
     override fun bodies(ids: List<String>): BodyPage {
         network()
-        val found = articles.filter { it.id in ids }
+        val found = (articles + citation).filter { it.id in ids }
         return BodyPage(found, ids - found.map { it.id }.toSet())
     }
 

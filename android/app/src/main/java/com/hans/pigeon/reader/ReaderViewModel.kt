@@ -19,7 +19,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonPrimitive
 
-internal enum class Panel { HOME, LIBRARY, FEEDS, STORY, SETTINGS, SIGN_OUT, REMOVE }
+internal enum class Panel { HOME, LIBRARY, EDITORIAL, FEEDS, STORY, SETTINGS, SIGN_OUT, REMOVE }
 
 internal data class OpenStory(
     val story: Story,
@@ -75,7 +75,11 @@ internal class ReaderViewModel(
     var forYouUnavailable by mutableStateOf(false)
         private set
     var search by mutableStateOf("")
-    var homePage by mutableIntStateOf(0)
+    var editorialView by mutableStateOf(EditorialView.EDITION)
+        private set
+    val editorialApi get() = session?.api
+    var sidebarCollapsed by mutableStateOf(false)
+        private set
     var libraryPage by mutableIntStateOf(0)
     var eInk by mutableStateOf(device.getBoolean("eInk", true))
         private set
@@ -165,7 +169,7 @@ internal class ReaderViewModel(
         storyReturnPanel = Panel.HOME
         settingsReturnPanel = Panel.HOME
         feedsReturnPanel = Panel.HOME
-        homePage = 0
+        editorialView = EditorialView.EDITION
         libraryPage = 0
         openHome()
     }
@@ -265,10 +269,38 @@ internal class ReaderViewModel(
         }
     }
 
+    fun collapseSidebar() {
+        if (panel == Panel.HOME) openDestination(Destination.Today)
+        sidebarCollapsed = true
+    }
+
+    fun expandSidebar() {
+        sidebarCollapsed = false
+    }
+
+    fun editorialLoginRequired() {
+        status = SyncStatus.LOGIN
+    }
+
+    fun openEditorial(view: EditorialView) {
+        leaveStory()
+        editorialView = view
+        parentFolder = null
+        feedPickerFolder = null
+        search = ""
+        show(Panel.EDITORIAL)
+    }
+
+    private fun leaveStory() {
+        loading?.cancel()
+        current = null
+    }
+
     fun openDestination(
         target: Destination, filter: ReadFilter = ReadFilter.UNREAD, tab: SavedTab = SavedTab.SAVED,
         fromFolder: String? = null,
     ) {
+        leaveStory()
         destination = target
         selectedFilter = filter
         selectedTab = tab
@@ -299,6 +331,8 @@ internal class ReaderViewModel(
     }
 
     fun openHome() {
+        leaveStory()
+        expandSidebar()
         parentFolder = null
         feedPickerFolder = null
         search = ""
@@ -327,19 +361,19 @@ internal class ReaderViewModel(
             Panel.SETTINGS -> panel = if (current == null) settingsReturnPanel else Panel.STORY
             Panel.FEEDS -> panel = feedsReturnPanel
             Panel.STORY -> {
-                loading?.cancel()
-                current = null
+                leaveStory()
                 panel = storyReturnPanel
             }
             Panel.LIBRARY -> {
                 val folder = parentFolder
                 if (folder != null) openDestination(Destination.Folder(folder)) else openHome()
             }
+            Panel.EDITORIAL -> openHome()
             Panel.HOME -> Unit
         }
     }
 
-    fun open(story: Story) {
+    fun open(story: Story, fetchedCitation: Boolean = false) {
         val account = session ?: return
         loading?.cancel()
         if (panel != Panel.STORY && panel != Panel.SETTINGS) storyReturnPanel = panel
@@ -350,8 +384,9 @@ internal class ReaderViewModel(
         loading = viewModelScope.launch {
             try {
                 val loaded = withContext(Dispatchers.IO) {
+                    if (fetchedCitation) account.db.includeEditorialStory(story)
                     val cached = account.db.story(story.id)
-                    val full = if (cached?.readable == true) cached else try {
+                    val full = if (cached?.readable == true || fetchedCitation) cached else try {
                         account.sync.download(listOf(story.id))
                         account.db.story(story.id)
                     } catch (e: IOException) {

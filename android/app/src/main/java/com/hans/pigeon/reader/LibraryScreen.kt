@@ -51,7 +51,6 @@ import androidx.compose.ui.unit.sp
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
-import java.util.Locale
 import kotlin.math.max
 import kotlin.math.roundToInt
 
@@ -129,21 +128,13 @@ internal fun Message(message: String, dismiss: (() -> Unit)? = null) {
 }
 
 @Composable
-internal fun LibraryMasthead(model: ReaderViewModel) {
-    val home = model.panel == Panel.HOME
-    val scale = LocalDensity.current.fontScale
-    BoxWithConstraints(Modifier.fillMaxWidth()) {
-        val side = (70 * scale).dp.coerceIn(maxWidth / 4, maxWidth / 3)
-        Row(Modifier.fillMaxWidth().heightIn(min = if (home) 64.dp else 56.dp),
-            verticalAlignment = Alignment.CenterVertically) {
-            if (home) Action("Feeds", Modifier.width(side)) { model.openFeeds() }
-            else Action(model.parentFolder?.let { "‹  $it" } ?: "‹  Home", Modifier.width(side), onClick = model::back)
-            Text(if (home) "Pigeon" else model.destination.title(model.library), Modifier.weight(1f),
-                color = LocalInk.current.body, fontFamily = readingFace(),
-                fontSize = if (home) 36.sp else 28.sp, lineHeight = if (home) 44.sp else 34.sp,
-                textAlign = TextAlign.Center, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Action("Settings", Modifier.width(side)) { model.show(Panel.SETTINGS) }
-        }
+private fun LibraryMasthead(model: ReaderViewModel) {
+    Row(Modifier.fillMaxWidth().heightIn(min = 56.dp), verticalAlignment = Alignment.CenterVertically) {
+        Action(model.parentFolder?.let { "‹  $it" } ?: "‹  Home", Modifier.weight(1f), onClick = model::back)
+        Text(model.destination.title(model.library), Modifier.weight(2.4f), color = LocalInk.current.body,
+            fontFamily = readingFace(), fontSize = 24.sp, lineHeight = 29.sp, textAlign = TextAlign.Center,
+            maxLines = 2, overflow = TextOverflow.Ellipsis)
+        Action("Settings", Modifier.weight(1f)) { model.show(Panel.SETTINGS) }
     }
     Rule(heavy = true)
 }
@@ -170,7 +161,7 @@ internal fun LibraryPage(model: ReaderViewModel, scroll: LazyListState) {
         when {
             stories.isEmpty() -> EmptyLibrary(model)
             model.eInk -> PagedStories(model, stories)
-            else -> LazyColumn(Modifier.fillMaxSize(), state = scroll) {
+            else -> LazyColumn(Modifier.fillMaxSize().testTag("Story list"), state = scroll) {
                 itemsIndexed(stories, key = { _, entry -> entry.story.id }) { index, entry ->
                     StoryCell(model, entry, lead = index == 0, modifier = Modifier.fillMaxWidth())
                     Rule()
@@ -186,7 +177,7 @@ private fun LibraryFilters(model: ReaderViewModel) {
     when {
         destination.supportsReadFilter() -> Row(Modifier.fillMaxWidth()) {
             for (filter in ReadFilter.entries) {
-                Action(filter.label, Modifier.weight(1f), selected = model.readFilter == filter) {
+                Action(filter.label, Modifier.weight(1f).testTag("Filter ${filter.label}"), selected = model.readFilter == filter) {
                     model.setReadFilter(filter)
                 }
             }
@@ -239,6 +230,7 @@ private fun EmptyLibrary(model: ReaderViewModel) {
             model.forYouUnavailable -> "For You is unavailable right now"
             else -> "No For You picks yet"
         }
+        Destination.LastSevenDays -> if (caughtUp) "You’re caught up" else "No stories in the last 7 days"
         Destination.Today -> if (caughtUp) "You’re caught up today" else "Nothing new today"
         Destination.ReadItLater -> if (model.savedTab == SavedTab.SAVED) "No saved articles" else "No archived saves"
         is Destination.Folder, is Destination.Feed -> if (caughtUp) "You’re caught up" else "No stories yet"
@@ -417,17 +409,18 @@ internal fun StaticRows(total: Int, rowHeight: Dp, resetKey: Any, row: @Composab
 private data class PickerRow(val title: String, val destination: Destination, val count: String, val badge: String? = null)
 
 private fun pickerRows(library: Library, folder: String?): List<PickerRow> = buildList {
+    val entries = library.entries.filterNot { it.story.saved }.groupBy { it.story.feedKey }
+    val feeds = library.sortedFeeds(folder)
     if (folder == null) {
-        for (group in buildFolders(library)) {
-            val count = if (group.unreadCount > 0) "${group.unreadCount} unread" else "${group.totalCount} total"
-            add(PickerRow(group.name, Destination.Folder(group.name), count, "Folder"))
+        for ((name, members) in feeds.groupByFolder()) {
+            val unread = members.sumOf { feed -> entries[feed.feedKey].orEmpty().count { !it.story.isRead } }
+            val total = members.sumOf { entries[it.feedKey].orEmpty().size }
+            val count = if (unread > 0) "$unread unread" else "$total total"
+            add(PickerRow(name, Destination.Folder(name), count, "Folder"))
         }
         val saves = library.entries.count(SavedTab.SAVED::matches)
         add(PickerRow("Read It Later", Destination.ReadItLater, "$saves saved", "View"))
     }
-    val entries = library.entries.filterNot { it.story.saved }.groupBy { it.story.feedKey }
-    val feeds = library.activeFeeds(folder).sortedWith(compareBy<Feed> { it.title.lowercase(Locale.ROOT) }
-        .thenBy { it.title }.thenBy { it.feedKey })
     for (feed in feeds) {
         val stories = entries[feed.feedKey].orEmpty()
         val count = "${stories.count { !it.story.isRead }} unread  ·  ${stories.size} total"

@@ -27,47 +27,46 @@ internal fun parseTimestamp(raw: String): Instant? = try {
     }
 }
 
+// Keep at least 380 dp for the content pane on the 674 dp portrait Boox.
+internal fun sidebarWidth(widthDp: Float, fontScale: Float): Float? {
+    val sidebar = (widthDp * .39f).coerceIn(240f, 320f)
+    val scale = fontScale.coerceAtLeast(1f)
+    return sidebar.takeIf { it >= 220f * scale && widthDp - it - 1 >= 380f * scale }
+}
+
 internal fun localTodayStart(now: Instant = Instant.now(), zone: ZoneId = ZoneId.systemDefault()): Instant =
     now.atZone(zone).toLocalDate().atStartOfDay(zone).toInstant()
 
 internal fun Story.isFromToday(todayStart: Instant): Boolean =
     !saved && parseTimestamp(receivedAt)?.let { !it.isBefore(todayStart) } == true
 
-internal data class FolderSummary(
-    val name: String,
-    val feedKeys: Set<String>,
-    val unreadCount: Int,
-    val totalCount: Int,
-    val latestHeadline: String?,
-    val feedTitles: List<String>,
-)
+internal data class LocalDayWindow(val start: Instant, val end: Instant) {
+    fun includes(story: Story): Boolean = !story.saved &&
+        parseTimestamp(story.receivedAt)?.let { it >= start && it < end } == true
+}
 
-private val alphabetical = compareBy<String> { it.lowercase(Locale.ROOT) }.thenBy { it }
+internal fun lastSevenDays(todayStart: Instant, zone: ZoneId = ZoneId.systemDefault()): LocalDayWindow {
+    val date = todayStart.atZone(zone).toLocalDate()
+    return LocalDayWindow(date.minusDays(6).atStartOfDay(zone).toInstant(),
+        date.plusDays(1).atStartOfDay(zone).toInstant())
+}
 
 internal fun Library.activeFeeds(folder: String? = null): List<Feed> = feeds.filter { feed ->
     feed.isActive && !feed.isSavedFeed && (folder == null || feed.folders.any { it.trim() == folder })
 }
 
-internal fun buildFolders(library: Library): List<FolderSummary> {
-    val groups = mutableMapOf<String, MutableList<Feed>>()
-    for (feed in library.activeFeeds()) {
+internal fun Library.sortedFeeds(folder: String? = null): List<Feed> = activeFeeds(folder)
+    .distinctBy { it.feedKey }
+    .sortedWith(compareBy<Feed> { it.title.lowercase(Locale.ROOT) }.thenBy { it.title }.thenBy { it.feedKey })
+
+internal fun List<Feed>.groupByFolder(): Map<String, List<Feed>> {
+    val groups = sortedMapOf<String, MutableList<Feed>>(compareBy<String> { it.lowercase(Locale.ROOT) }.thenBy { it })
+    for (feed in this) {
         for (name in feed.folders.map { it.trim() }.filter { it.isNotEmpty() }.distinct()) {
             groups.getOrPut(name) { mutableListOf() }.add(feed)
         }
     }
-    if (groups.isEmpty()) return emptyList()
-    val byFeed = library.entries.asSequence().map { it.story }.filterNot { it.saved }.groupBy { it.feedKey }
-    return groups.keys.sortedWith(alphabetical).map { name ->
-        val feeds = groups.getValue(name)
-        val keys = feeds.mapTo(mutableSetOf()) { it.feedKey }
-        val stories = keys.flatMap { byFeed[it].orEmpty() }
-        val latest = stories.asSequence().filter { it.title.isNotBlank() }
-            .map { it to parseTimestamp(it.receivedAt) }
-            .minWithOrNull(compareByDescending<Pair<Story, Instant?>> { it.second }
-                .thenByDescending { it.first.receivedAt }.thenBy { it.first.id })
-        FolderSummary(name, keys, stories.count { !it.isRead }, stories.size, latest?.first?.title,
-            feeds.map { it.title }.sortedWith(alphabetical).take(3))
-    }
+    return groups
 }
 
 internal enum class ReadFilter(val label: String) { UNREAD("Unread"), ALL("All") }
@@ -84,6 +83,7 @@ internal enum class SavedTab(val label: String) {
 internal sealed interface Destination {
     data object ForYou : Destination
     data object Today : Destination
+    data object LastSevenDays : Destination
     data object ReadItLater : Destination
     data object Unread : Destination
     data object Starred : Destination
@@ -96,6 +96,7 @@ internal sealed interface Destination {
 internal fun Destination.title(library: Library): String = when (this) {
     Destination.ForYou -> "For You"
     Destination.Today -> "Today"
+    Destination.LastSevenDays -> "Last 7 Days"
     Destination.ReadItLater -> "Read It Later"
     Destination.Unread -> "Unread"
     Destination.Starred -> "Starred"
@@ -106,7 +107,7 @@ internal fun Destination.title(library: Library): String = when (this) {
 }
 
 internal fun Destination.supportsReadFilter() = this == Destination.Today || this == Destination.ForYou ||
-    this is Destination.Feed || this is Destination.Folder
+    this == Destination.LastSevenDays || this is Destination.Feed || this is Destination.Folder
 
 /** The ranking carries only IDs. Always use the current read/star overlay from the library. */
 internal fun Library.rankedEntries(): List<Entry> {
@@ -127,6 +128,10 @@ internal fun entriesFor(
     return when (destination) {
         Destination.ForYou -> library.rankedEntries().filter { included(it.story) }
         Destination.Today -> entries.filter { included(it.story) && it.story.isFromToday(todayStart) }
+        Destination.LastSevenDays -> {
+            val window = lastSevenDays(todayStart)
+            entries.filter { included(it.story) && window.includes(it.story) }
+        }
         Destination.ReadItLater -> entries.filter(savedTab::matches)
         Destination.Unread -> entries.filter { !it.story.saved && !it.story.isRead }
         Destination.Starred -> entries.filter { it.story.isStarred }

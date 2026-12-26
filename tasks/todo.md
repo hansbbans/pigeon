@@ -1,3 +1,12 @@
+# Android library sidebar and editorial views
+
+- [x] Replace the tile home with a collapsible tablet sidebar. Keep a single pane for narrow windows.
+- [x] Match the iPad view order, folder disclosure, unread counts and local seven-day window.
+- [x] Connect Daily Edition, Best Links and followed Stories to the existing API.
+- [x] Check saved links, reader return paths and account boundaries. Run Android tests, lint and APK builds.
+
+Review covered signed-in navigation, large text, stale saves and editorial citations outside the local snapshot. The Android build passed 27 unit tests and lint with 15 existing warnings. Both APKs built. Device tests compiled only. Physical Boox and live service checks remain.
+
 # CI scope and runner contention (2026-12-25)
 
 - [x] Measure the most recent 25 Actions runs and inspect failed jobs.

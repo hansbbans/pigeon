@@ -12,6 +12,9 @@ import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.decodeFromJsonElement
 
+// Refresh the feed index once for installations that previously discarded iconURL.
+private const val FEED_METADATA_VERSION = "3"
+
 internal data class Entry(
     val story: Story,
     val offline: Boolean,
@@ -184,12 +187,12 @@ internal class ReaderDatabase(context: Context, name: String) : SQLiteOpenHelper
         execSQL("INSERT OR REPLACE INTO feeds VALUES (?,?)", arrayOf(feed.feedKey, json.encodeToString(feed)))
     }
 
-    fun needsFeedsRefresh(): Boolean = read { meta("cursor") != null && meta("feedsVersion") != "2" }
+    fun needsFeedsRefresh(): Boolean = read { meta("cursor") != null && meta("feedsVersion") != FEED_METADATA_VERSION }
 
     fun refreshFeeds(feeds: List<Feed>) = write(storiesChanged = false) {
         execSQL("DELETE FROM feeds")
         feeds.forEach { storeFeed(it) }
-        meta("feedsVersion", "2")
+        meta("feedsVersion", FEED_METADATA_VERSION)
     }
 
     fun applyForYou(items: List<RecommendationItem>) {
@@ -251,7 +254,7 @@ internal class ReaderDatabase(context: Context, name: String) : SQLiteOpenHelper
         val snapshot = meta("snapshot")
         if (snapshot != null && snapshot != page.snapshotCursor) throw IOException("Snapshot changed")
         if (page.continuation != null && page.continuation == meta("continuation")) throw IOException("Repeated library page")
-        if (snapshot == null) meta("feedsVersion", "2")
+        if (snapshot == null) meta("feedsVersion", FEED_METADATA_VERSION)
         page.feeds.forEach { storeFeed(it) }
         page.articles.forEach { store(it, false) }
         meta("snapshot", page.snapshotCursor)
@@ -297,6 +300,12 @@ internal class ReaderDatabase(context: Context, name: String) : SQLiteOpenHelper
     fun includeRecentStory() = write(storiesChanged = false, notify = false) {
         val (id, _) = recentPosition() ?: return@write
         if (metadata(id) == null) execSQL("INSERT OR IGNORE INTO needed VALUES (?)", arrayOf(id))
+    }
+
+    // A selected editorial citation may be older than the initial library snapshot.
+    // Do not replace newer local metadata or extend this exception to background downloads.
+    fun includeEditorialStory(story: Story) = write {
+        if (metadata(story.id) == null) store(story, true)
     }
 
     fun apply(page: BodyPage) = write {
